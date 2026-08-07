@@ -106,13 +106,26 @@ const epgDatabaseService = {
       // (CASCADE handles the cleanup).
       const query = `
         INSERT INTO epg_sources (id, name, url, file_path, channel_count, program_count, owner_iptv_source_id, last_updated)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP)
+        VALUES ($1, $2, $3, $4, COALESCE($5, 0), COALESCE($6, 0), $7, CURRENT_TIMESTAMP)
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           url = EXCLUDED.url,
           file_path = EXCLUDED.file_path,
-          channel_count = EXCLUDED.channel_count,
-          program_count = EXCLUDED.program_count,
+          -- Counts are COALESCEd, not overwritten, for the same reason as the
+          -- owner above: parseEpgSource calls saveSource to register a source
+          -- BEFORE it downloads anything, and passing 0 there used to reset a
+          -- healthy source to "0 channels, 0 programs" while its rows were
+          -- still in place. A refresh that then failed (bad download, timeout)
+          -- left the guide correct but the source reading 0/0. Callers that
+          -- genuinely know the counts pass them; updateSourceStats sets the
+          -- real values when a parse completes.
+          -- NB: $5/$6, not EXCLUDED.*. EXCLUDED holds the row that would have
+          -- been inserted, i.e. the COALESCE($5, 0) above — already 0, never
+          -- null — so COALESCEing EXCLUDED against the existing value can
+          -- never preserve anything. The raw parameter is what carries the
+          -- "caller said nothing" signal.
+          channel_count = COALESCE($5, epg_sources.channel_count),
+          program_count = COALESCE($6, epg_sources.program_count),
           owner_iptv_source_id = COALESCE(EXCLUDED.owner_iptv_source_id, epg_sources.owner_iptv_source_id),
           last_updated = CURRENT_TIMESTAMP
         RETURNING *
@@ -123,8 +136,10 @@ const epgDatabaseService = {
         source.name,
         source.url || null,
         source.filePath || null,
-        source.channelCount || 0,
-        source.programCount || 0,
+        // null (not 0) when unspecified, so the COALESCEs above can tell
+        // "caller didn't say" apart from "caller means zero".
+        source.channelCount ?? null,
+        source.programCount ?? null,
         source.ownerIptvSourceId || null
       ];
 

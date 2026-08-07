@@ -141,13 +141,18 @@ async function parseEpgSource(sourceConfig, options = {}) {
     //    to saveSource so the epg_sources row gets tagged with the
     //    IPTV source it belongs to (post-035 column). null for the
     //    global public sources.
+    //
+    //    Counts are deliberately NOT passed. This runs before the download,
+    //    so passing 0 here reset a healthy source to "0 channels, 0 programs"
+    //    while its rows were still in place — a refresh that then failed left
+    //    the guide working but the source reporting 0/0. saveSource COALESCEs
+    //    omitted counts, and updateSourceStats writes the real ones once the
+    //    parse actually completes.
     await epgDatabaseService.saveSource({
       id: sourceId,
       name: sourceConfig.name,
       url: sourceConfig.url,
       filePath: null,
-      channelCount: 0,
-      programCount: 0,
       ownerIptvSourceId: sourceConfig.ownerIptvSourceId || null
     });
 
@@ -181,14 +186,13 @@ async function parseEpgSource(sourceConfig, options = {}) {
     //     failed, guide now empty for this source".
     await assertIngestableXmltv(filePath, sourceConfig.name);
 
-    // 4. Update source with file path
+    // 4. Update source with file path. Counts omitted for the same reason as
+    //    step 2 — the parse hasn't run yet, so we don't know them.
     await epgDatabaseService.saveSource({
       id: sourceId,
       name: sourceConfig.name,
       url: sourceConfig.url,
       filePath: filePath,
-      channelCount: 0,
-      programCount: 0,
       ownerIptvSourceId: sourceConfig.ownerIptvSourceId || null
     });
 
