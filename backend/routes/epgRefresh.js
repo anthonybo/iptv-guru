@@ -33,7 +33,14 @@ router.post('/source', async (req, res) => {
     // renamed it in the DB — "Open EPG - Sports" became "sports1.xml".
     // configService.getEpgSources() is the single source of truth for both
     // system and user sources, so match against that first.
-    let sourceName = url.split('/').pop(); // Fallback: filename
+    // Fallback: last non-empty path segment, else the hostname. A plain
+    // `split('/').pop()` yields '' for any URL ending in a slash, which then
+    // shows up in logs and errors as "Downloaded file for  is not XMLTV".
+    let sourceName = url
+      .split('?')[0]
+      .split('/')
+      .filter(Boolean)
+      .pop() || url;
     try {
       const configService = require('../services/configService');
       const known = await configService.getEpgSources();

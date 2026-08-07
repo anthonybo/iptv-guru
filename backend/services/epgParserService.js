@@ -5,6 +5,8 @@
  */
 
 const crypto = require('crypto');
+const fs = require('fs');
+const zlib = require('zlib');
 const logger = require('../config/logger');
 const xmltvParser = require('./xmltvParser');
 const epgDownloader = require('./epgDownloader');
@@ -13,6 +15,91 @@ const configService = require('./configService');
 const { pool } = require('./postgresService');
 
 const STREAMING_ENABLED = process.env.EPG_REFRESH_STREAMING !== 'false';
+
+// Bulk ingestion is a batch job and must not inherit the pool's 30s OLTP
+// statement_timeout. Kept in sync with epgDatabaseService via the same env var.
+const BULK_STATEMENT_TIMEOUT_MS =
+  parseInt(process.env.EPG_BULK_STATEMENT_TIMEOUT_MS, 10) || 600000; // 10 minutes
+
+// How much of the downloaded file to inspect before trusting it enough to
+// delete the source's existing rows. XMLTV opens with <tv> and its channel
+// list, so the opening bytes are decisive and cheap to read.
+const PREFLIGHT_BYTES = 512 * 1024;
+
+/**
+ * Read up to `limit` decompressed bytes from the head of a file.
+ * Handles .gz transparently and stops as soon as it has enough.
+ */
+function readHead(filePath, limit = PREFLIGHT_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+
+    const source = fs.createReadStream(filePath);
+    const stream = filePath.toLowerCase().endsWith('.gz')
+      ? source.pipe(zlib.createGunzip())
+      : source;
+
+    const done = (err, value) => {
+      if (settled) return;
+      settled = true;
+      source.destroy();
+      if (stream !== source) stream.destroy();
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    stream.on('data', (chunk) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= limit) done(null, Buffer.concat(chunks).slice(0, limit).toString('utf8'));
+    });
+    stream.on('end', () => done(null, Buffer.concat(chunks).toString('utf8')));
+    // A truncated gzip stream is expected here — we stop reading mid-stream on
+    // purpose — so only surface an error if we never got any usable bytes.
+    stream.on('error', (err) => (total > 0
+      ? done(null, Buffer.concat(chunks).toString('utf8'))
+      : done(err)));
+    source.on('error', (err) => done(err));
+  });
+}
+
+/**
+ * Refuse to ingest a download that isn't usable XMLTV.
+ *
+ * parseEpgSource clears a source's existing channels and programmes BEFORE
+ * streaming the new ones in, so a URL that starts serving an HTML error page,
+ * a login redirect or an empty body would wipe good EPG data and replace it
+ * with nothing — the refresh reports "0 channels" only after the damage is
+ * done. Checking the head of the file first turns that into a clean failure
+ * that leaves the existing rows alone.
+ *
+ * @throws {Error} when the file has no <tv> root or no channel/programme elements
+ */
+async function assertIngestableXmltv(filePath, sourceName) {
+  let head;
+  try {
+    head = await readHead(filePath);
+  } catch (err) {
+    throw new Error(`Could not read downloaded EPG file for ${sourceName}: ${err.message}`);
+  }
+
+  if (!/<tv[\s>]/i.test(head)) {
+    const preview = head.trim().slice(0, 120).replace(/\s+/g, ' ');
+    throw new Error(
+      `Downloaded file for ${sourceName} is not XMLTV (no <tv> root). ` +
+      `Existing EPG data left untouched. First bytes: "${preview}"`
+    );
+  }
+
+  if (!/<channel[\s>]/i.test(head) && !/<programme[\s>]/i.test(head)) {
+    throw new Error(
+      `Downloaded XMLTV for ${sourceName} contains no channels or programmes. ` +
+      `Existing EPG data left untouched.`
+    );
+  }
+}
 
 /**
  * Generate source ID from URL (MD5 hash)
@@ -88,6 +175,12 @@ async function parseEpgSource(sourceConfig, options = {}) {
       throw new Error('Failed to download EPG file');
     }
 
+    // 3b. Pre-flight: only proceed if this download is actually ingestable.
+    //     Step 5 below deletes the source's existing rows, so this check is the
+    //     difference between "refresh failed, guide unchanged" and "refresh
+    //     failed, guide now empty for this source".
+    await assertIngestableXmltv(filePath, sourceConfig.name);
+
     // 4. Update source with file path
     await epgDatabaseService.saveSource({
       id: sourceId,
@@ -112,15 +205,33 @@ async function parseEpgSource(sourceConfig, options = {}) {
     if (STREAMING_ENABLED) {
       if (onProgress) onProgress(`Clearing old data for ${sourceConfig.name}...`);
       const partitionName = await epgDatabaseService.ensureProgramsPartition(sourceId);
-      if (partitionName) {
-        // ONLY clause keeps TRUNCATE scoped to the partition itself —
-        // without it Postgres would cascade-truncate the parent's
-        // partitions which would be catastrophic.
-        await pool.query(`TRUNCATE TABLE ONLY "${partitionName}"`);
-      } else {
-        await pool.query('DELETE FROM epg_programs WHERE source_id = $1', [sourceId]);
+
+      // Run the clear on a dedicated client with the bulk timeout, and in one
+      // transaction. On the shared pool these inherit the 30s OLTP cap, and a
+      // DELETE of a few hundred thousand rows under nightly contention blows
+      // straight through it — that is how the 3AM refresh lost sources. The
+      // transaction also means programmes and channels are cleared atomically,
+      // so a timeout can't leave channels behind with their programmes gone.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL statement_timeout = ${BULK_STATEMENT_TIMEOUT_MS}`);
+        if (partitionName) {
+          // ONLY clause keeps TRUNCATE scoped to the partition itself —
+          // without it Postgres would cascade-truncate the parent's
+          // partitions which would be catastrophic.
+          await client.query(`TRUNCATE TABLE ONLY "${partitionName}"`);
+        } else {
+          await client.query('DELETE FROM epg_programs WHERE source_id = $1', [sourceId]);
+        }
+        await client.query('DELETE FROM epg_channels WHERE source_id = $1', [sourceId]);
+        await client.query('COMMIT');
+      } catch (clearErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw clearErr;
+      } finally {
+        client.release();
       }
-      await pool.query('DELETE FROM epg_channels WHERE source_id = $1', [sourceId]);
     }
 
     // 6. Parse EVERYTHING in single pass (channels + programs)
@@ -357,5 +468,7 @@ module.exports = {
   parseAllSources,
   getStats,
   clearCache,
-  generateSourceId
+  generateSourceId,
+  // Exported for tests — the guard that protects existing rows from a bad download.
+  assertIngestableXmltv
 };

@@ -9,6 +9,23 @@ const { pool } = require('./postgresService');
 const copyFrom = require('pg-copy-streams').from;
 const { Readable } = require('stream');
 
+// The pool sets statement_timeout to 30s for OLTP work (see postgresService) —
+// a deliberate cap, because a long query holding a pooled connection used to
+// saturate the DB. Bulk EPG ingestion is a batch job, not OLTP, and it was
+// being killed by that cap: the nightly refresh lost five sources in one run
+// to "canceling statement due to statement timeout", including
+// "Open EPG - Sports" — 35 channels, which cannot take 30s on its own. The
+// cause is contention (live-scores UPDATEs, the VOD enrichment scan over a
+// 2.9GB movie_streams, prewarm) against a 128MB shared_buffers, not query cost.
+//
+// So raise the ceiling for bulk statements only. Deliberately finite rather
+// than 0 — a runaway batch should still die eventually instead of pinning a
+// connection forever, which is the failure the 30s cap exists to prevent.
+// Applied with SET LOCAL inside the existing transactions, so it reverts on
+// COMMIT/ROLLBACK and can never leak to the next user of that pooled client.
+const BULK_STATEMENT_TIMEOUT_MS =
+  parseInt(process.env.EPG_BULK_STATEMENT_TIMEOUT_MS, 10) || 600000; // 10 minutes
+
 // ============================================================================
 // epg_programs partition lifecycle (post-migration 034)
 //
@@ -219,6 +236,8 @@ const epgDatabaseService = {
       // Use COPY for 10-100x faster bulk insert
       // First create temp table, COPY into it, then upsert to main table
       await client.query('BEGIN');
+      // Batch job — exempt from the pool's 30s OLTP cap. Reverts on COMMIT.
+      await client.query(`SET LOCAL statement_timeout = ${BULK_STATEMENT_TIMEOUT_MS}`);
 
       // Create temporary table
       await client.query(`
@@ -381,6 +400,8 @@ const epgDatabaseService = {
 
     try {
       await client.query('BEGIN');
+      // Batch job — exempt from the pool's 30s OLTP cap. Reverts on COMMIT.
+      await client.query(`SET LOCAL statement_timeout = ${BULK_STATEMENT_TIMEOUT_MS}`);
 
       // Always use a temp table — both pre-034 (target=global) and
       // post-034 (target=partition). The temp table absorbs intra-
