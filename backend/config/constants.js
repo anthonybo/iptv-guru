@@ -56,6 +56,12 @@ module.exports = {
     XML_MAX_SIZE_MB: 2000, // Maximum size of XML file to process (2GB) - increased from 500MB
     MAX_CHANNELS_PER_SOURCE: 10000, // Maximum channels to process per source - increased from 5000
     MAX_PROGRAMS_PER_CHANNEL: 500, // Maximum programs to keep per channel - reduced from 1000 to save memory
+    // Hard ceiling on programmes buffered in the heap by the legacy
+    // epgStreamParser path. Exceeding it throws rather than ballooning: a wide
+    // feed used to buffer 2.68M programmes (~4GB retained). Bulk ingestion goes
+    // through epgParserService → xmltvParser.parseSinglePassStreaming, which
+    // streams to Postgres and is not subject to this limit.
+    MAX_IN_MEMORY_PROGRAMS: 400000,
     
     // Memory management - UPDATED for better memory usage
     CHUNKING_THRESHOLD: 50, // Save programs to disk after this many per channel - reduced from 100

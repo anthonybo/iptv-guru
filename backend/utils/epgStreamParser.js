@@ -47,13 +47,31 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
         // Track start time for performance monitoring
         const startTime = Date.now();
         
-        // Initialize data structures for efficient processing
+        // Initialize data structures for efficient processing.
+        //
+        // NOTE: despite the name, this parser streams the *file* but buffers the
+        // whole *result*. Everything below stays resident until the caller drops
+        // it. For large feeds prefer xmltvParser.parseSinglePassStreaming, which
+        // flushes to Postgres in batches and stays flat regardless of feed size.
+        // MAX_IN_MEMORY_PROGRAMS (below) is the guard rail that keeps this path
+        // from quietly eating multiple GB.
+        //
+        // There is deliberately no flat `programs` array here. It used to exist
+        // alongside programMap, holding a second reference to all 2.68M
+        // programme objects of a big feed, and every consumer only ever read
+        // its `.length` — they all fall through to programMap otherwise.
         const results = {
             channels: [],
-            programs: [],
             channelMap: new Map(),
             programMap: new Map()
         };
+        let totalPrograms = 0;
+
+        // Hard ceiling on buffered programmes. Without it a wide feed
+        // (epg_ripper_ALL_SOURCES1 → 2.68M programmes) silently grew the heap
+        // past 4GB. Failing loudly and cheaply is far better than a balloon
+        // that no GC can reclaim, and it points the caller at the right path.
+        const maxInMemoryPrograms = constants.MAX_IN_MEMORY_PROGRAMS || 400000;
         
         // Create a read stream from the file
         const fileStream = fs.createReadStream(filePath, {
@@ -169,13 +187,20 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
 
                 // Add to the program array for this channel
                 results.programMap.get(channelId).push(program);
-
-                // Add to full programs array too
-                results.programs.push(program);
+                totalPrograms++;
             });
-            
+
             programCount += pendingPrograms.length;
             pendingPrograms = [];
+
+            if (totalPrograms > maxInMemoryPrograms) {
+                handleStreamError(new Error(
+                    `EPG feed exceeds the in-memory limit of ${maxInMemoryPrograms} programmes ` +
+                    `(${totalPrograms} and counting). Ingest this source with ` +
+                    `epgParserService.parseEpgSource, which streams to Postgres in batches.`
+                ));
+                return;
+            }
             
             // Force garbage collection on a schedule to prevent memory issues
             if (programCount % (constants.FORCE_GC_AFTER_PROGRAMS || 50000) === 0 && global.gc) {
@@ -311,8 +336,19 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
                 };
             });
             
-            // Post-process programs to simplify structure and limit memory usage
+            // Post-process programs to simplify structure and limit memory usage.
+            //
+            // The cap used to be a no-op: the code sliced to maxProgramsPerChannel
+            // and stored the slice, then immediately overwrote that entry by
+            // mapping over the *unsliced* `programs` array. MAX_PROGRAMS_PER_CHANNEL
+            // was therefore never enforced, which is how a feed kept 2.68M
+            // programmes resident. Slice first, then simplify the slice.
+            //
+            // Replacing each entry in place also lets the raw programme objects for
+            // an already-processed channel become garbage immediately, instead of
+            // being pinned until the whole loop finishes.
             const maxProgramsPerChannel = constants.MAX_PROGRAMS_PER_CHANNEL || 500;
+            let keptPrograms = 0;
             results.programMap.forEach((programs, channelId) => {
                 // Sort by start time
                 programs.sort((a, b) => {
@@ -322,13 +358,15 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
                 });
 
                 // Limit the number of programs per channel
+                let kept = programs;
                 if (programs.length > maxProgramsPerChannel) {
                     logger.debug(`Limiting channel ${channelId} from ${programs.length} to ${maxProgramsPerChannel} programs`);
-                    results.programMap.set(channelId, programs.slice(0, maxProgramsPerChannel));
+                    kept = programs.slice(0, maxProgramsPerChannel);
                 }
+                keptPrograms += kept.length;
 
                 // Simplify structure for each program
-                results.programMap.set(channelId, programs.map(program => {
+                results.programMap.set(channelId, kept.map(program => {
                     return {
                         channel: program.channel || program.$?.channel,
                         start: program.start || program.$?.start,
@@ -339,6 +377,7 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
                     };
                 }));
             });
+            totalPrograms = keptPrograms;
             
             // Clean up temporary file if it exists
             if (filePath.includes('temp_epg_')) {
@@ -350,14 +389,20 @@ async function parseEpgStream(filePath, isGzipped = false, progressCallback = nu
                 }
             }
             
-            // Convert Maps back to objects for compatibility
+            // Convert Maps back to objects for compatibility.
+            //
+            // No `programs` key: callers that want a count read totalPrograms, or
+            // fall through to summing programMap (which every one of them already
+            // did as its second branch). Emitting a flat array here meant holding
+            // every programme twice for a number nobody used as anything but a
+            // length.
             const finalResult = {
                 channels: results.channels,
-                programs: results.programs,
+                totalPrograms,
                 channelMap: Object.fromEntries(results.channelMap),
                 programMap: Object.fromEntries(results.programMap)
             };
-            
+
             resolve(finalResult);
         });
         
@@ -589,19 +634,18 @@ async function downloadAndParseEpg(url, progressCallback = null) {
 
         // Report completion
         if (progressCallback) {
-            // Calculate total program count
-            let programCount = 0;
-            if (result.programMap) {
+            // Total program count. parseEpgStream reports this directly now; the
+            // programMap sums below stay as a fallback for any other shape.
+            let programCount = result.totalPrograms || 0;
+            if (!programCount && result.programMap) {
                 // If it's already an object (from Object.fromEntries)
                 if (typeof result.programMap === 'object' && !Array.isArray(result.programMap) && !(result.programMap instanceof Map)) {
                     programCount = Object.values(result.programMap).reduce((sum, programs) => sum + (Array.isArray(programs) ? programs.length : 0), 0);
-                } 
+                }
                 // If it's still a Map
                 else if (result.programMap instanceof Map) {
                     programCount = Array.from(result.programMap.values()).reduce((sum, programs) => sum + (Array.isArray(programs) ? programs.length : 0), 0);
                 }
-            } else {
-                programCount = result.programs.length;
             }
 
             progressCallback({

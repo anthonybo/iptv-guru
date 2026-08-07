@@ -740,6 +740,18 @@ async function parseSinglePassStreaming(filePath, sourceId, onProgress = null, d
       if (tagName === 'channel' && currentChannel) {
         if (currentChannel.id && currentChannel.name) {
           pendingChannels.push(currentChannel);
+          // Register the id for orphan checks HERE, at parse time — not in
+          // flushChannelsOnce after the DB insert resolves.
+          //
+          // flushChannelsOnce is async and only populated channelIdSet once
+          // `await dbService.saveChannels(batch)` came back. pauseUpstream()
+          // pauses the read stream but cannot un-emit the chunk SAX is already
+          // walking, so every programme in that in-flight chunk hit the
+          // `!channelIdSet.has(...)` branch and was silently counted as an
+          // orphan and dropped. On open-epg sports1 that lost 385 of 1260
+          // programmes (30%) even though the file declares all 35 channels
+          // before the first programme and has zero real orphans.
+          channelIdSet.add(currentChannel.id);
         }
         currentChannel = null;
       } else if (tagName === 'programme' && currentProgram) {

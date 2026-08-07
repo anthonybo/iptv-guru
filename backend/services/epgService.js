@@ -3028,11 +3028,12 @@ async function loadSingleEpgSource(url, options = {}) {
                 fs.mkdirSync(chunkPath, { recursive: true });
             }
 
-            // Calculate total program count from the result
-            let totalPrograms = 0;
-            if (result.programs && Array.isArray(result.programs)) {
-                totalPrograms = result.programs.length;
-            } else if (result.programMap) {
+            // Calculate total program count from the result. parseEpgStream
+            // reports totalPrograms directly (it no longer returns a flat
+            // `programs` array — see epgStreamParser); the programMap sums are
+            // the fallback for the Xtream/cached shapes.
+            let totalPrograms = result.totalPrograms || 0;
+            if (!totalPrograms && result.programMap) {
                 // If programMap exists, count all programs across all channels
                 if (result.programMap instanceof Map) {
                     totalPrograms = Array.from(result.programMap.values()).reduce((sum, programs) => sum + (Array.isArray(programs) ? programs.length : 0), 0);
@@ -3067,10 +3068,8 @@ async function loadSingleEpgSource(url, options = {}) {
         }
 
         // Calculate total programs for return value (may be different from cache if already calculated above)
-        let returnTotalPrograms = 0;
-        if (result.programs && Array.isArray(result.programs)) {
-            returnTotalPrograms = result.programs.length;
-        } else if (result.programMap) {
+        let returnTotalPrograms = result.totalPrograms || 0;
+        if (!returnTotalPrograms && result.programMap) {
             if (result.programMap instanceof Map) {
                 returnTotalPrograms = Array.from(result.programMap.values()).reduce((sum, programs) => sum + (Array.isArray(programs) ? programs.length : 0), 0);
             } else {

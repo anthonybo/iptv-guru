@@ -274,36 +274,27 @@ if (!fs.existsSync(chunksDir)) {
   fs.mkdirSync(chunksDir, { recursive: true });
 }
 
-// Load EPG data in the background
-setTimeout(async () => {
-  try {
-    const { EXTERNAL_EPG_URLS } = require('./config/constants');
-    const { loadAllExternalEPGs } = require('./services/epgService');
-    
-    if (!EXTERNAL_EPG_URLS || EXTERNAL_EPG_URLS.length === 0) {
-      logger.warn('No EPG sources defined in constants.js');
-      return;
-    }
-    
-    logger.info(`Loading EPG data from ${EXTERNAL_EPG_URLS.length} sources with unlimited channels`);
-    const result = await loadAllExternalEPGs(null, {
-      maxChannelsPerSource: 0, // No limit - process all channels
-      forceRefresh: false
-    });
-    
-    // Check if result is valid
-    if (result && Array.isArray(result)) {
-      const successCount = result.filter(r => r && r.success).length;
-      const totalChannels = result.reduce((sum, src) => sum + (src && src.channels ? src.channels.length : 0), 0);
-      
-      logger.info(`Successfully loaded ${successCount} EPG sources with ${totalChannels} channels in the background`);
-    } else {
-      logger.warn(`Unexpected result from loadAllExternalEPGs (type: ${typeof result})`);
-    }
-  } catch (error) {
-    logger.error('Failed to load EPG data in the background', { error: error.message, stack: error.stack });
-  }
-}, 10000); // Wait 10 seconds after server start to begin loading
+// NO startup in-memory EPG load. This used to call loadAllExternalEPGs()
+// 10s after boot, and it was the single largest memory consumer in the app:
+// ~4.3GB of retained heap (RSS ~3.9GB) on every cold start with a stale cache.
+//
+// Why it was so expensive: loadAllExternalEPGs fans out over all sources with
+// Promise.all, and each one runs epgStreamParser.parseEpgStream, which holds
+// every channel AND every programme of the whole feed in memory at once.
+// epg_ripper_ALL_SOURCES1 alone is 1.86GB of XML → 26,675 channels and
+// 2,679,469 programme objects. Six of those parses ran concurrently.
+//
+// Why it was pointless: every URL in EXTERNAL_EPG_URLS is already a subset of
+// config/epg_sources.json, which the 3AM cron (EPG_AUTO_REFRESH_CRON) ingests
+// into Postgres via epgParserService → xmltvParser.parseSinglePassStreaming.
+// That path flushes to the DB in batches and stays flat regardless of feed
+// size. Runtime EPG reads all go through epgQueryService against Postgres, and
+// the parsed programmes this path built were discarded by the caller — the only
+// artifact it left was a `<md5>_channels.json` cache that nothing but
+// loadSingleEpgSource itself ever read.
+//
+// If you need to force an EPG ingest outside the cron, POST to
+// /api/epg-refresh/source (single) or /api/epg-refresh/all (bulk).
 
 // Add middleware to validate session IDs
 app.use(['/api/channels/:sessionId', '/api/channels/:sessionId/categories'], (req, res, next) => {
@@ -792,12 +783,18 @@ function reportMemoryUsage() {
   const rss = Math.round(memoryUsage.rss / 1024 / 1024);
   
   logger.info(`Memory usage: ${heapUsedMB}MB / ${heapTotalMB}MB (RSS: ${rss}MB)`);
-  
-  // Trigger garbage collection if available and heap usage is high (over 80% of total)
-  if (global.gc && heapUsedMB > heapTotalMB * 0.8) {
-    logger.info('High memory usage detected, triggering garbage collection');
+
+  // Compare against the heap *limit*, not heapTotal. heapTotal is only what V8
+  // has currently committed, and it tracks heapUsed closely — so the old
+  // `heapUsed > heapTotal * 0.8` test fired constantly at trivial usage (it
+  // logged "High memory usage detected" at 45MB/51MB) while telling us nothing
+  // about real headroom. It also stayed true during the genuine 4.3GB event,
+  // where the repeated forced GCs reclaimed nothing because the data was live.
+  const usedFraction = memoryUsage.heapUsed / v8.getHeapStatistics().heap_size_limit;
+  if (global.gc && usedFraction > 0.75) {
+    logger.info(`High memory usage detected (${Math.round(usedFraction * 100)}% of heap limit), triggering garbage collection`);
     global.gc();
-    
+
     // Report memory usage after GC
     const afterGC = process.memoryUsage();
     const afterHeapUsedMB = Math.round(afterGC.heapUsed / 1024 / 1024);
@@ -806,14 +803,12 @@ function reportMemoryUsage() {
   }
 }
 
-// Log node memory limit
-const memoryLimit = process.argv.find(arg => arg.includes('--max-old-space-size='));
-if (memoryLimit) {
-  const limitMB = memoryLimit.split('=')[1];
-  logger.info(`Node.js heap size limit: ${limitMB} MB`);
-} else {
-  logger.info('Node.js using default heap size limit');
-}
+// Log the node memory limit. Read it from V8 rather than scanning process.argv:
+// under nodemon the --max-old-space-size flag is passed to the child differently
+// and never appears in argv, so the old check always took the else branch and
+// logged "using default heap size limit" directly under the line reporting the
+// real (explicitly configured) limit.
+logger.info(`Node.js heap size limit: ${Math.round(v8.getHeapStatistics().heap_size_limit / (1024 * 1024))} MB`);
 
 // Schedule periodic memory usage reporting
 setInterval(reportMemoryUsage, 5 * 60 * 1000); // Every 5 minutes
