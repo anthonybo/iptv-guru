@@ -25,6 +25,11 @@ export default defineConfig({
   },
   server: {
     host: true,
+    // Vite blocks requests whose Host header it doesn't recognise, and raw IPv4 is
+    // the only form it allows outright. A leading dot matches any name with that
+    // suffix, so this covers every Bonjour name — this Mac's own and any alias —
+    // without letting an arbitrary hostname through.
+    allowedHosts: ['.local'],
     port: 3000,
     proxy: {
       '/api': {
