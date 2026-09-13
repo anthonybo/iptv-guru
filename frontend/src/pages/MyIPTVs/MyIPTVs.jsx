@@ -5,7 +5,12 @@ import DomainSection from './DomainSection';
 import SortMenu from './SortMenu';
 import { useTestResults } from './useTestResults';
 import { useAppContext } from '../../contexts/AppContext';
-import { groupSourcesByDomain, getRefreshHostKey, SORT_OPTIONS, DEFAULT_SORT_KEY } from './utils';
+import { groupSourcesByDomain, getRefreshHostKey, getSourceBucket, getAccountLabel, daysUntilExp, SORT_OPTIONS, DEFAULT_SORT_KEY } from './utils';
+import SourceFilterTabs from './SourceFilterTabs';
+import BulkDeleteModal from './BulkDeleteModal';
+import {
+  startTestRun, recordTestResult, finishTestRun, abortTestRun, setTestCancelHandler, getTestRun, markTestStarted, clearTestResult, setTestResumeHandler, openTestDrawer,
+} from '../../services/testRunStore';
 import { showToast } from '../../components/Toast';
 
 /**
@@ -54,7 +59,6 @@ const MyIPTVs = ({
 }) => {
   const { sourceListRevision, bumpSourceListRevision, setShowAddModal } = useAppContext();
   const [sources, setSources] = useState([]);
-  const domainGroups = useMemo(() => groupSourcesByDomain(sources), [sources]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notification, setNotification] = useState(null);
@@ -72,6 +76,11 @@ const MyIPTVs = ({
   // localStorage so the user's preference survives reloads. Effective
   // sort key for a domain card = override OR global default.
   const SORT_STORAGE_KEY = 'myiptvs.sortPrefs.v1';
+  // Which health bucket the list is filtered to. Not persisted: the page
+  // should open showing everything, and the summary banner is what routes the
+  // user to Failing after a refresh.
+  const [activeTab, setActiveTab] = useState('all');
+
   const [globalSortKey, setGlobalSortKey] = useState(DEFAULT_SORT_KEY);
   const [domainSortKeys, setDomainSortKeys] = useState({}); // { [domainKey]: sortKey }
 
@@ -135,6 +144,231 @@ const MyIPTVs = ({
     setPendingResult: setPendingTestResult,
     removeResults: removeTestResults,
   } = useTestResults();
+
+  // Bucket from DURABLE state only — deliberately ignoring the transient
+  // `sourceRefreshStatus`. Passing it would flip every row to 'loading' mid
+  // refresh and make sources jump between tabs while the user is reading them.
+  const bucketOf = React.useCallback(
+    (s) => getSourceBucket(s, testResults[s.id]),
+    [testResults]
+  );
+
+  const tabCounts = useMemo(() => {
+    const c = { all: sources.length, working: 0, failing: 0, expired: 0, throttled: 0 };
+    sources.forEach((s) => { c[bucketOf(s)] += 1; });
+    return c;
+  }, [sources, bucketOf]);
+
+  const visibleSources = useMemo(
+    () => (activeTab === 'all' ? sources : sources.filter((s) => bucketOf(s) === activeTab)),
+    [sources, activeTab, bucketOf]
+  );
+
+  // Throttling is per host and clears on its own. Retrying inside the window
+  // extends the block, so the refresh bank is held shut until the oldest
+  // attempt ages out rather than letting the user make it worse.
+  const expiringSoonCount = useMemo(
+    () => sources.filter((s) => {
+      const d = daysUntilExp(s.exp_date);
+      return d !== null && d >= 0 && d <= 14;
+    }).length,
+    [sources]
+  );
+
+  const THROTTLE_COOLDOWN_MS = 10 * 60 * 1000;
+  const throttleReadyInMs = useMemo(() => {
+    const waits = sources
+      .filter((s) => s.last_refresh_status === 'rate_limited' && s.last_refresh_attempt)
+      .map((s) => new Date(s.last_refresh_attempt).getTime() + THROTTLE_COOLDOWN_MS - Date.now())
+      .filter((ms) => ms > 0);
+    return waits.length ? Math.max(...waits) : 0;
+  }, [sources]);
+
+  // Hoisted so BOTH the header bank and the per-host "Refresh all" buttons
+  // honour the same hold. Disabling only the header would leave the cooldown
+  // trivially bypassable from any domain card.
+  const throttleHeld = activeTab === 'throttled' && throttleReadyInMs > 0;
+
+  const formatWait = (ms) => {
+    const mins = Math.ceil(ms / 60000);
+    if (mins < 60) return `${mins}m`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  };
+
+  const domainGroups = useMemo(() => groupSourcesByDomain(visibleSources), [visibleSources]);
+
+  // ── Bucket-wide actions ─────────────────────────────────────────────
+  // Both operate on exactly what the active tab is showing, so the tab is the
+  // scope for testing and deleting as well as refreshing.
+  // Wall-clock estimate for a refresh. The loop runs every host bucket in
+  // parallel (Promise.all over sourcesByHost) and serialises within a host, so
+  // the critical path is the busiest host, not the total source count.
+  const PER_SOURCE_SEC = { all: 300, channels: 20, movies: 120, series: 120 };
+  const [hoveredMode, setHoveredMode] = useState(null);
+
+  const estimateSeconds = React.useCallback((mode) => {
+    if (visibleSources.length === 0) return 0;
+    const byHost = {};
+    visibleSources.forEach((s) => {
+      const k = getRefreshHostKey(s);
+      byHost[k] = (byHost[k] || 0) + 1;
+    });
+    const longestQueue = Math.max(...Object.values(byHost));
+    return longestQueue * (PER_SOURCE_SEC[mode] ?? 0);
+  }, [visibleSources]);
+
+  const formatDuration = (sec) => {
+    if (sec < 60) return `${Math.max(1, Math.round(sec))}s`;
+    const mins = Math.round(sec / 60);
+    if (mins < 60) return `~${mins} min`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `~${h}h ${m}m` : `~${h}h`;
+  };
+
+  // Ref rather than state: handleTestStreams reads this from inside async
+  // callbacks that closed over an earlier render, where the state value would
+  // still be false and the toasts would fire anyway.
+  const bulkTestingRef = React.useRef(false);
+  const bulkCancelRef = React.useRef(false);
+  // One tooling message per run, not one per source.
+  const toolingWarnedRef = React.useRef(false);
+  const testAbortRef = React.useRef(null);
+  const [bulkTesting, setBulkTesting] = useState(false);
+  const [bulkDelete, setBulkDelete] = useState(null); // { sources, groups } | null
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteProgress, setBulkDeleteProgress] = useState({ done: 0, total: 0 });
+  const [bulkDeleteStartedAt, setBulkDeleteStartedAt] = useState(null);
+  const [bulkDeleteElapsedMs, setBulkDeleteElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!bulkDeleteStartedAt) return undefined;
+    const id = setInterval(() => setBulkDeleteElapsedMs(Date.now() - bulkDeleteStartedAt), 250);
+    return () => clearInterval(id);
+  }, [bulkDeleteStartedAt]);
+
+  // Same worker-pool shape and concurrency DomainSection uses for its per-host
+  // Test all, so a bucket-wide run doesn't hit providers any harder than the
+  // per-host button the user already has.
+  const MAX_TEST_CONCURRENT = 2;
+
+
+  const cancelBulkTest = () => { bulkCancelRef.current = true; };
+
+  // `explicitTargets` lets a resumed run re-test only what a reload interrupted,
+  // while a normal click tests whatever the active tab is showing.
+  const handleTestVisible = async (explicitTargets = null, scopeLabel = null) => {
+    const targets = explicitTargets && explicitTargets.length
+      ? explicitTargets
+      : [...visibleSources];
+    if (bulkTesting || targets.length === 0) return;
+    bulkTestingRef.current = true;   // silences the per-source toasts
+    bulkCancelRef.current = false;
+    toolingWarnedRef.current = false;
+    setBulkTesting(true);
+    removeTestResults(targets.map((s) => s.id));
+
+    // Hand the run to the app-wide store: the drawer renders it, and Stop in
+    // the drawer calls back into this loop's cancel flag.
+    const bucketBefore = new Map(targets.map((s) => [s.id, bucketOf(s)]));
+    // Abort in-flight requests too, not just the queue — otherwise Stop waits
+    // out the current source (up to ~35s) and reads as a dead button.
+    const ac = new AbortController();
+    testAbortRef.current = ac;
+    setTestCancelHandler(() => {
+      bulkCancelRef.current = true;
+      try { ac.abort(); } catch (e) { /* already aborted */ }
+    });
+    startTestRun({
+      scope: scopeLabel || activeTab,
+      sources: targets.map((s) => ({
+        id: s.id,
+        // Same label the table rows show (MAC / username), so a row in the
+        // drawer is recognisable as the row on the page. The bare host was
+        // redundant with the line underneath it.
+        label: getAccountLabel(s) || s.nickname || s.name || '—',
+        host: (s.url || '').replace(/^https?:\/\//, '').split('/')[0] || '—',
+      })),
+    });
+
+    const queue = [...targets];
+    const workers = Array.from({ length: Math.min(MAX_TEST_CONCURRENT, queue.length) }, async () => {
+      while (queue.length > 0) {
+        if (bulkCancelRef.current) return;
+        const next = queue.shift();
+        if (!next) continue;
+        markTestStarted(next.id);
+        try { await handleTestStreams(next.id, ac.signal); } catch (e) { /* the row's chip carries the failure */ }
+      }
+    });
+    await Promise.all(workers);
+
+    bulkTestingRef.current = false;
+    setBulkTesting(false);
+    setTestCancelHandler(null);
+    testAbortRef.current = null;
+
+    // "Moved to Working" is the outcome the user is actually after, so count it
+    // rather than leaving them to diff two tab numbers. Read the verdicts back
+    // from the store: React state for testResults may not have flushed yet.
+    const finalResults = getTestRun().results || {};
+    // Break it down: "1 moved to Working" next to "Passed 0" reads like a bug.
+    // It was the partial that moved — say so.
+    const movedToWorking = targets.reduce((acc, src) => {
+      const was = bucketBefore.get(src.id);
+      const st = finalResults[src.id]?.status;
+      if (was !== 'failing') return acc;
+      if (st === 'passed') acc.passed += 1;
+      else if (st === 'partial') acc.partial += 1;
+      return acc;
+    }, { passed: 0, partial: 0 });
+    finishTestRun({ cancelled: bulkCancelRef.current, movedToWorking });
+  };
+
+  // Latest sources without re-registering the handler: the effect below must
+  // run ONCE. With no dependency array its cleanup nulled the handler on every
+  // render, and the drawer — a sibling component — could read
+  // canResumeTestRun() during that gap and decide there was nothing to resume.
+  const sourcesRef = React.useRef(sources);
+  useEffect(() => { sourcesRef.current = sources; }, [sources]);
+
+  // Offered by the drawer after a reload or a Stop left sources untested.
+  // Re-tests only those; everything already collected stands.
+  useEffect(() => {
+    setTestResumeHandler((pendingIds) => {
+      const byId = new Map(sourcesRef.current.map((s) => [s.id, s]));
+      const targets = pendingIds.map((id) => byId.get(id)).filter(Boolean);
+      if (targets.length) {
+        openTestDrawer();
+        handleTestVisible(targets, getTestRun().scope || 'resumed');
+      }
+    });
+    return () => setTestResumeHandler(null);
+  }, []);
+
+  const handleBulkDeleteConfirmed = async () => {
+    if (!bulkDelete || bulkDeleting) return;
+    const targets = bulkDelete.sources;
+    setBulkDeleting(true);
+    setBulkDeleteProgress({ done: 0, total: targets.length });
+    setBulkDeleteStartedAt(Date.now());
+    setBulkDeleteElapsedMs(0);
+    // Serial: the DELETE cascades into the media library and firing 40 of them
+    // at once is how the row-lock contention on movie_streams turns a minute
+    // into a stall.
+    for (const src of targets) {
+      try { await handleDelete(src.id); } catch (e) { /* handleDelete notifies */ }
+      setBulkDeleteProgress((p) => ({ ...p, done: p.done + 1 }));
+    }
+    setBulkDeleting(false);
+    setBulkDeleteStartedAt(null);
+    setBulkDeleteElapsedMs(0);
+    setBulkDelete(null);
+    setNotification({ type: 'success', message: `Deleted ${targets.length} sources` });
+    setTimeout(() => setNotification(null), 4000);
+  };
 
   // Load sources on mount + whenever the global AddSourceModal bumps
   // the revision counter (a new single-source add, or each bulk-added
@@ -407,7 +641,20 @@ const MyIPTVs = ({
   //     near the same time.
   const inflightTestsRef = React.useRef(new Set());
 
-  const handleTestStreams = async (sourceId) => {
+  // ffprobe's stderr often quotes the full stream URL, which for Xtream is
+  // http://host/live/<username>/<password>/<id>.ts — so surfacing it verbatim
+  // puts credentials on screen (and into any screenshot of this panel). Keep
+  // the host, drop the rest.
+  const sanitizeStreamError = (msg) => {
+    if (!msg) return null;
+    return String(msg)
+      .replace(/https?:\/\/[^\s"']+/g, (u) => {
+        try { return new URL(u).host; } catch (e) { return '[stream url]'; }
+      })
+      .slice(0, 160);
+  };
+
+  const handleTestStreams = async (sourceId, signal) => {
     const source = sources.find(s => s.id === sourceId);
     const sourceName = source?.nickname || source?.name || 'Source';
 
@@ -416,7 +663,7 @@ const MyIPTVs = ({
     inflightTestsRef.current.add(sourceId);
     const wasSolo = inflightTestsRef.current.size === 1;
 
-    setNotification({
+    if (!bulkTestingRef.current) setNotification({
       type: 'info',
       message: `Testing streams for ${sourceName}...`
     });
@@ -440,14 +687,25 @@ const MyIPTVs = ({
     };
 
     try {
-      const result = await iptvSourcesService.testStreams(sourceId);
+      const result = await iptvSourcesService.testStreams(sourceId, { signal });
 
       if (result.success && result.diagnostics) {
         const diag = result.diagnostics;
+        // Mirror the verdict into the app-wide run store so the drawer can
+        // show it from any route.
+        recordTestResult(sourceId, {
+          status: classify(diag),
+          passed: diag?.passed ?? 0,
+          tested: diag?.tested ?? 0,
+          resolution: (diag?.results || []).find((r) => r.resolution)?.resolution || null,
+          error: sanitizeStreamError((diag?.results || []).find((r) => r.error)?.error) || null,
+        });
         setTestResult(sourceId, {
           status: classify(diag),
           passed: diag.passed ?? 0,
           tested: diag.tested ?? 0,
+          // Sanitised: ffprobe quotes the stream URL, which carries credentials.
+          error: sanitizeStreamError((diag?.results || []).find((r) => r.error)?.error) || null,
           diagnostics: diag,
         });
 
@@ -459,7 +717,7 @@ const MyIPTVs = ({
         // user can click after the fact.
         const stillSolo = wasSolo && inflightTestsRef.current.size === 1;
         const message = `${sourceName}: ${diag.passed}/${diag.tested} streams passed.`;
-        setNotification({
+        if (!bulkTestingRef.current) setNotification({
           type: diag.overallStatus === 'failing' ? 'warning' : diag.overallStatus === 'healthy' ? 'success' : 'info',
           message,
           action: {
@@ -487,14 +745,39 @@ const MyIPTVs = ({
         // chip shows the error state (not an indefinite spinner).
         setTestResult(sourceId, {
           status: 'error',
-          error: result?.error || 'Test failed',
+          error: sanitizeStreamError(result?.error) || 'Test failed',
         });
       }
     } catch (err) {
+      // Stop was pressed. Not a failure — leave no verdict behind.
+      if (err?.cancelled) {
+        removeTestResults([sourceId]);
+        clearTestResult(sourceId); // drop the spinner; this one never finished
+        return;
+      }
+      // 503 + toolingUnavailable means OUR prober is broken, not the stream.
+      // Recording a failure here would mark healthy sources as dead — and with
+      // bucket-wide delete one button away, that is how good accounts get
+      // removed over a local Homebrew problem. Clear the pending chip, stop the
+      // run (every other source would fail identically) and say it once.
+      if (err?.response?.status === 503 && err?.response?.data?.toolingUnavailable) {
+        removeTestResults([sourceId]);
+        bulkCancelRef.current = true;
+        abortTestRun(err.response.data.error);
+        if (!toolingWarnedRef.current) {
+          toolingWarnedRef.current = true;
+          setNotification({
+            type: 'error',
+            message: `${err.response.data.error} ${err.response.data.hint || ''}`.trim()
+          });
+        }
+        return;
+      }
       console.error('Error testing streams:', err);
       const errorMsg = err.response?.data?.error || err?.message || 'Failed to test streams';
-      setTestResult(sourceId, { status: 'error', error: errorMsg });
-      setNotification({
+      recordTestResult(sourceId, { status: 'failed', passed: 0, tested: 0, error: sanitizeStreamError(errorMsg) });
+      setTestResult(sourceId, { status: 'error', error: sanitizeStreamError(errorMsg) });
+      if (!bulkTestingRef.current) setNotification({
         type: 'error',
         message: `${sourceName}: ${errorMsg}`
       });
@@ -554,6 +837,10 @@ const MyIPTVs = ({
     const targets = (Array.isArray(sourcesToRefresh) && sourcesToRefresh.length > 0)
       ? sourcesToRefresh
       : sources;
+    // A stuck `isRefreshingAll` makes this guard swallow every later click in
+    // silence — the button looks alive, nothing reaches the backend, and the
+    // only symptom is a failure counter that never moves. The try/finally at
+    // the end of this function is what guarantees the flag comes back down.
     if (isRefreshingAll || targets.length === 0) return;
 
     setIsRefreshingAll(true);
@@ -565,6 +852,8 @@ const MyIPTVs = ({
     // a previous run.
     refreshCancelledRef.current = false;
     refreshAbortRef.current = new AbortController();
+
+    try {
 
     // Initialize THIS run's sources as loading. Don't wipe sourceRefreshStatus
     // for sources NOT in this run — they may still be showing a
@@ -739,9 +1028,6 @@ const MyIPTVs = ({
     // all doesn't add or remove sources, so the AppContext's
     // userSources doesn't need a bump either.
 
-    setIsRefreshingAll(false);
-    setRefreshingScope(null);
-    setRefreshingMode(null);
     setRefreshProgress({ current: 0, total: 0 });
     refreshAbortRef.current = null;
     refreshCancelledRef.current = false;
@@ -761,6 +1047,13 @@ const MyIPTVs = ({
         return newStatus;
       });
     }, 8000);
+    } finally {
+      // Unconditionally, and last: an exception anywhere above must not leave
+      // isRefreshingAll stuck true, which silently blocks every later refresh.
+      setIsRefreshingAll(false);
+      setRefreshingScope(null);
+      setRefreshingMode(null);
+    }
   };
 
   const handleEditCredentials = async (sourceId, credentials) => {
@@ -834,6 +1127,30 @@ const MyIPTVs = ({
                 {refreshSummary.failCount > 0 && <span className="text-red-300">, {refreshSummary.failCount} failed</span>}
               </span>
             </div>
+            <div className="flex items-center gap-2">
+              {/* The summary used to state a failure count and stop, leaving the
+                  user to hunt for red rows across every domain card. These hand
+                  the run's outcome straight to the bucket that holds it. */}
+              {tabCounts.failing > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('failing'); setRefreshSummary(null); }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1.5 text-xs font-medium text-red-100 transition-colors duration-150 hover:bg-red-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70"
+                >
+                  Review failing
+                  <span className="font-mono tabular-nums">{tabCounts.failing}</span>
+                </button>
+              )}
+              {tabCounts.throttled > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('throttled'); setRefreshSummary(null); }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-100 transition-colors duration-150 hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                >
+                  View throttled
+                  <span className="font-mono tabular-nums">{tabCounts.throttled}</span>
+                </button>
+              )}
             <button
               onClick={() => setRefreshSummary(null)}
               className="text-current opacity-70 hover:opacity-100 transition-opacity p-1"
@@ -842,6 +1159,7 @@ const MyIPTVs = ({
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
+            </div>
           </div>
         </div>
       )}
@@ -854,7 +1172,10 @@ const MyIPTVs = ({
             Manage your IPTV sources and click on one to view its channels
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        {/* Wraps rather than overflowing: the refresh bank grew a scope label,
+            and this cluster (sort + refresh + add) is ~970px on its own. Without
+            wrapping it pushes the whole page sideways on a narrow window. */}
+        <div className="flex flex-wrap items-center justify-end gap-3">
           <SortMenu
             label="Sort all"
             value={globalSortKey}
@@ -877,11 +1198,20 @@ const MyIPTVs = ({
               No layout shift on activation — each cell carries a
               min-width sized for its longest legible state. */}
           {(() => {
-            const allDisabled = sources.length === 0;
+            // The bank refreshes whatever the active tab is showing, so the
+            // tab doubles as the refresh scope. On Throttled it is held shut
+            // while the cooldown runs: firing again there is the one action
+            // that makes the user's problem worse.
+            const allDisabled = visibleSources.length === 0 || throttleHeld;
             const REFRESH_MODES = [
               {
                 key: 'all',
-                label: 'ALL',
+                // "Everything" not "ALL": the bucket tabs directly below have
+                // their own "All", and the two meant different nouns — all
+                // DATA TYPES here vs all SOURCES there — while sitting 40px
+                // apart. Same word, different scope, is the whole reason this
+                // control read as a second row of tabs.
+                label: 'Refresh everything',
                 title: 'Channels + Movies + TV Series. Slowest (~5 min/source).',
                 primary: true,
                 minW: 'min-w-[72px]',
@@ -935,7 +1265,7 @@ const MyIPTVs = ({
               <>
                 <div
                   role="group"
-                  aria-label="Refresh scope"
+                  aria-label="Refresh"
                   className={[
                     'inline-flex items-stretch rounded-xl overflow-hidden',
                     'border border-emerald-500/40 bg-slate-950/30',
@@ -951,9 +1281,13 @@ const MyIPTVs = ({
                         key={mode.key}
                         type="button"
                         onClick={() =>
-                          handleRefreshAll(null, null, mode.key)
+                          handleRefreshAll(visibleSources, null, mode.key)
                         }
                         disabled={isLocked}
+                        onMouseEnter={() => setHoveredMode(mode.key)}
+                        onMouseLeave={() => setHoveredMode(null)}
+                        onFocus={() => setHoveredMode(mode.key)}
+                        onBlur={() => setHoveredMode(null)}
                         title={isActive
                           ? `Refreshing ${refreshProgress.current}/${refreshProgress.total} sources — ${mode.label}…`
                           : mode.title}
@@ -1014,6 +1348,7 @@ const MyIPTVs = ({
                     );
                   })}
                 </div>
+
                 {/* Cancel — sibling chip in rose. Only renders mid-flight.
                     Slim gap (gap-1.5 in the parent flex) sets it apart
                     from the emerald bank without orphaning it. */}
@@ -1044,6 +1379,147 @@ const MyIPTVs = ({
           </button>
         </div>
       </header>
+
+      {/* Status filter — sits under the header because it scopes everything
+          below it, including the emerald refresh bank above: selecting a tab
+          narrows what ALL / CHANNELS / MOVIES / SERIES will refresh. That is
+          the whole point of the control. Rechecking only the failed sources is
+          "pick Failing, press ALL" rather than a second row of buttons. */}
+      {!loading && !error && sources.length > 0 && (
+        <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+          {/* Five tabs measure 427px against ~358px of phone width, so the strip
+              scrolls below sm and the selected tab is pulled into view. The edge
+              fade is what tells the user there is more to the right; above sm the
+              strip fits (574px in >=608px) and the mask is removed so the last
+              tab is not dimmed for no reason. */}
+          <div className="max-w-full overflow-x-auto [mask-image:linear-gradient(to_right,black_88%,transparent)] sm:[mask-image:none]">
+          <SourceFilterTabs
+            value={activeTab}
+            onChange={setActiveTab}
+            counts={tabCounts}
+            disabled={isRefreshingAll}
+          />
+          </div>
+
+          {/* Scope + cost live on this line, not hanging off the toolbar. It is
+              already the page's slot for contextual text, it is left-aligned
+              against the tabs that set the scope, and it leaves the header a
+              single row of controls that share one vertical centre. Throttle
+              and expiry guidance outrank the estimate on those two tabs. */}
+          {!(activeTab === 'throttled' || activeTab === 'expired') && visibleSources.length > 0 && (
+            <p className="text-xs text-slate-500">
+              Refreshing{' '}
+              <span className="font-mono tabular-nums text-slate-300">{visibleSources.length}</span>
+              {activeTab !== 'all' ? ` ${activeTab}` : ''}
+              {' '}{visibleSources.length === 1 ? 'source' : 'sources'}
+              {' · '}
+              <span className="text-slate-300">
+                {(() => {
+                  const m = hoveredMode || 'all';
+                  return m === 'all' ? 'Everything' : m === 'series' ? 'TV Series' : m.charAt(0).toUpperCase() + m.slice(1);
+                })()}
+              </span>
+              {' '}
+              <span className="font-mono tabular-nums text-slate-300">
+                {formatDuration(estimateSeconds(hoveredMode || 'all'))}
+              </span>
+            </p>
+          )}
+
+          {(activeTab === 'throttled' || activeTab === 'expired') && (
+            <p className="text-xs text-slate-400">
+              {activeTab === 'throttled' && throttleReadyInMs > 0 ? (
+                <>
+                  Providers throttle by host and clear on their own. Retrying now extends the block
+                  {' — '}
+                  <span className="font-mono tabular-nums text-amber-300">
+                    ready in {formatWait(throttleReadyInMs)}
+                  </span>.
+                </>
+              ) : activeTab === 'expired' ? (
+                <>
+                  Subscription end date has passed. Refresh to pick up a renewal
+                  {expiringSoonCount > 0 && (
+                    <>
+                      {' — '}
+                      <span className="font-mono tabular-nums text-violet-300">{expiringSoonCount}</span>
+                      {' '}more {expiringSoonCount === 1 ? 'expires' : 'expire'} within 14 days
+                    </>
+                  )}.
+                </>
+              ) : null}
+            </p>
+          )}
+
+          {/* Bucket-wide actions. Test is an emerald outline like the per-host
+              Test all; Remove stays quiet and only tints red on hover, the same
+              way the per-host delete does — destructive controls here are
+              reachable, never eye-catching. */}
+          {activeTab !== 'all' && visibleSources.length > 0 && (
+            <div className="flex items-center gap-2 sm:ml-auto">
+              <button
+                type="button"
+                onClick={handleTestVisible}
+                disabled={bulkTesting || isRefreshingAll}
+                className={[
+                  'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold',
+                  'transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70',
+                  bulkTesting
+                    ? 'border-blue-500/40 bg-blue-500/10 text-blue-200'
+                    : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300 hover:border-emerald-500/50 hover:bg-emerald-500/15',
+                  isRefreshingAll && !bulkTesting ? 'opacity-40 cursor-not-allowed' : '',
+                ].filter(Boolean).join(' ')}
+              >
+                {bulkTesting ? (
+                  <>
+                    <svg className="h-3.5 w-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth={4} />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    <span className="font-mono tabular-nums">Testing</span>
+                  </>
+                ) : (
+                  <>
+                    <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    Test all <span className="font-mono tabular-nums">{visibleSources.length}</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBulkDelete({ sources: visibleSources, groups: domainGroups })}
+                disabled={bulkTesting || isRefreshingAll}
+                className={[
+                  'inline-flex items-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/40 px-3 py-1.5 text-xs font-semibold text-slate-400',
+                  'transition-colors duration-150 hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-200',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70',
+                  bulkTesting || isRefreshingAll ? 'opacity-40 cursor-not-allowed' : '',
+                ].filter(Boolean).join(' ')}
+              >
+                <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+                Remove all <span className="font-mono tabular-nums">{visibleSources.length}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <BulkDeleteModal
+        open={!!bulkDelete}
+        tabLabel={activeTab.charAt(0).toUpperCase() + activeTab.slice(1)}
+        sources={bulkDelete?.sources || []}
+        groups={bulkDelete?.groups || []}
+        deleting={bulkDeleting}
+        progress={bulkDeleteProgress}
+        elapsedMs={bulkDeleteElapsedMs}
+        onCancel={() => { if (!bulkDeleting) setBulkDelete(null); }}
+        onConfirm={handleBulkDeleteConfirmed}
+      />
 
       {/* Loading state */}
       {loading && (
@@ -1098,8 +1574,60 @@ const MyIPTVs = ({
         </div>
       )}
 
+      {/* Bucket is empty — a distinct state from "no sources at all". Reaching
+          zero Failing is the outcome the user is working toward, so it reads as
+          a result rather than a blank panel. */}
+      {!loading && !error && sources.length > 0 && visibleSources.length === 0 && (
+        <div className="mt-4 rounded-xl border border-slate-700/70 bg-slate-900/30 px-6 py-10 text-center">
+          {activeTab === 'failing' ? (
+            <>
+              <h3 className="text-base font-semibold text-emerald-100">Nothing is failing</h3>
+              <p className="mt-1.5 text-sm text-slate-400">
+                All <span className="font-mono tabular-nums text-slate-200">{sources.length}</span> sources
+                last refreshed without an error.
+              </p>
+            </>
+          ) : activeTab === 'expired' ? (
+            <>
+              <h3 className="text-base font-semibold text-slate-100">Nothing has expired</h3>
+              <p className="mt-1.5 text-sm text-slate-400">
+                {expiringSoonCount > 0 ? (
+                  <>
+                    <span className="font-mono tabular-nums text-slate-200">{expiringSoonCount}</span>
+                    {' '}{expiringSoonCount === 1 ? 'subscription expires' : 'subscriptions expire'} within 14 days.
+                  </>
+                ) : (
+                  <>Every subscription with an end date is still in date.</>
+                )}
+              </p>
+            </>
+          ) : activeTab === 'throttled' ? (
+            <>
+              <h3 className="text-base font-semibold text-slate-100">No providers are throttling you</h3>
+              <p className="mt-1.5 text-sm text-slate-400">
+                Hosts land here when they answer a refresh with a rate limit. They clear on their own.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 className="text-base font-semibold text-slate-100">No working sources</h3>
+              <p className="mt-1.5 text-sm text-slate-400">
+                Every source last refreshed with an error or a throttle. Check Failing to see what happened.
+              </p>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('all')}
+            className="mt-4 inline-flex items-center rounded-lg border border-slate-600/70 bg-slate-800/50 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors duration-150 hover:bg-slate-700/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/70"
+          >
+            Show all sources
+          </button>
+        </div>
+      )}
+
       {/* Sources list — one section per domain, single column for easy scanning */}
-      {!loading && !error && sources.length > 0 && (
+      {!loading && !error && visibleSources.length > 0 && (
         <div className="space-y-3">
           {domainGroups.map((group) => (
             <DomainSection
@@ -1126,7 +1654,7 @@ const MyIPTVs = ({
               // as `disabled` so they can't fire a parallel refresh,
               // but they keep their "Refresh all" label intact.
               isRefreshingThisGroup={refreshingScope === group.key || refreshingScope === 'all'}
-              isRefreshingAny={isRefreshingAll}
+              isRefreshingAny={isRefreshingAll || throttleHeld}
               refreshProgress={refreshProgress}
               onEditCredentials={handleEditCredentials}
               onTestStreams={handleTestStreams}

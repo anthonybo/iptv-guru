@@ -211,11 +211,24 @@ class IPTVSourcesService {
    * @param {number} sourceId - Source ID
    * @returns {Promise<Object>} Stream diagnostics
    */
-  async testStreams(sourceId) {
+  // `signal` lets a bulk run abort the request that is already in flight.
+  // Without it Stop could only take effect between sources, and one source can
+  // occupy a worker for ~35s (5 streams x 5s ffprobe timeout + overhead) — so
+  // the button looked dead for half a minute.
+  async testStreams(sourceId, { signal } = {}) {
     try {
-      const response = await apiClient.post(`/iptv/sources/${sourceId}/test-streams`);
+      const response = await apiClient.post(
+        `/iptv/sources/${sourceId}/test-streams`,
+        undefined,
+        { signal }
+      );
       return response.data;
     } catch (error) {
+      if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
+        const cancelled = new Error('cancelled');
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
       console.error('Error testing streams:', error);
       throw error;
     }

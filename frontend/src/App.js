@@ -6,6 +6,7 @@ import { useAppChannels } from './hooks/useAppChannels';
 import { usePageTracking } from './hooks/usePageTracking';
 import { AppLayout } from './components/layout/AppLayout';
 import { ToastContainer } from './components/Toast';
+import TestRunDrawer from './components/TestRunDrawer';
 import Configuration from './Configuration';
 import ChannelsView from './components/ChannelsView';
 import PlayerView from './PlayerView';
@@ -326,6 +327,9 @@ function App() {
     <AppProvider>
       <AppContent />
       <ToastContainer />
+      {/* Above the router on purpose: a 51-source stream test outlives the page
+          that started it, so the drawer follows the user across routes. */}
+      <TestRunDrawer />
     </AppProvider>
   );
 }

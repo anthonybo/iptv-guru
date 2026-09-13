@@ -376,9 +376,32 @@ const AccountRow = ({
             <span className="text-slate-300">{formatRelativeTime(source.last_successful_refresh)}</span>
           </div>
         )}
+        {/* Why this row is the colour it is.
+            "Failures" counts REFRESH failures and resets to 0 on a successful
+            refresh — so a source can read "Account Active · Last success 2h ago"
+            with no failures at all, and still be red because its STREAMS came
+            back 0/5. Those are different questions (does the account API answer
+            vs do the streams play), and showing only the first left the red dot
+            unexplained. */}
+        {testResult && ['failed', 'partial', 'error'].includes(testResult.status) && (
+          <div className="flex flex-col">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-600">Streams</span>
+            <span className={testResult.status === 'partial' ? 'text-amber-300' : 'text-red-300'}>
+              {typeof testResult.passed === 'number' && typeof testResult.tested === 'number'
+                ? `${testResult.passed}/${testResult.tested} played`
+                : testResult.status}
+              {testResult.testedAt ? ` · ${formatRelativeTime(testResult.testedAt)}` : ''}
+            </span>
+            {testResult.error && (
+              <span className="mt-0.5 max-w-[22rem] truncate text-[11px] text-slate-500" title={testResult.error}>
+                {testResult.error}
+              </span>
+            )}
+          </div>
+        )}
         {(source.failure_count || 0) > 0 && (
           <div className="flex flex-col">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-600">Failures</span>
+            <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-600">Refresh failures</span>
             <span className={`${source.failure_count >= 3 ? 'text-red-300' : 'text-amber-300'}`}>
               {source.failure_count}× {source.last_failure_time ? `· last ${formatRelativeTime(source.last_failure_time)}` : ''}
             </span>

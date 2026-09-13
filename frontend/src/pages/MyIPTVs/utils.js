@@ -435,3 +435,40 @@ export const copyToClipboard = async (text) => {
     return false;
   }
 };
+
+// ── Health buckets ──────────────────────────────────────────────────────────
+// Which filter tab a source belongs to. Buckets PARTITION the list: every
+// source lands in exactly one, so nothing can hide between tabs.
+//
+// Order matters and encodes what the user should act on:
+//   1. expired   — the subscription lapsed. That IS why it fails, so leaving it
+//                  in Failing buries real network problems under dead accounts.
+//   2. throttled — the provider rate-limited our REFRESH calls. Note a passing
+//                  stream test does NOT clear this: the throttle is on the
+//                  refresh endpoint, and only a successful refresh resets
+//                  last_refresh_status. That is deliberate, not an oversight.
+//   3. working / failing — everything else, decided by getAccountHealth, which
+//                  DOES honour a fresh stream-test result. So a failing source
+//                  that passes a retest moves itself to Working.
+//
+// `refreshStatus` is deliberately NOT passed through to getAccountHealth here:
+// it is transient in-flight UI state, and feeding it in would flip every row to
+// 'loading' mid-refresh and make sources jump between tabs as the user reads.
+export const getSourceBucket = (source, testResult) => {
+  const days = daysUntilExp(source?.exp_date);
+  if (days !== null && days < 0) return 'expired';
+  if (source?.last_refresh_status === 'rate_limited') return 'throttled';
+
+  // A fresh PARTIAL pass means streams genuinely work, just not all five. The
+  // row keeps its amber dot — that reading is accurate — but the bucket is
+  // about what you have to act on, and a source serving most of its streams is
+  // not something to fix. Failing is for broken; passed and partial both belong
+  // with the working ones.
+  const testedAt = testResult?.testedAt;
+  const testFresh = typeof testedAt === 'number' && (Date.now() - testedAt) < STREAM_TEST_FRESH_MS;
+  if (testFresh && (testResult.status === 'passed' || testResult.status === 'partial')) {
+    return 'working';
+  }
+
+  return getAccountHealth(source, undefined, testResult) === 'ok' ? 'working' : 'failing';
+};
