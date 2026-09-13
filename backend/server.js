@@ -1084,7 +1084,7 @@ epgFinder.findAndExposeEpgData();
     const stats = await epgQueryService.getDatabaseStats();
     logger.info(`Database contains ${stats.channelCount} channels and ${stats.programCount} programs`);
 
-    // Initialize IPTV database - uses abstraction layer (PostgreSQL or SQLite based on USE_POSTGRES)
+    // Initialize IPTV database (Postgres)
     const iptvDb = require('./services/iptvDatabase');
     await iptvDb.connect();
     logger.info(`IPTV database initialized successfully (${iptvDb.getDatabaseType()})`);
