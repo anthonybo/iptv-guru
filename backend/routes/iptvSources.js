@@ -14,6 +14,51 @@ const { promisify } = require('util');
 // Promisify execFile for stream testing
 const execFileAsync = promisify(execFile);
 
+// ── ffprobe availability ────────────────────────────────────────────────────
+// A local tooling failure must never be reported as a provider failure. A
+// Homebrew x265 bump left ffmpeg 8.0_1 linked against libx265.215.dylib while
+// the keg shipped .217, so ffprobe died in dyld before probing anything — and
+// every source came back "0/5 passed (Connection timed out)". Sources that were
+// perfectly healthy looked dead, which is the kind of wrong that gets good
+// accounts deleted.
+//
+// So: probe the prober once, cache it, and refuse to run the test at all if the
+// binary cannot start. "We can't test right now" is a far better answer than
+// "all your providers are down".
+let probeToolingCache = null; // { ok, error, checkedAt }
+const PROBE_TOOLING_TTL_MS = 60 * 1000;
+
+const isToolingFailure = (err) => {
+    const text = `${err?.message || ''} ${err?.stderr || ''}`;
+    return (
+        err?.code === 'ENOENT' ||                    // binary missing
+        err?.signal === 'SIGABRT' ||                 // crashed on launch
+        /dyld|Library not loaded|image not found|Symbol not found/i.test(text)
+    );
+};
+
+async function checkProbeTooling() {
+    const now = Date.now();
+    if (probeToolingCache && (now - probeToolingCache.checkedAt) < PROBE_TOOLING_TTL_MS) {
+        return probeToolingCache;
+    }
+    try {
+        await execFileAsync('ffprobe', ['-version'], { timeout: 5000, maxBuffer: 256 * 1024 });
+        probeToolingCache = { ok: true, error: null, checkedAt: now };
+    } catch (err) {
+        const detail = ((err.stderr || err.message || '').split('\n')[0] || '').slice(0, 200);
+        probeToolingCache = {
+            ok: false,
+            error: err.code === 'ENOENT'
+                ? 'ffprobe is not installed or not on PATH.'
+                : `ffprobe is installed but cannot run: ${detail}`,
+            checkedAt: now
+        };
+        logger.error(`[StreamTest] ffprobe unusable — stream testing disabled: ${probeToolingCache.error}`);
+    }
+    return probeToolingCache;
+}
+
 /**
  * Lookup server location from IP address using free ip-api.com service
  * @param {string} url - The server URL
@@ -1288,6 +1333,19 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
 
         const channels = channelsResult.rows;
 
+        // Refuse to test at all if the prober itself is broken. Returning 503
+        // means the client shows "testing unavailable" instead of writing a
+        // failing result onto a source that was never actually tested.
+        const tooling = await checkProbeTooling();
+        if (!tooling.ok) {
+            return res.status(503).json({
+                success: false,
+                toolingUnavailable: true,
+                error: `Stream testing unavailable — ${tooling.error}`,
+                hint: 'On macOS: brew reinstall ffmpeg'
+            });
+        }
+
         if (channels.length === 0) {
             return res.status(400).json({
                 success: false,
@@ -1552,8 +1610,26 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
             } catch (streamError) {
                 result.responseTime = Date.now() - startTime;
                 result.status = 'failed';
-                const errorMsg = streamError.message || String(streamError);
-                result.error = errorMsg.split('\n')[0].substring(0, 200);
+                // Classify from stderr and the real exit signals — NOT from
+                // streamError.message, which begins "Command failed: ffprobe -v
+                // error ... -timeout 10000000 ...". That echoed command line
+                // contains the literal word "timeout", so the timeout branch
+                // below matched EVERY failure, whatever actually went wrong.
+                const rawMsg = streamError.message || String(streamError);
+                const stderrText = streamError.stderr || '';
+                // Drop the "Command failed: <argv>" preamble before matching.
+                const errorMsg = `${stderrText} ${rawMsg.replace(/^Command failed:[^\n]*/i, '')}`.trim();
+                result.error = (stderrText.split('\n')[0] || rawMsg.split('\n')[0] || '').substring(0, 200);
+
+                if (isToolingFailure(streamError)) {
+                    // Our problem, not the provider's. Surface it as such and
+                    // stop — recording this as a stream failure would slander a
+                    // healthy source.
+                    probeToolingCache = { ok: false, error: result.error, checkedAt: Date.now() };
+                    const toolingErr = new Error(result.error || 'ffprobe could not run');
+                    toolingErr.isToolingFailure = true;
+                    throw toolingErr;
+                }
 
                 if (errorMsg.includes('401') || errorMsg.includes('Unauthorized')) {
                     result.errorType = 'auth';
@@ -1580,7 +1656,9 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
                     result.errorType = 'blocked';
                     result.error = 'Provider rejected stream (HTTP 444 — IP block / anti-leech)';
                     streamDiagnostics.errorBreakdown.blocked = (streamDiagnostics.errorBreakdown.blocked || 0) + 1;
-                } else if (errorMsg.includes('timed out') || errorMsg.includes('ETIMEDOUT') || errorMsg.includes('timeout')) {
+                } else if (streamError.killed || errorMsg.includes('timed out') || errorMsg.includes('ETIMEDOUT')) {
+                    // streamError.killed is the authoritative signal: execFile
+                    // hit its own timeout and killed the process.
                     result.errorType = 'timeout';
                     result.error = 'Connection timed out';
                     streamDiagnostics.errorBreakdown.timeout++;
@@ -1648,6 +1726,16 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
             diagnostics: streamDiagnostics
         });
     } catch (error) {
+        // A prober that died mid-run is still our problem, not the provider's.
+        if (error.isToolingFailure) {
+            logger.error(`[StreamTest] aborted — ffprobe unusable: ${error.message}`);
+            return res.status(503).json({
+                success: false,
+                toolingUnavailable: true,
+                error: `Stream testing unavailable — ${error.message}`,
+                hint: 'On macOS: brew reinstall ffmpeg'
+            });
+        }
         logger.error(`Error testing streams: ${error.message}`);
         res.status(500).json({
             success: false,
