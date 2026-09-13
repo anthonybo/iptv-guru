@@ -20,18 +20,40 @@ const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
  * @returns {string} Safe filename for caching
  */
 function generateCacheFilename(url) {
-  // For long URLs, use MD5 hash
-  if (url.length > 200) {
-    const hash = crypto.createHash('md5').update(url).digest('hex');
-    const ext = path.extname(url) || '.xml';
-    return `epg_${hash}${ext}`;
+  // ALWAYS hash the URL. The previous version only hashed URLs over 200 chars
+  // and otherwise sanitised the URL straight into the filename — so an Xtream
+  // EPG endpoint like
+  //   http://host:8080/xmltv.php?username=alice&password=hunter2
+  // became the literal file
+  //   host_8080_xmltv.php_username_alice_password_hunter2
+  // putting live credentials into `ls`, into backups, into any screenshot of a
+  // directory listing, and into anything that walks the cache directory. 44
+  // such files existed on disk.
+  //
+  // The host prefix is kept (it is the part that makes a cache dir debuggable)
+  // but taken from the parsed hostname only, never the query string, which is
+  // where credentials live.
+  let host = 'src';
+  try {
+    const u = new URL(url);
+    host = `${u.hostname}${u.port ? `_${u.port}` : ''}`.replace(/[^a-zA-Z0-9._-]/g, '_');
+  } catch (e) {
+    // Not a parseable URL — fall back to the hash alone rather than risk
+    // echoing whatever this string contains.
   }
 
-  // For shorter URLs, create safe filename
-  return url
-    .replace(/^https?:\/\//, '')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .substring(0, 200);
+  const hash = crypto.createHash('sha256').update(url).digest('hex').slice(0, 16);
+
+  // Preserve the gz/xml distinction: download() keys its decompression off the
+  // .gz suffix, and the decompressed twin is this name minus '.gz'.
+  let ext = '.xml';
+  try {
+    ext = new URL(url).pathname.toLowerCase().endsWith('.gz') ? '.xml.gz' : '.xml';
+  } catch (e) {
+    ext = url.toLowerCase().includes('.gz') ? '.xml.gz' : '.xml';
+  }
+
+  return `${host}_${hash}${ext}`;
 }
 
 /**

@@ -13,7 +13,45 @@ if (!fs.existsSync(logDir)) {
 }
 
 // Define enhanced format with better context
+
+/**
+ * Strip credentials before anything is written.
+ *
+ * Xtream and Stalker endpoints carry credentials in the URL, so any log line
+ * quoting a stream or EPG URL publishes a working password. A scan of this
+ * directory found 801 such occurrences. Logs get tailed, copied into issues,
+ * shipped to aggregators and committed to gists — this is the last point where
+ * we can guarantee they don't.
+ *
+ * Values are replaced, never the keys, so a redacted line still reads the same
+ * and stays greppable.
+ */
+const REDACTIONS = [
+  // ?password=… / &pass=… / ?username=… in query strings
+  [/\b(password|pass|pwd|username|user|token|api_key|apikey|auth)=([^&\s"'`]+)/gi, '$1=[redacted]'],
+  // Xtream path form: /live/<user>/<pass>/<id>, also /movie/ and /series/
+  [/\/(live|movie|series)\/([^/\s]+)\/([^/\s]+)\//gi, '/$1/[redacted]/[redacted]/'],
+  // Stalker MAC cookies
+  [/\bmac=([0-9A-Fa-f:]{11,})/g, 'mac=[redacted]'],
+  // Bearer tokens
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{8,}=*/gi, '$1 [redacted]'],
+];
+
+const redact = (value) => {
+  if (typeof value !== 'string') return value;
+  let out = value;
+  for (const [re, to] of REDACTIONS) out = out.replace(re, to);
+  return out;
+};
+
+const redactFormat = winston.format((info) => {
+  info.message = redact(info.message);
+  if (info.stack) info.stack = redact(info.stack);
+  return info;
+})();
+
 const customFormat = winston.format.combine(
+  redactFormat,
   winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
   winston.format.errors({ stack: true }),
   winston.format.printf(({ level, message, timestamp, stack }) => {
@@ -26,6 +64,7 @@ const customFormat = winston.format.combine(
 
 // Console format with colors for development
 const consoleFormat = winston.format.combine(
+  redactFormat,
   winston.format.colorize(),
   winston.format.timestamp({ format: 'HH:mm:ss' }),
   winston.format.printf(({ level, message, timestamp }) => {
