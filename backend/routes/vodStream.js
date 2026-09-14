@@ -292,11 +292,51 @@ function handleTransmuxResponse(req, res, upstreamUrl, headers, mode, opts) {
 
 const VALID_MODES = ['copy', 'audio_only', 'video_only', 'full'];
 
+/**
+ * Resolve the ffmpeg mode and hand the pipeline the source's audio codec.
+ *
+ * The client normally picks the mode from its probe, but the fallback was a
+ * blind 'copy' — and copy is exactly the mode that cannot handle non-AAC
+ * audio. A title with AC-3 then produced a 200 with an empty body, which the
+ * player reported as "Source not supported".
+ *
+ * Probing here costs one request and makes the endpoint correct on its own
+ * terms rather than trusting the caller to have got it right.
+ */
+async function resolveTransmuxPlan(requestedMode, upstreamUrl, headers) {
+  let probe = null;
+  try {
+    const r = await ffmpegService.probeStream(upstreamUrl, headers);
+    probe = r && (r.probe || r);
+  } catch (e) {
+    logger.warn(`[VOD transmux] probe failed, using requested mode: ${e.message}`);
+  }
+
+  let mode = VALID_MODES.includes(requestedMode) ? requestedMode : null;
+  if (!mode) {
+    // No usable hint from the client — derive it.
+    mode = probe
+      ? (ffmpegService.pickPlaybackMode(probe, {}, null).mode || 'copy')
+      : 'copy';
+    if (mode === 'direct') mode = 'copy';
+  }
+
+  const acodec = probe ? probe.acodec : undefined;
+
+  // A caller asking for copy on non-AAC audio is asking for a guaranteed
+  // failure; upgrade it rather than emit a zero-byte stream.
+  if (mode === 'copy' && acodec && String(acodec).toLowerCase() !== 'aac') {
+    logger.info(`[VOD transmux] upgrading copy -> audio_only (audio is ${acodec})`);
+    mode = 'audio_only';
+  }
+
+  return { mode, acodec };
+}
+
 router.get('/transmux/movie/:id', requireAuth, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
-    const mode = VALID_MODES.includes(req.query.mode) ? req.query.mode : 'copy';
     const seek = parseFloat(req.query.t) || 0;
     // Optional output-height clamp for quality selection. Only honor
     // standard heights so a malformed param doesn't drive ffmpeg into
@@ -305,8 +345,9 @@ router.get('/transmux/movie/:id', requireAuth, async (req, res) => {
     const requestedHeight = parseInt(req.query.height, 10);
     const height = allowed.includes(requestedHeight) ? requestedHeight : 0;
     const { upstreamUrl, headers } = await resolveMovieUpstream(req.user.id, id);
-    logger.info(`[VOD transmux] movie ${id} mode=${mode} seek=${seek}s height=${height || 'source'}`);
-    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, height });
+    const { mode, acodec } = await resolveTransmuxPlan(req.query.mode, upstreamUrl, headers);
+    logger.info(`[VOD transmux] movie ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s height=${height || 'source'}`);
+    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, height, acodec });
   } catch (e) {
     logger.error(`[VOD transmux movie] ${e.message}`);
     if (!res.headersSent) {
@@ -321,7 +362,7 @@ router.get('/transmux/episode/:id', requireAuth, async (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
-    const mode = VALID_MODES.includes(req.query.mode) ? req.query.mode : 'copy';
+
     const seek = parseFloat(req.query.t) || 0;
     // Optional output-height clamp for quality selection. Only honor
     // standard heights so a malformed param doesn't drive ffmpeg into
@@ -330,8 +371,9 @@ router.get('/transmux/episode/:id', requireAuth, async (req, res) => {
     const requestedHeight = parseInt(req.query.height, 10);
     const height = allowed.includes(requestedHeight) ? requestedHeight : 0;
     const { upstreamUrl, headers } = await resolveEpisodeUpstream(req.user.id, id);
-    logger.info(`[VOD transmux] episode ${id} mode=${mode} seek=${seek}s`);
-    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek });
+    const { mode, acodec } = await resolveTransmuxPlan(req.query.mode, upstreamUrl, headers);
+    logger.info(`[VOD transmux] episode ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s`);
+    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, acodec });
   } catch (e) {
     logger.error(`[VOD transmux episode] ${e.message}`);
     if (!res.headersSent) {

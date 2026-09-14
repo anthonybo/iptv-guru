@@ -358,10 +358,19 @@ function buildPipelineArgs(url, headers, mode, opts = {}) {
       // dies with "Malformed AAC bitstream detected" the moment it
       // sees the first audio packet — exact symptom of the first TS
       // file we tested.
-      args.push(
-        '-c', 'copy',
-        '-bsf:a', 'aac_adtstoasc'
-      );
+      //
+      // BUT the filter only accepts AAC. Applied to anything else ffmpeg
+      // refuses to open the output at all:
+      //   [aac_adtstoasc] Codec 'ac3' is not supported by the bitstream filter
+      //   Error opening output files: Invalid argument      (exit 234)
+      // It was applied unconditionally, so a `copy` on an AC-3 title produced
+      // a 200 with a zero-byte body and the player showed "Source not
+      // supported". Only ask for it when the audio really is AAC; for every
+      // other codec the filter can only ever hurt.
+      args.push('-c', 'copy');
+      if (String(opts.acodec || '').toLowerCase() === 'aac') {
+        args.push('-bsf:a', 'aac_adtstoasc');
+      }
       break;
     case 'audio_only':
       args.push(
