@@ -23,6 +23,13 @@ const pool = new Pool({
     min: 5,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    // Keep pooled sockets alive through NAT/firewall idle timeouts and notice
+    // a server that went away. Note this is the CLIENT half only — it cannot
+    // help when the client is the side that dies, which is the orphaned-backend
+    // case; that needs server-side `tcp_keepalives_*`, set per-connection on
+    // the long-running VOD catalog rebuild (see vodCatalogService.refresh).
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
     // 30s cap for normal (OLTP) queries. A 10-minute timeout let a single
     // slow query hog a pooled connection for 10 min — under load they piled
     // up and saturated the DB (movies/search/genres all hung). Bulk jobs
