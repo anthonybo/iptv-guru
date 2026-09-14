@@ -76,3 +76,6 @@ backend/uploads/*.xml
 
 # Specific large files
 backend/data/epg.db
+
+# Ad-hoc DB backups — these contain source credentials in plaintext columns.
+backend/data/backups/

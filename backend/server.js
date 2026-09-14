@@ -1276,6 +1276,35 @@ dbReady.then(() => teamAliasesService.initialize())
         logger.error(`[TeamAliases] Startup init failed: ${err.message}`);
     });
 
+// Weekly purge of VOD/channel rows belonging to expired IPTV accounts.
+// An expired account serves nothing, so its rows are dead weight in both the
+// browse grid and the database; a renewal repopulates them on the next
+// refresh. Sunday 04:00, an hour after the team-aliases job so the two
+// heavy jobs don't overlap.
+try {
+    const expiredSourceCleanup = require('./services/expiredSourceCleanup');
+    cron.schedule('0 4 * * 0', async () => {
+        try {
+            const t = await expiredSourceCleanup.purgeExpiredSourceData();
+            if (t.sources > 0) {
+                logger.info(
+                    `[expiredCleanup] weekly purge: ${t.sources} source(s), ` +
+                    `${t.movies} movies, ${t.series} series, ${t.channels} channels`
+                );
+            }
+            // Same slot: the catalog's indexes bloat across refresh cycles
+            // (DELETE-all + INSERT-all re-inserts every entry), which is what
+            // turns a ~1 minute rebuild into a 14 minute one over time.
+            await expiredSourceCleanup.reindexVodCatalogs();
+        } catch (err) {
+            logger.warn(`[expiredCleanup] weekly purge failed: ${err.message}`);
+        }
+    });
+    logger.info('[expiredCleanup] Weekly purge scheduled (Sunday 04:00)');
+} catch (cronErr) {
+    logger.warn(`[expiredCleanup] Cron schedule failed: ${cronErr.message}`);
+}
+
 // Serve static frontend files if build directory exists
 const frontendBuildPath = path.join(__dirname, '../frontend/build');
 if (fs.existsSync(frontendBuildPath)) {
