@@ -8,6 +8,18 @@ const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
 const aiLlmCache = require('../services/aiLlmCache');
 const vodCatalog = require('../services/vodCatalogService');
 const { normalizeGenres } = require('../utils/genreNormalize');
+const { classifySourceHealth } = require('../utils/sourceHealth');
+
+/**
+ * Stamps each per-source row on a detail response with a `health` object
+ * ({status,label,reason,playable}). Without it the UI can only tell an
+ * expired / throttled / failing account apart from a working one *after*
+ * playback has already failed, which is exactly the wrong time.
+ */
+const withSourceHealth = (rows) => {
+  const now = Date.now();
+  return (rows || []).map((r) => ({ ...r, health: classifySourceHealth(r, now) }));
+};
 
 router.use(authMiddleware);
 
@@ -860,6 +872,9 @@ router.get('/movies/:id', requireAuth, async (req, res) => {
                 s.username AS source_username, s.type AS source_type,
                 s.account_status AS source_account_status,
                 s.exp_date AS source_exp_date,
+                s.last_refresh_status AS source_refresh_status,
+                s.failure_count AS source_failure_count,
+                s.last_successful_refresh AS source_last_success,
                 ms.provider_stream_id, ms.container_extension, ms.added_at, ms.provider_name, ms.rating,
                 ms.raw_meta, vc.name AS provider_category
          FROM movie_streams ms JOIN iptv_sources s ON s.id = ms.source_id
@@ -870,6 +885,9 @@ router.get('/movies/:id', requireAuth, async (req, res) => {
                 s.username AS source_username, s.type AS source_type,
                 s.account_status AS source_account_status,
                 s.exp_date AS source_exp_date,
+                s.last_refresh_status AS source_refresh_status,
+                s.failure_count AS source_failure_count,
+                s.last_successful_refresh AS source_last_success,
                 ms.provider_stream_id, ms.container_extension, ms.added_at, ms.provider_name, ms.rating,
                 ms.raw_meta, vc.name AS provider_category
          FROM movie_streams ms JOIN iptv_sources s ON s.id = ms.source_id
@@ -923,7 +941,7 @@ router.get('/movies/:id', requireAuth, async (req, res) => {
       success: true,
       movie: canonical || synthetic,
       categories,
-      sources: sourcesResult.rows
+      sources: withSourceHealth(sourcesResult.rows)
     });
   } catch (error) {
     logger.error(`[VOD movie] failed: ${error.message}`);
@@ -976,6 +994,9 @@ router.get('/series/:id', requireAuth, async (req, res) => {
                 s.username AS source_username, s.type AS source_type,
                 s.account_status AS source_account_status,
                 s.exp_date AS source_exp_date,
+                s.last_refresh_status AS source_refresh_status,
+                s.failure_count AS source_failure_count,
+                s.last_successful_refresh AS source_last_success,
                 ss.provider_series_id, ss.last_episode_fetch, ss.provider_name, ss.raw_meta,
                 ss.updated_at, vc.name AS provider_category
          FROM series_sources ss JOIN iptv_sources s ON s.id = ss.source_id
@@ -986,6 +1007,9 @@ router.get('/series/:id', requireAuth, async (req, res) => {
                 s.username AS source_username, s.type AS source_type,
                 s.account_status AS source_account_status,
                 s.exp_date AS source_exp_date,
+                s.last_refresh_status AS source_refresh_status,
+                s.failure_count AS source_failure_count,
+                s.last_successful_refresh AS source_last_success,
                 ss.provider_series_id, ss.last_episode_fetch, ss.provider_name, ss.raw_meta,
                 ss.updated_at, vc.name AS provider_category
          FROM series_sources ss JOIN iptv_sources s ON s.id = ss.source_id
@@ -1027,7 +1051,7 @@ router.get('/series/:id', requireAuth, async (req, res) => {
       success: true,
       series: canonical || synthetic,
       categories,
-      sources: sourcesResult.rows
+      sources: withSourceHealth(sourcesResult.rows)
     });
   } catch (error) {
     logger.error(`[VOD series] failed: ${error.message}`);

@@ -225,17 +225,47 @@ const formatTierLabel = ({ tier, probe }) => {
   }
 };
 
+// Account health, as classified by the backend (utils/sourceHealth.js).
+// Two tones only: rose for "this will not play" (expired / failing), amber
+// for "it might, and here's the caveat" (throttled / unstable). The label
+// carries the distinction; a third hue would just dilute the first two.
+const HEALTH_THEME = {
+  expired:   { tone: 'bad',  ring: 'ring-rose-500/25',  text: 'text-rose-300',  bg: 'bg-rose-500/[0.08]' },
+  failing:   { tone: 'bad',  ring: 'ring-rose-500/25',  text: 'text-rose-300',  bg: 'bg-rose-500/[0.08]' },
+  throttled: { tone: 'warn', ring: 'ring-amber-500/25', text: 'text-amber-300', bg: 'bg-amber-500/[0.08]' },
+  unstable:  { tone: 'warn', ring: 'ring-amber-500/25', text: 'text-amber-300', bg: 'bg-amber-500/[0.08]' }
+};
+
+// Older API responses (or a cached page) have no `health` — fall back to the
+// account_status tag the card used to show so nothing regresses to blank.
+const healthOf = (source) => {
+  if (source?.health) return source.health;
+  const status = String(source?.source_account_status || '').trim();
+  if (status && !['active', 'ok', 'good'].includes(status.toLowerCase())) {
+    return { status: 'unstable', label: status.toUpperCase(), reason: `Provider reports this account as "${status}"`, playable: true };
+  }
+  return { status: 'ok', label: null, reason: '', playable: true };
+};
+
+// 0 = healthy, 1 = usable with a caveat, 2 = known dead. Lower is better.
+const healthRank = (source) => {
+  const h = healthOf(source);
+  if (!h.playable) return 2;
+  return h.status === 'ok' ? 0 : 1;
+};
+
 const pickPlayableSource = (sources) => {
   if (!sources || !sources.length) return null;
-  // Sort by playability rank (lower is better), keep added_at order as
-  // the tiebreaker by using a stable sort and not touching ordering
-  // within the same rank.
+  // Health outranks container: a .mp4 on an expired account plays worse than
+  // a .ts on a live one. Within the same health tier, sort by container
+  // playability rank (lower is better), keeping added_at order as the
+  // tiebreaker via the original index.
   const scored = sources.map((s, i) => {
     const ext = String(s.container_extension || '').toLowerCase();
     const rank = CONTAINER_PLAYABILITY[ext]?.rank ?? 99;
-    return { s, i, rank };
+    return { s, i, rank, hr: healthRank(s) };
   });
-  scored.sort((a, b) => a.rank - b.rank || a.i - b.i);
+  scored.sort((a, b) => a.hr - b.hr || a.rank - b.rank || a.i - b.i);
   return scored[0].s;
 };
 
@@ -270,8 +300,10 @@ const SourceCard = ({ source, active, onClick, index }) => {
   const theme = TYPE_THEME[type] || TYPE_THEME.default;
   const host = source.source_nickname || hostOf(source.source_name) || 'unknown';
   const account = source.source_username || null;
-  const status = (source.source_account_status || '').toLowerCase();
-  const isUnhealthy = status && !['active', 'ok', '', 'good'].includes(status);
+  const health = healthOf(source);
+  const healthTheme = HEALTH_THEME[health.status] || null;
+  const isDead = healthTheme?.tone === 'bad';
+  const isUnhealthy = Boolean(healthTheme);
   const ext = String(source.container_extension || '').toLowerCase();
   const containerInfo = CONTAINER_PLAYABILITY[ext] || null;
 
@@ -279,12 +311,14 @@ const SourceCard = ({ source, active, onClick, index }) => {
     <button
       type="button"
       onClick={onClick}
-      title={`${host}${account ? ` · ${account}` : ''}${status ? ` · ${status}` : ''}`}
+      title={`${host}${account ? ` · ${account}` : ''}${health.reason ? ` · ${health.reason}` : ''}`}
       className={`group/src relative flex items-stretch gap-2.5 overflow-hidden rounded-lg border text-left transition ${
         active
           ? 'border-cyan-500/40 bg-cyan-500/[0.06] shadow-[0_0_0_1px_rgba(34,211,238,0.15)_inset,0_4px_18px_-8px_rgba(34,211,238,0.4)]'
-          : isUnhealthy
+          : isDead
           ? 'border-rose-500/25 bg-slate-900/40 hover:border-rose-500/40 hover:bg-rose-500/[0.04]'
+          : isUnhealthy
+          ? 'border-amber-500/25 bg-slate-900/40 hover:border-amber-500/40 hover:bg-amber-500/[0.04]'
           : 'border-slate-800 bg-slate-900/40 hover:border-slate-700 hover:bg-slate-900/70'
       }`}
     >
@@ -361,14 +395,63 @@ const SourceCard = ({ source, active, onClick, index }) => {
               {containerInfo.label}
             </span>
           )}
-          {isUnhealthy && (
-            <span className="flex-shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-mono text-[9px] uppercase tracking-[0.12em] text-rose-300 bg-rose-500/[0.08] ring-1 ring-rose-500/25" title={`Account status: ${status}`}>
-              {status}
+          {healthTheme && health.label && (
+            <span
+              className={`flex-shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-mono text-[9px] uppercase tracking-[0.12em] ring-1 ${healthTheme.text} ${healthTheme.bg} ${healthTheme.ring}`}
+              title={health.reason}
+            >
+              {isDead && (
+                <span aria-hidden className="w-1 h-1 rounded-full bg-current" />
+              )}
+              {health.label}
             </span>
           )}
         </div>
       </div>
     </button>
+  );
+};
+
+/**
+ * SourceHealthNotice — says why a stream is unlikely to play *before* the
+ * user hits Play. Previously the only signal was the <video> element's own
+ * "Source not supported" after the request had already failed, which reads
+ * as a bug in the app rather than a dead subscription upstream.
+ *
+ * Shown only when the active account is expired / throttled / failing /
+ * unstable. When a healthier account carries the same title, the notice
+ * doubles as the one-click fix.
+ */
+const SourceHealthNotice = ({ health, alternate, onUseAlternate }) => {
+  const theme = HEALTH_THEME[health?.status];
+  if (!theme || !health?.label) return null;
+  const dead = theme.tone === 'bad';
+  const altHost = alternate
+    ? (alternate.source_nickname || hostOf(alternate.source_name) || 'another account')
+    : null;
+
+  return (
+    <div
+      role="status"
+      className={`mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2.5 py-2 ring-1 ${theme.bg} ${theme.ring}`}
+    >
+      <span className={`font-mono text-[9px] uppercase tracking-[0.16em] ${theme.text}`}>
+        {dead ? 'Will not play' : 'May not play'}
+      </span>
+      <span className="text-slate-700">·</span>
+      <span className="flex-1 min-w-[12rem] text-[11.5px] leading-snug text-slate-300">
+        {health.reason || 'This account is not in a healthy state.'}
+      </span>
+      {altHost && (
+        <button
+          type="button"
+          onClick={onUseAlternate}
+          className="flex-shrink-0 rounded px-2 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-slate-200 bg-slate-800/80 ring-1 ring-slate-700 hover:bg-slate-700 hover:text-white transition"
+        >
+          Use {altHost}
+        </button>
+      )}
+    </div>
   );
 };
 
@@ -1128,6 +1211,13 @@ const VodDetail = ({ kind, id, onBack, onGenre }) => {
               const activeIndex = Math.max(0, sources.findIndex((s) => s.source_id === activeSourceId));
               const activeSrc = sources[activeIndex] || sources[0];
               const moreCount = Math.max(0, sources.length - 1);
+              const activeHealth = healthOf(activeSrc);
+              // Only offer a swap that's an actual improvement — pointing at a
+              // second expired account would be worse than saying nothing.
+              const best = activeHealth.status === 'ok'
+                ? null
+                : pickPlayableSource(sources.filter((s) => s.source_id !== activeSrc.source_id));
+              const alternate = best && healthRank(best) < healthRank(activeSrc) ? best : null;
               return (
                 <div className="pt-2">
                   {/* Section header — always shown */}
@@ -1150,6 +1240,17 @@ const VodDetail = ({ kind, id, onBack, onGenre }) => {
                     active
                     index={activeIndex}
                     onClick={() => { /* clicking the active card is a no-op */ }}
+                  />
+
+                  {/* Why this stream probably won't play, stated up front —
+                      directly under the card it's about. */}
+                  <SourceHealthNotice
+                    health={activeHealth}
+                    alternate={alternate}
+                    onUseAlternate={() => {
+                      userPickedSourceRef.current = true;
+                      setActiveSourceId(alternate.source_id);
+                    }}
                   />
 
                   {/* Expand toggle — collapsed shows "Switch source · 12 more ▾",
