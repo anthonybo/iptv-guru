@@ -638,6 +638,21 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
     let savedCount = 0;
     try {
         await client.query('BEGIN');
+        // Ingesting a source's channel list is a bulk load, not an OLTP
+        // query, and it legitimately outlives the pool's 30s statement_timeout
+        // on a large provider or a busy disk. Measured on this machine: an
+        // 11,430-channel source was killed at 87% ("canceling statement due to
+        // statement timeout") and rolled back, leaving the source row saved
+        // with zero channels and no error recorded against it — the UI then
+        // showed an Active account with nothing in it, and stream testing
+        // failed with "No channels found". A 3,147-channel source added a
+        // minute later survived at 28.0s, i.e. purely by being smaller.
+        //
+        // SET LOCAL, not SET: this is inside a transaction, so it reverts on
+        // COMMIT/ROLLBACK and cannot ride the connection back into the pool.
+        await client.query(
+            `SET LOCAL statement_timeout = ${parseInt(process.env.CHANNEL_INGEST_TIMEOUT_MS, 10) || 10 * 60 * 1000}`
+        );
         await client.query(`TRUNCATE TABLE ${partitionName}`);
 
         // Pump GIN bulk-load knobs for this transaction. We can't
