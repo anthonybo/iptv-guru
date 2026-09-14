@@ -180,11 +180,28 @@ const FmtRatingOverlay = ({ rating, enriched = true }) => {
 };
 
 const VodBrowse = ({ kind, onOpen, initialGenre }) => {
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [sort, setSort] = useState('recent');
-  const [sourceId, setSourceId] = useState('');
-  const [categoryId, setCategoryId] = useState('');
+  // Filters survive back-navigation. As the genre comment below notes, this
+  // component remounts every time the user opens a title and comes back — so
+  // every filter, including whatever they had typed into search, was thrown
+  // away and had to be retyped on each visit. sessionStorage rather than
+  // localStorage: the filters should outlive a round trip to a detail page,
+  // not next week's visit. Keyed by `kind` so movies and series don't share.
+  const FILTERS_KEY = `vod:browse-filters:${kind}`;
+  const savedRef = useRef(null);
+  if (savedRef.current === null) {
+    try {
+      savedRef.current = JSON.parse(sessionStorage.getItem(FILTERS_KEY) || '{}') || {};
+    } catch (e) {
+      savedRef.current = {};
+    }
+  }
+  const saved = savedRef.current;
+
+  const [search, setSearch] = useState(saved.search || '');
+  const [debouncedSearch, setDebouncedSearch] = useState(saved.search || '');
+  const [sort, setSort] = useState(saved.sort || 'recent');
+  const [sourceId, setSourceId] = useState(saved.sourceId || '');
+  const [categoryId, setCategoryId] = useState(saved.categoryId || '');
   // Canonical TMDB genre — cross-source, unlike `categoryId` which is
   // scoped to one provider. Setting this filter implicitly drops
   // unenriched rows (no genres array) since the backend INNER JOINs
@@ -192,8 +209,16 @@ const VodBrowse = ({ kind, onOpen, initialGenre }) => {
   // Seed from initialGenre so opening the grid from a detail-page genre
   // chip lands pre-filtered. VodBrowse remounts on every back-navigation,
   // so this initializer runs each visit.
-  const [genre, setGenre] = useState(initialGenre || '');
+  // initialGenre still wins — arriving from a genre chip is an explicit
+  // intent that should override whatever was last browsed.
+  const [genre, setGenre] = useState(initialGenre || saved.genre || '');
   const [genres, setGenres] = useState([]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(FILTERS_KEY, JSON.stringify({ search, sort, sourceId, categoryId, genre }));
+    } catch (e) { /* private mode / quota — filters just won't persist */ }
+  }, [FILTERS_KEY, search, sort, sourceId, categoryId, genre]);
 
   const [items, setItems] = useState([]);
   // `cursor` is the opaque base64 token the server returns. null means
