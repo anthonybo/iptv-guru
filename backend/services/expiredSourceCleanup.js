@@ -107,6 +107,16 @@ async function purgeExpiredSourceData(opts = {}) {
       const ser = await client.query('DELETE FROM series_sources    WHERE source_id = ANY($1)', [ids]);
       const mov = await client.query('DELETE FROM movie_streams     WHERE source_id = ANY($1)', [ids]);
       const chn = await client.query('DELETE FROM iptv_channels      WHERE source_id = ANY($1)', [ids]);
+      // iptv_sources.channel_count is a stored count, not a view over
+      // iptv_channels. Leaving it behind makes the source advertise channels
+      // it no longer has — the row reads "31,202 channels", you open it, and
+      // there is nothing there. Zero it in the same transaction so the count
+      // and the rows can never disagree.
+      await client.query(
+        `UPDATE iptv_sources SET channel_count = 0, updated_at = NOW()
+          WHERE id = ANY($1) AND COALESCE(channel_count, 0) <> 0`,
+        [ids]
+      );
       await client.query('COMMIT');
 
       totals.sources   += ids.length;

@@ -6,6 +6,7 @@ const epgService = require('../services/epgService');
 const logger = require('../config/logger');
 const postgresService = require('../services/postgresService');
 const bundledEpgService = require('../services/bundledEpgService');
+const { classifySourceHealth } = require('../utils/sourceHealth');
 const tmdbEnrichmentService = require('../services/tmdbEnrichmentService');
 const dns = require('dns').promises;
 const { execFile } = require('child_process');
@@ -1347,9 +1348,18 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
         }
 
         if (channels.length === 0) {
+            // "Try refreshing first" is the right advice for a source that has
+            // simply never been ingested. It is actively misleading for an
+            // expired account: the weekly cleanup drops the channel rows of
+            // long-expired sources, and no amount of refreshing brings back a
+            // subscription that has lapsed.
+            const health = classifySourceHealth(source);
             return res.status(400).json({
                 success: false,
-                error: 'No channels found for this source. Try refreshing first.'
+                sourceHealth: health,
+                error: health.status === 'expired'
+                    ? `No channels to test — ${health.reason.toLowerCase()}, and its channel list has been cleared.`
+                    : 'No channels found for this source. Try refreshing first.'
             });
         }
 
