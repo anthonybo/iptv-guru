@@ -44,13 +44,23 @@ const KIND_SLOT = { movie: 1, series: 2 };
 // they would just take turns), so this is a throughput bound, not a hazard.
 const advisoryKey = (userId, kind) => (userId << 4) | (KIND_SLOT[kind] || 0);
 
-// A rebuild that legitimately takes minutes is fine. One that takes 40 is a
-// bad plan, and with statement_timeout = 0 there was nothing to stop it —
-// it just held its locks and starved every VOD query of I/O until someone
-// noticed and cancelled it by hand. The app-wide 30s cap is far too tight
-// for this aggregate, so the rebuild gets its own generous-but-finite
-// budget instead of no budget at all.
-const REFRESH_TIMEOUT_MS = 15 * 60 * 1000;
+// This aggregate reads ~1.9GB of movie_streams and legitimately takes minutes.
+// How many minutes is dominated by what else is using the disk, not by the
+// query: on a quiet machine it completes in 2-4 minutes, but this database
+// shares a Postgres instance and a disk with other projects, and under that
+// load the same rebuild exceeded 15 minutes and was killed every time.
+// Measured during one such period: 4,000-6,800 IOPS and 26-81 MB/s of
+// unrelated traffic, with this backend at 0.7% CPU and waiting on
+// DataFileRead — starved, not slow.
+//
+// The timeout is NOT what keeps a long rebuild from hurting anything; the
+// advisory lock (one at a time), the heartbeat (abandoned ones get reclaimed)
+// and ERROR_BACKOFF_MS (no retry storm) do that. Its only job is to stop a
+// genuinely stuck statement running forever, so it can afford to be generous.
+// A rebuild that takes 40 minutes on a busy machine and commits is far better
+// than one killed at 15 and retried from scratch.
+const REFRESH_TIMEOUT_MS =
+  parseInt(process.env.VOD_CATALOG_REFRESH_TIMEOUT_MS, 10) || 45 * 60 * 1000;
 
 // How long to wait before retrying after a FAILED rebuild. Without this,
 // status = 'error' made isStale() true forever, so every single browse

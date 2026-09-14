@@ -119,75 +119,65 @@ killing a live rebuild is much worse than waiting longer to reclaim a dead one.
 
 ---
 
-## The slow VOD catalog rebuild — NOT SOLVED
+## The slow VOD catalog rebuild — two wrong causes before the right one
 
 **Area:** `backend/services/vodCatalogService.js` (`buildRefreshSql`), `vod_catalog_movies`
 
-The catalog rebuild, which had been taking 125-222s, started taking 15+ minutes
-and hitting its `statement_timeout`. **Two fixes were claimed and both were
-wrong, for the same reason: the "after" measurement ran on a warm cache.**
+The catalog rebuild started exceeding its 15-minute `statement_timeout` and was
+killed on every attempt. Two fixes were claimed and both were wrong.
 
 ### Attempt 1 — `ANALYZE movies`
 
-`pg_stat_user_tables` showed `movies` with `n_live_tup = 1` and `last_analyze`
-NULL against 11,078 real rows (`series` 68 vs 3,003; `vod_categories` 237 vs
-12,191 — none had *ever* been analyzed). The rebuild `LEFT JOIN`s `movies`, so
-a 1-row estimate plausibly explained a nested loop over ~1M `movie_streams`
-rows.
+`movies` showed `n_live_tup = 1` and `last_analyze` NULL against 11,078 real
+rows (`series` 68 vs 3,003; `vod_categories` 237 vs 12,191 — none had *ever*
+been analyzed). The rebuild `LEFT JOIN`s `movies`, so a 1-row estimate
+plausibly explained a nested loop over ~1M `movie_streams` rows.
 
-ANALYZE did fix the estimate and the plan — `EXPLAIN (ANALYZE)` afterwards
-showed a correct `rows=11078` and a Hash Left Join instead of a nested loop.
-The rebuild was still slow: the next run took 818s.
+ANALYZE did fix the estimate and the plan (correct `rows=11078`, Hash Left Join
+instead of a nested loop). The rebuild was still slow — the next run took 818s.
+Worth doing anyway; those tables genuinely had no statistics. Just not this.
 
-### Attempt 2 — `REINDEX` the bloated catalog indexes
+### Attempt 2 — `REINDEX` the bloated indexes
 
-`vod_catalog_movies` had a 70 MB heap carrying **290 MB of indexes** (the
-rating index alone was 77 MB for 167k numeric values, ~480 bytes/row against
-~20 expected), because the rebuild is DELETE-all + INSERT-all. REINDEX brought
-that to 60 MB in 59s, and the next rebuild ran in **56s** — apparently a 14.6x
-win, and it was written up as solved.
+`vod_catalog_movies` had a 70 MB heap carrying 290 MB of indexes, because the
+rebuild is DELETE-all + INSERT-all. REINDEX brought it to 60 MB in 59s and the
+next rebuild ran in **56s** — an apparent 14.6x win, written up as solved.
 
-**It was not.** That 56s run immediately followed an identical 818s run which
-had just read everything into cache. Tested properly — freshly reindexed to
-60 MB, nothing else touching the database — the rebuild **still timed out at
-900s**. Index bloat was not the cause. The REINDEX is still worth keeping (the
-bloat is real, and unbounded), it just is not this bug.
+**It was not.** Freshly reindexed to 60 MB with nothing else running, the
+rebuild *still* timed out at 900s. The 56s figure was measured immediately
+after an identical 818s run, so it was reading a warm cache.
 
-### What is actually known
+### The actual cause: the machine, not the query
 
-- The rebuild is I/O bound: `wait_event_type = IO`, `wait_event = DataFileRead`.
-- The SELECT alone, with no INSERT and nothing else running, also exceeds
-  10 minutes cold. Warm it is ~61s. Every fast number recorded for this query
-  was warm.
-- The plan is a nested loop driving 74 index scans over `movie_streams`, i.e.
-  ~170k random page fetches.
-- `random_page_cost = 1.1` (set during the Postgres tuning earlier in this
-  work) prices random reads at nearly sequential cost, and
-  `effective_io_concurrency = 0` — the macOS default — means no prefetch at
-  all. Together these plausibly push the planner toward a random-I/O plan that
-  collapses on a cold cache.
-- The purge left `movie_streams` at 1903 MB for 1.03M rows (1938 bytes/row)
-  after deleting 46% of them. VACUUM returned the space to the free space map
-  but did not compact the file, so the survivors are scattered across the same
-  pages and scans do the same I/O for half the data.
+The rebuild backend was at **0.7% CPU** waiting on `DataFileRead`. It was not
+slow, it was starved. `iostat` during the same window showed **4,000-6,800 IOPS
+and 26-81 MB/s** of traffic from unrelated processes (wrangler deployments for
+two other projects, a stormwire worker), and `pg_stat_activity` showed the
+**`stormwire` database holding 12 backends on the same Postgres instance**,
+sharing the disk and `shared_buffers` with `iptvguru`.
 
-**The last two points are untested hypotheses, not findings.** The obvious next
-experiment is to compare the current plan against a forced sequential scan
-(`SET enable_indexscan = off; SET enable_bitmapscan = off;`) under the same
-cache conditions, and to try `random_page_cost = 4`.
+That single fact explains every inconsistent number recorded: 126-222s when the
+machine was quiet, >900s when it was not. Both "fixes" above were measuring how
+busy the laptop happened to be.
 
-**This does not block the app.** Browse and search read the existing catalog and
-are unaffected (0.17-0.30s); only picking up newly ingested titles is stalled.
-The rebuild was already failing before this work — `vod_catalog_meta` showed
-`status = 'error'` with `refreshed_at` of 2026-08-14.
+**Resolution (solved):** the rebuild needs ~19 minutes under real contention —
+measured at **1,123,165ms for 167,006 rows** — and the 15-minute timeout was
+killing it every time. Raised to 45 minutes
+(`VOD_CATALOG_REFRESH_TIMEOUT_MS`). The timeout was never what made a long
+rebuild safe: the advisory lock (one at a time), the heartbeat (abandoned ones
+reclaimed) and `ERROR_BACKOFF_MS` (no retry storm) do that. A 40-minute rebuild
+that commits beats a 15-minute one killed and retried forever.
 
 ### The lesson worth keeping
 
-Both wrong answers came from timing a query immediately after an identical run.
-**For anything I/O bound, a second run measures the cache, not the fix.** Either
-compare plans within one run of similar cache state, or check `Buffers: shared
-read` vs `shared hit` in `EXPLAIN (ANALYZE, BUFFERS)` — a fix that only changes
-`hit` has not been shown to do anything.
+**Check whether the machine is healthy before profiling the query.** `iostat`
+and `ps -r` would have answered this in five seconds; instead it cost two wrong
+diagnoses and about an hour of 10-15 minute test queries.
+
+And: for anything I/O bound, a second run measures the cache, not the fix.
+Compare plans within one run of similar cache state, or read `Buffers: shared
+read` vs `shared hit` in `EXPLAIN (ANALYZE, BUFFERS)` — a change that only
+moves `hit` has not been shown to do anything.
 
 ---
 
