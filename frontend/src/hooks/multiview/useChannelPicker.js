@@ -99,11 +99,12 @@ export function useChannelPicker({
           query,
           excludeSourceIds,
           excludeChannels,
-          // 100 is high enough that the user sees every distinct
-          // (name, host, account) combination for popular channels
-          // like Reelz. The picker has a filter input so a long
-          // list isn't a UX problem; an artificially short list is.
-          limit: 100
+          // 100 was NOT high enough: "reelz" matches 204 rows across this
+          // user's accounts, so a hundred of them were dropped with nothing
+          // said — which reads as the search missing channels rather than
+          // as a page limit. The picker scrolls and has a filter input, so
+          // a long list costs nothing; an incomplete one costs trust.
+          limit: 300
         })
       });
       const data = await response.json().catch(() => null);
@@ -116,7 +117,11 @@ export function useChannelPicker({
       return {
         ok: true,
         candidates: data.candidates || [],
-        timedOut: data.timedOut === true
+        timedOut: data.timedOut === true,
+        // Surfaced so the picker can say how many were withheld rather than
+        // leaving the user to assume the missing ones do not exist.
+        totalAvailable: typeof data.totalAvailable === 'number' ? data.totalAvailable : null,
+        truncated: data.truncated === true
       };
     } catch (e) {
       console.error('[Channel Picker] fetch failed', e);

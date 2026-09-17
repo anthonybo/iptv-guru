@@ -60,7 +60,8 @@ router.post('/channel-candidates', async (req, res) => {
   // and has a filter input, so a long list is fine; what's NOT fine
   // is silently truncating to 15 when the user expected to see every
   // option.
-  const limit = Math.max(5, Math.min(200, parseInt(rawLimit) || 50));
+  const limit = Math.max(5, Math.min(500, parseInt(rawLimit) || 50));
+
 
   try {
     // Tokenise the query — same approach as the brand-mode filter in
@@ -222,12 +223,17 @@ router.post('/channel-candidates', async (req, res) => {
       LIMIT ${limitPh}
     `;
 
-    // Hard ceiling. Now that we query the non-partitioned shadow
-    // (single table, single GIN index, single plan), even a cold
-    // connection finishes in 1-3s. 8s is generous belt-and-braces.
+
+    // Measured at 9.1s for "reelz" on a busy machine — against an 8s cap,
+    // so the search reliably errored out with "took longer than expected"
+    // and returned nothing at all. The index scans themselves are fast
+    // (tsv 66ms, trgm 483ms, every buffer a cache hit); the wall time is
+    // contention, not a bad plan, so the cap has to clear it with room.
     // SET LOCAL only takes effect inside a transaction.
     const rows = await postgresService.transaction(async (client) => {
-      await client.query('SET LOCAL statement_timeout = 8000');
+      await client.query(
+        `SET LOCAL statement_timeout = ${parseInt(process.env.CHANNEL_SEARCH_TIMEOUT_MS, 10) || 25000}`
+      );
       const result = await client.query(sql, params);
       return result.rows;
     });
@@ -323,6 +329,13 @@ router.post('/channel-candidates', async (req, res) => {
 
     scored.sort((a, b) => b._score - a._score);
 
+    // Truncation has to be visible. "reelz" dedupes to more entries than a
+    // picker request of 100 will show, and previously the extra ones simply
+    // vanished — which reads as the search missing channels the user knows
+    // they have, rather than as a page limit.
+    const totalAvailable = scored.length;
+    const truncated = totalAvailable > limit;
+
     const candidates = scored.slice(0, limit).map((r) => ({
       id: r.id,
       name: r.name,
@@ -347,7 +360,9 @@ router.post('/channel-candidates', async (req, res) => {
     return res.json({
       success: true,
       query: searchQuery,
-      candidates
+      candidates,
+      totalAvailable,
+      truncated
     });
   } catch (error) {
     // Postgres surfaces statement_timeout cancellations as a query
