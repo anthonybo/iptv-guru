@@ -203,6 +203,53 @@ const ChannelPickerModal = ({
     }
   };
 
+  // ── Auto-find ──────────────────────────────────────────────────────
+  // Testing 200 near-identical entries by hand to find one that plays is
+  // the work the machine should be doing. This walks the list in order,
+  // probing each until one passes, and leaves every verdict behind so the
+  // dead ones stay marked. Mirrors Auto-Find on the Channels page.
+  const [autoFinding, setAutoFinding] = useState(false);
+  const [autoFindProgress, setAutoFindProgress] = useState(null);
+  const autoFindStopRef = useRef(false);
+  // Safety limit — a query matching hundreds of dead accounts should give up
+  // rather than probe forever at ~2-6s each.
+  const AUTO_FIND_MAX = 40;
+
+  const stopAutoFind = () => { autoFindStopRef.current = true; };
+
+  const runAutoFind = async (list) => {
+    if (!onTestChannel || autoFinding || !list.length) return;
+    autoFindStopRef.current = false;
+    setAutoFinding(true);
+    let found = null;
+    try {
+      const queue = list.slice(0, AUTO_FIND_MAX);
+      for (let i = 0; i < queue.length; i += 1) {
+        if (autoFindStopRef.current) break;
+        const c = queue[i];
+        const key = `${c.sourceId}::${c.id}`;
+        // Trust a verdict already on screen rather than re-probing it.
+        const existing = testResults[key];
+        if (existing?.status === 'passed') { found = c; break; }
+        if (existing?.status === 'failed') continue;
+
+        setAutoFindProgress({ index: i + 1, total: queue.length, name: c.name });
+        setTestingKey(key);
+        try {
+          const result = await onTestChannel(c.sourceId, c.id);
+          setTestResults((prev) => ({ ...prev, [key]: result }));
+          if (result?.status === 'passed') { found = c; break; }
+        } finally {
+          setTestingKey(null);
+        }
+      }
+    } finally {
+      setAutoFinding(false);
+      setAutoFindProgress(found ? { done: true, name: found.name } : { done: true, name: null });
+      setTimeout(() => setAutoFindProgress(null), 4000);
+    }
+  };
+
   const handlePick = async (channel) => {
     if (!onPick || pickingId) return;
     const key = `${channel.sourceId}::${channel.id}`;
@@ -669,6 +716,55 @@ const ChannelPickerModal = ({
                 }
               />
             </div>
+
+            {/* Auto-find — probes down the list until something plays, so the
+                user is not hand-testing 200 lookalike accounts. */}
+            {onTestChannel && !isFavoritesTab && filteredCandidates.length > 1 && (
+              autoFinding ? (
+                <button
+                  type="button"
+                  onClick={stopAutoFind}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-cyan-500/40 bg-cyan-500/[0.10] font-mono text-[10px] uppercase tracking-[0.14em] text-cyan-200 hover:bg-cyan-500/20 transition"
+                  title="Stop searching"
+                >
+                  <span className="w-1.5 h-1.5 rounded-sm bg-cyan-300" />
+                  Stop
+                  {autoFindProgress && !autoFindProgress.done && (
+                    <span className="tabular-nums text-cyan-300/70">
+                      {autoFindProgress.index}/{autoFindProgress.total}
+                    </span>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => runAutoFind(filteredCandidates)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-800 bg-slate-900/40 font-mono text-[10px] uppercase tracking-[0.14em] text-slate-400 hover:text-cyan-200 hover:border-cyan-500/40 hover:bg-cyan-500/[0.06] transition"
+                  title="Test each entry in order and stop at the first one that plays"
+                >
+                  <svg viewBox="0 0 24 24" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 12a7 7 0 0114 0" />
+                    <path d="M8.5 12a3.5 3.5 0 017 0" />
+                    <circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none" />
+                  </svg>
+                  Find working
+                </button>
+              )
+            )}
+
+            {autoFindProgress?.done && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-mono text-[10px] ring-1 ${
+                  autoFindProgress.name
+                    ? 'text-emerald-300 bg-emerald-500/[0.08] ring-emerald-500/30'
+                    : 'text-amber-300 bg-amber-500/[0.08] ring-amber-500/30'
+                }`}
+              >
+                {autoFindProgress.name
+                  ? `Found ${autoFindProgress.name}`
+                  : 'Nothing played — try another search'}
+              </span>
+            )}
 
             {currentQuery && !isFavoritesTab && (
               <span
