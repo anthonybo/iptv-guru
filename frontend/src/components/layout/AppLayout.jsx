@@ -57,7 +57,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 font-sans text-slate-100">
+    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 font-sans text-slate-100">
       {isTheatreMode && activeTab === 'player' && (
         <TheatreView
           sessionId={sessionId}
@@ -72,7 +72,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
           cap. Pages render their own contextual toolbars when they
           need page-specific actions (e.g. Channels' "Reload" button). */}
 
-      <div className="relative flex flex-1">
+      <div className="relative flex flex-1 min-h-0">
         {!isTheatreMode && (
           <Sidebar
             showSidebar={showSidebar}
@@ -111,7 +111,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
           </button>
         )}
 
-        <main className="flex-1 overflow-y-auto bg-slate-950">
+        <main className="flex-1 min-h-0 overflow-y-auto bg-slate-950">
           {children}
         </main>
       </div>

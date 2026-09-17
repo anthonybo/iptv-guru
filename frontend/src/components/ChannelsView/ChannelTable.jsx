@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ChannelTableRow from './ChannelTableRow';
 
 /**
@@ -149,6 +149,33 @@ const ChannelTable = ({
   // everything — banding all 40 groups there would be noise, not structure.
   const groupByCategory = selectedCategories.size > 1;
 
+  // Auto-paging. The sentinel sits inside the scroll container just below the
+  // last row; when it comes within a screenful of the viewport the next page
+  // is requested. rootMargin buys that page enough lead time to arrive before
+  // the user reaches the bottom, so scrolling stays continuous rather than
+  // stopping at a button.
+  const sentinelRef = useRef(null);
+  const scrollRef = useRef(null);
+  const loadMoreRef = useRef(onLoadMore);
+  loadMoreRef.current = onLoadMore;
+
+  useEffect(() => {
+    const node = sentinelRef.current;
+    const root = scrollRef.current;
+    if (!node || !root || !hasMore || loading) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current?.();
+      },
+      // `root` must be the scrolling element, not the default viewport: the
+      // rows scroll inside this pane, so a viewport-rooted observer never
+      // sees the sentinel cross anything and the next page never loads.
+      { root, rootMargin: '600px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, loading, channels.length]);
+
   const groupedChannels = useMemo(() => {
     if (!groupByCategory) return [];
     const order = [];
@@ -263,7 +290,7 @@ const ChannelTable = ({
       </div>
 
       {/* ── Table ──────────────────────────────────────────── */}
-      <div className="flex-1 overflow-auto">
+      <div ref={scrollRef} className="flex-1 overflow-auto">
         <table className="w-full border-collapse">
           <thead className="sticky top-0 z-10 bg-slate-950/95 border-b border-slate-800/60 backdrop-blur-sm">
             <tr>
@@ -295,34 +322,20 @@ const ChannelTable = ({
           </thead>
           <tbody>{bodyChildren}</tbody>
         </table>
+        {hasMore && <div ref={sentinelRef} aria-hidden className="h-px w-full" />}
       </div>
 
-      {/* ── Load-more footer ──────────────────────────────────── */}
+      {/* Paging status — a single slim line, not a banded footer with a
+          button in it. The next page loads itself when the sentinel above
+          scrolls into view, so this only ever reports state; asking the
+          user to press a button to continue reading a list they are
+          already scrolling is work the page can do for them. */}
       {hasMore && (
-        <div className="flex-shrink-0 border-t border-slate-800/60 bg-slate-900/40 px-4 py-3 flex items-center justify-center">
-          <button
-            onClick={onLoadMore}
-            disabled={loading}
-            className={`inline-flex items-center justify-center gap-2 h-9 px-4 rounded-md border font-mono text-[11px] font-bold uppercase tracking-[0.18em] transition ${
-              loading
-                ? 'border-cyan-500/40 bg-cyan-500/[0.08] text-cyan-200 cursor-wait'
-                : 'border-slate-800 bg-slate-900/40 text-slate-300 hover:text-cyan-200 hover:border-cyan-500/40 hover:bg-cyan-500/[0.06]'
-            }`}
-          >
-            {loading ? (
-              <>
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                Loading
-              </>
-            ) : (
-              <>
-                <span>Load more channels</span>
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                </svg>
-              </>
-            )}
-          </button>
+        <div className="flex-shrink-0 border-t border-slate-800/60 bg-slate-900/30 px-4 py-1.5 flex items-center justify-center gap-2">
+          <span className={`w-1 h-1 rounded-full ${loading ? 'bg-cyan-400 animate-pulse' : 'bg-slate-700'}`} />
+          <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
+            {loading ? 'Loading more' : 'Scroll for more'}
+          </span>
         </div>
       )}
     </div>

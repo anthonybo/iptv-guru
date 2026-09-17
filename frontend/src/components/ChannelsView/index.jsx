@@ -470,12 +470,11 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
   }
 
   return (
-    // h-, not min-h-: a growing shell lets the whole document scroll, which
-    // carried the category rail off-screen as soon as you moved down the
-    // channel list. Pinning the shell to the viewport makes the two panes
-    // below own their own overflow, so categories stay put however far the
-    // list is scrolled.
-    <div className="relative flex flex-col h-[calc(100vh-5rem)] overflow-hidden bg-slate-950 text-slate-100">
+    // h-full, not a viewport calc: the app shell now hands <main> a definite
+    // height, so filling the parent exactly is both simpler and correct at
+    // every window size. Subtracting a guessed chrome height left dead space
+    // below the panes whenever the guess was too generous.
+    <div className="relative flex flex-col h-full overflow-hidden bg-slate-950 text-slate-100">
       {/* Atmosphere — two faint cyan radial pools bleed in from the top
           corners so the page reads as lit, not flat. Fixed + behind all
           content, non-interactive. */}
