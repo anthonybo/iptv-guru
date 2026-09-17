@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import PickerPreview from './PickerPreview';
 
 /**
  * Modal that shows two complementary lists for picking a channel:
@@ -48,6 +49,7 @@ const ChannelPickerModal = ({
   candidates = [],
   onPick,
   onTestChannel,
+  sessionId,
   onSearch = null,      // (query) => void — runs a fresh backend search
   currentQuery = null,  // last query that produced the current candidates
   currentChannelId = null,
@@ -188,12 +190,17 @@ const ChannelPickerModal = ({
   // compare them side by side before committing one to a tile.
   const [testResults, setTestResults] = useState({});
   const [testingKey, setTestingKey] = useState(null);
+  // The probe answers "does it stream"; only the picture answers "is this the
+  // station I wanted". Several of these 200 entries are a healthy stream of
+  // the wrong feed, so testing shows it rather than just scoring it.
+  const [previewChannel, setPreviewChannel] = useState(null);
 
   const handleTest = async (e, channel) => {
     e.stopPropagation();
     e.preventDefault();
     if (!onTestChannel || testingKey) return;
     const key = `${channel.sourceId}::${channel.id}`;
+    setPreviewChannel(channel);
     setTestingKey(key);
     try {
       const result = await onTestChannel(channel.sourceId, channel.id);
@@ -234,6 +241,7 @@ const ChannelPickerModal = ({
         if (existing?.status === 'failed') continue;
 
         setAutoFindProgress({ index: i + 1, total: queue.length, name: c.name });
+        setPreviewChannel(c);
         setTestingKey(key);
         try {
           const result = await onTestChannel(c.sourceId, c.id);
@@ -834,6 +842,19 @@ const ChannelPickerModal = ({
             <span className="text-slate-700 normal-case tracking-normal">min</span>
           </span>
         </div>
+
+        {/* Preview — outside the scrolling body so it stays put while the
+            list moves underneath it. */}
+        {previewChannel && (
+          <PickerPreview
+            channel={previewChannel}
+            sessionId={sessionId}
+            verdict={testResults[`${previewChannel.sourceId}::${previewChannel.id}`]}
+            onClose={() => setPreviewChannel(null)}
+            adding={pickingId === `${previewChannel.sourceId}::${previewChannel.id}`}
+            onAdd={() => handlePick(previewChannel)}
+          />
+        )}
     </div>
   );
 };

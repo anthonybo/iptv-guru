@@ -1109,6 +1109,7 @@ const MultiViewPage = ({ sessionId }) => {
                   {...pickerState}
                   isOpen={isPanelMounted('search')}
                   isVisible={isPanelOpen('search')}
+                  sessionId={sessionId}
                   // No onAfterPick: the search panel stays open after a pick.
                   // Minimising on every add meant building a 4-tile view from
                   // one search took four searches, because the results were
