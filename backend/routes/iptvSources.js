@@ -1433,14 +1433,50 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
         // Sort by score descending, then shuffle within score tiers for variety
         scoredChannels.sort((a, b) => b.score - a.score);
 
-        // Take top 20 by score, then randomly pick 5 from those
-        const topChannels = scoredChannels.slice(0, Math.min(20, scoredChannels.length));
-        const channelsToTest = [];
-        const testCount = Math.min(5, topChannels.length);
+        // Spread the sample across provider categories before ranking bites.
+        //
+        // The score adds +10 per matching pattern, so a channel like
+        // "NFL - Bengals (HD)" scores NFL(+10) + HD(+10) + HD bonus(+5) = 25
+        // and sweeps the top of the list. On a provider carrying a full slate
+        // of team feeds, every one of the top 20 was an NFL channel and all 5
+        // picks came from that single category — so when the account did not
+        // include that premium tier, all 5 returned 403 and a source whose
+        // general channels worked fine was reported as completely failing.
+        //
+        // Taking at most one channel per group first guarantees the verdict
+        // reflects the source, not its most restricted category. Duplicates
+        // are only reused to top the sample up when a source has fewer
+        // distinct groups than TEST_SAMPLE_SIZE.
+        const TEST_SAMPLE_SIZE = 5;
+        const byGroup = new Map();
+        for (const ch of scoredChannels) {
+            const key = (ch.group_title || '').trim().toLowerCase() || '__ungrouped__';
+            if (!byGroup.has(key)) byGroup.set(key, []);
+            byGroup.get(key).push(ch);
+        }
 
-        for (let i = 0; i < testCount; i++) {
-            const randomIndex = Math.floor(Math.random() * topChannels.length);
-            channelsToTest.push(topChannels.splice(randomIndex, 1)[0]);
+        // One representative per group, best-scoring first, then shuffled so
+        // repeated runs don't always probe the same five streams.
+        const representatives = [...byGroup.values()].map((list) => list[0]);
+        representatives.sort((a, b) => b.score - a.score);
+        const pool = representatives.slice(0, Math.min(20, representatives.length));
+        const channelsToTest = [];
+        while (channelsToTest.length < Math.min(TEST_SAMPLE_SIZE, pool.length)) {
+            const i = Math.floor(Math.random() * pool.length);
+            channelsToTest.push(pool.splice(i, 1)[0]);
+        }
+
+        // Fewer distinct groups than the sample size — backfill from the
+        // overall ranking so small sources still get a full test.
+        if (channelsToTest.length < TEST_SAMPLE_SIZE) {
+            const chosen = new Set(channelsToTest.map((c) => c.channel_id));
+            for (const ch of scoredChannels) {
+                if (channelsToTest.length >= TEST_SAMPLE_SIZE) break;
+                if (!chosen.has(ch.channel_id)) {
+                    chosen.add(ch.channel_id);
+                    channelsToTest.push(ch);
+                }
+            }
         }
 
         logger.info(`Testing ${channelsToTest.length} streams for source ${sourceId} (${source.name})`);
