@@ -470,7 +470,12 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
   }
 
   return (
-    <div className="relative flex flex-col min-h-[calc(100vh-5rem)] bg-slate-950 text-slate-100">
+    // h-, not min-h-: a growing shell lets the whole document scroll, which
+    // carried the category rail off-screen as soon as you moved down the
+    // channel list. Pinning the shell to the viewport makes the two panes
+    // below own their own overflow, so categories stay put however far the
+    // list is scrolled.
+    <div className="relative flex flex-col h-[calc(100vh-5rem)] overflow-hidden bg-slate-950 text-slate-100">
       {/* Atmosphere — two faint cyan radial pools bleed in from the top
           corners so the page reads as lit, not flat. Fixed + behind all
           content, non-interactive. */}
@@ -484,7 +489,7 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
       />
       {/* Slim error strip — sits above the hero, doesn't crowd it. */}
       {error && (
-        <div className="border-b border-rose-500/30 bg-rose-500/[0.06]">
+        <div className="flex-shrink-0 border-b border-rose-500/30 bg-rose-500/[0.06]">
           <div className="max-w-[1600px] mx-auto px-6 py-2.5 flex items-center gap-2 font-mono text-[11.5px]">
             <span className="w-1.5 h-1.5 rounded-full bg-rose-400 flex-shrink-0" />
             <span className="uppercase tracking-[0.18em] text-rose-300">Error</span>
@@ -498,7 +503,7 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
           Title + loaded/total mono count on the left; primary
           action cluster (Auto-Find + Grid/Table toggle) on the
           right. Wraps gracefully on narrow viewports. */}
-      <div className="border-b border-slate-800/70 bg-slate-950/95 px-6 py-5">
+      <div className="flex-shrink-0 border-b border-slate-800/70 bg-slate-950/95 px-6 py-5">
         <div className="max-w-[1600px] mx-auto flex items-end justify-between gap-4 flex-wrap">
           <div>
             <div className="flex items-center gap-3">
@@ -609,7 +614,7 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
           toggle. Row 2 (conditional): selected category chips with
           a Clear button. Stays slim by default, expands only when
           filters are active. */}
-      <div className="border-b border-slate-800/70 bg-slate-950/80 px-6 py-3">
+      <div className="flex-shrink-0 border-b border-slate-800/70 bg-slate-950/80 px-6 py-3">
         <div className="max-w-[1600px] mx-auto space-y-2.5">
           {/* Row 1: search + source + browse */}
           <div className="flex items-center gap-2 flex-wrap">
@@ -769,7 +774,7 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
           drawer wraps the existing CategorySidebar at its native
           w-72 width; closing the drawer transitions to w-0 and the
           channel display reflows full-width. */}
-      <div className="relative flex-1 flex overflow-hidden">
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
         <div
           className={`transition-all duration-300 ease-out overflow-hidden flex-shrink-0 ${
             categoryDrawerOpen ? 'w-72 border-r border-slate-800/70' : 'w-0'
