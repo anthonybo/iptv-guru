@@ -201,3 +201,54 @@ describe('parseBulkSources — known limitation (documented, not a bug to fix si
     ]);
   });
 });
+
+describe('parseBulkSources — decorated labels and split host/port', () => {
+  // Pastes forwarded from Telegram/WhatsApp put an emoji on every field. The
+  // server label was anchored with `^\s*`, and an emoji is not whitespace, so
+  // the Host line never matched and the whole block failed with
+  // "Username/Password found without a server URL".
+  it('parses a block whose labels are prefixed with emoji', () => {
+    const r = clean(parseBulkSources(
+      '\u{1F310} Host: lotus.example\n\u{1F6AA} Port: 2095\n\u{1F464} User: ttydwuvfqy\n\u{1F511} Password: JdmSK3rgdZ'
+    ));
+    expect(r.errors).toEqual([]);
+    expect(r.entries).toEqual([xtream('http://lotus.example:2095', 'ttydwuvfqy', 'JdmSK3rgdZ')]);
+  });
+
+  it('other common ornaments are tolerated too', () => {
+    for (const bullet of ['- ', '* ', '• ', '> ', '| ']) {
+      const r = clean(parseBulkSources(
+        `${bullet}Host: a.tv\n${bullet}Port: 8080\n${bullet}User: u\n${bullet}Pass: p`
+      ));
+      expect(r.entries, `bullet ${JSON.stringify(bullet)}`).toEqual([xtream('http://a.tv:8080', 'u', 'p')]);
+    }
+  });
+
+  // Previously this parsed "successfully" as http://lotus.example with the port
+  // silently dropped — a wrong server is worse than a reported failure.
+  it('applies a standalone Port: line to the host', () => {
+    const r = clean(parseBulkSources('Host: lotus.example\nPort: 2095\nUser: u\nPassword: p'));
+    expect(r.entries).toEqual([xtream('http://lotus.example:2095', 'u', 'p')]);
+  });
+
+  it('applies a Port: line that appears ABOVE its host', () => {
+    const r = clean(parseBulkSources('Port: 2095\nHost: lotus.example\nUser: u\nPassword: p'));
+    expect(r.entries).toEqual([xtream('http://lotus.example:2095', 'u', 'p')]);
+  });
+
+  it('an explicit port on the host line wins over a separate Port: line', () => {
+    const r = clean(parseBulkSources('Host: lotus.example:9000\nPort: 2095\nUser: u\nPassword: p'));
+    expect(r.entries).toEqual([xtream('http://lotus.example:9000', 'u', 'p')]);
+  });
+
+  it('a Port: line does not invent a server when there is no host at all', () => {
+    const r = clean(parseBulkSources('Port: 2095\nUser: u\nPassword: p'));
+    expect(r.entries).toEqual([]);
+    expect(r.errors.length).toBe(1);
+  });
+
+  it('keeps a Stalker portal path when a separate Port: line is applied', () => {
+    const r = clean(parseBulkSources('Portal: http://one.tv/c/\nPort: 8080\nMAC: 00:1A:79:00:00:AA'));
+    expect(r.entries).toEqual([stalker('http://one.tv:8080/c/', '00:1A:79:00:00:AA')]);
+  });
+});

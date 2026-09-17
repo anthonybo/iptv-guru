@@ -40,7 +40,33 @@ const BARE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?
 // The value may be a bare host[:port] or a full http(s) URL. Note "user"
 // and "pass" are deliberately NOT in this set so credential labels don't
 // match here.
-const SERVER_LABEL_RE = /^\s*(?:host|server|portal|real[\s-]*url|url|dns|domain|line)\s*[:=]\s*(.+?)\s*$/i;
+// `^[^\p{L}\p{N}]*` rather than `^\s*`: pastes from Telegram/WhatsApp routinely
+// decorate each field with an emoji or bullet ("🌐 Host: x", "• Server: y"), and
+// an emoji is not whitespace, so a `^\s*` anchor silently failed the whole
+// block. Skipping any run of non-letter/non-digit characters absorbs emoji,
+// variation selectors, bullets and dashes without touching the label itself.
+const SERVER_LABEL_RE = /^[^\p{L}\p{N}]*(?:host|server|portal|real[\s-]*url|url|dns|domain|line)\s*[:=]\s*(.+?)\s*$/iu;
+
+// A standalone `Port: 2095` line. These dumps split the authority across two
+// lines, and before this the port was simply dropped — the block parsed
+// "successfully" into http://host with the wrong (default) port, which is
+// worse than failing, because nothing tells you the source is misconfigured.
+const PORT_LABEL_RE = /^[^\p{L}\p{N}]*port\s*[:=]\s*(\d{1,5})\s*$/iu;
+
+// Attach a port to a server URL that doesn't already carry one. Preserves any
+// path (Stalker portals need their /c/).
+const applyPort = (rawServer, port) => {
+  if (!rawServer || !port) return rawServer;
+  try {
+    const u = new URL(rawServer);
+    if (u.port) return rawServer; // explicit port already won
+    u.port = port;
+    const path = u.pathname === '/' && !u.search ? '' : `${u.pathname}${u.search}`;
+    return `${u.protocol}//${u.host}${path}`;
+  } catch {
+    return rawServer;
+  }
+};
 
 // Extract a server URL from a labeled line. Returns the RAW server string —
 // a full `http(s)://host[:port]/path` is returned WITH its path, because the
@@ -143,6 +169,9 @@ export const parseBulkSources = (rawText, options = {}) => {
   // Some pastes put Username and Password on separate lines (with metadata
   // between them). Hold the first-seen half until the matching half arrives.
   let pendingHalf = null; // { kind: 'username'|'password', value, line, text } | null
+  // A `Port:` line can appear either side of its `Host:` line, so remember it
+  // and apply it whichever way round they come.
+  let pendingPort = null;
 
   const orphanReason = (kind) => (
     kind === 'username' ? 'Username without matching Password' : 'Password without matching Username'
@@ -200,9 +229,25 @@ export const parseBulkSources = (rawText, options = {}) => {
     if (!userPass) {
       const labeledServer = extractLabeledServer(line);
       if (labeledServer) {
-        currentServerRaw = labeledServer;               // full portal (keeps /c/) for Stalker MACs
-        currentServer = normalizeServer(labeledServer); // origin for Xtream creds
-        flushPendingMacs(currentServerRaw);             // bind any MAC seen earlier in this block
+        const withPort = applyPort(labeledServer, pendingPort);
+        pendingPort = null;
+        currentServerRaw = withPort;                 // full portal (keeps /c/) for Stalker MACs
+        currentServer = normalizeServer(withPort);   // origin for Xtream creds
+        flushPendingMacs(currentServerRaw);          // bind any MAC seen earlier in this block
+        return;
+      }
+
+      // Standalone `Port: 2095`. Applies to the host already seen in this
+      // block, or is held for one that follows.
+      const portMatch = line.match(PORT_LABEL_RE);
+      if (portMatch) {
+        const port = portMatch[1];
+        if (currentServerRaw) {
+          currentServerRaw = applyPort(currentServerRaw, port);
+          currentServer = normalizeServer(currentServerRaw);
+        } else {
+          pendingPort = port;
+        }
         return;
       }
     }
