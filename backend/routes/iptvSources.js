@@ -1448,29 +1448,62 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
         // are only reused to top the sample up when a source has fewer
         // distinct groups than TEST_SAMPLE_SIZE.
         const TEST_SAMPLE_SIZE = 5;
+
+        // Channels that cannot answer "is this account working". Sampling them
+        // makes the verdict swing run to run on things that say nothing about
+        // the account's health:
+        //   * one-off event feeds ("Corea vs Japon", "EVENTOS DE DIA >> 1") are
+        //     dead outside their match window BY DESIGN — one such pick was the
+        //     only failure in an otherwise healthy 5-channel sample.
+        //   * adult / webcam tiers are frequently a separate purchase, so a 403
+        //     there means "not in the package", not "broken".
+        // On one 2,927-channel source these were 299 event-shaped names, 183
+        // adult channels and 215 in day-event categories — roughly a fifth of
+        // the catalogue, all of it noise for this question.
+        const EVENT_NAME_RE = /(\s+(?:vs\.?|v)\s+|\bppv\b|\bevent(?:o|os)?\b|\b\d{1,2}[/-]\d{1,2}\b)/i;
+        const EXCLUDED_GROUP_RE = /(adult|xxx|porn|webcam|evento|event\s*of|ppv)/i;
+        const isRepresentative = (ch) => (
+            !EXCLUDED_GROUP_RE.test(ch.group_title || '') && !EVENT_NAME_RE.test(ch.name || '')
+        );
+
+        // Fall back to the full list if the exclusions would leave too little
+        // to sample — a provider that is genuinely all-events still deserves
+        // whatever verdict its own channels give.
+        const representativeChannels = scoredChannels.filter(isRepresentative);
+        const sampleSource = representativeChannels.length >= TEST_SAMPLE_SIZE
+            ? representativeChannels
+            : scoredChannels;
+
         const byGroup = new Map();
-        for (const ch of scoredChannels) {
+        for (const ch of sampleSource) {
             const key = (ch.group_title || '').trim().toLowerCase() || '__ungrouped__';
             if (!byGroup.has(key)) byGroup.set(key, []);
             byGroup.get(key).push(ch);
         }
 
-        // One representative per group, best-scoring first, then shuffled so
-        // repeated runs don't always probe the same five streams.
+        // Deterministic selection. This used to pick 5 at random from the top
+        // 20, which made the result unrepeatable: four consecutive runs
+        // against one unchanged account returned 2/5, 4/5, 4/5 and 1/5. Five
+        // samples cannot estimate a pass rate — that spread is inherent to the
+        // sample size, not something to tune away — so the number is only
+        // useful if it is COMPARABLE. A stable pick means a change in the
+        // score reflects a change in the account, which is the entire point of
+        // re-testing one.
+        //
+        // Ordering: score first (the channels most likely to represent the
+        // account), then channel_id as a stable tie-break so the same source
+        // always yields the same five probes.
         const representatives = [...byGroup.values()].map((list) => list[0]);
-        representatives.sort((a, b) => b.score - a.score);
-        const pool = representatives.slice(0, Math.min(20, representatives.length));
-        const channelsToTest = [];
-        while (channelsToTest.length < Math.min(TEST_SAMPLE_SIZE, pool.length)) {
-            const i = Math.floor(Math.random() * pool.length);
-            channelsToTest.push(pool.splice(i, 1)[0]);
-        }
+        representatives.sort((a, b) => (
+            b.score - a.score || String(a.channel_id).localeCompare(String(b.channel_id))
+        ));
+        const channelsToTest = representatives.slice(0, Math.min(TEST_SAMPLE_SIZE, representatives.length));
 
         // Fewer distinct groups than the sample size — backfill from the
         // overall ranking so small sources still get a full test.
         if (channelsToTest.length < TEST_SAMPLE_SIZE) {
             const chosen = new Set(channelsToTest.map((c) => c.channel_id));
-            for (const ch of scoredChannels) {
+            for (const ch of sampleSource) {
                 if (channelsToTest.length >= TEST_SAMPLE_SIZE) break;
                 if (!chosen.has(ch.channel_id)) {
                     chosen.add(ch.channel_id);
