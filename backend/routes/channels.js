@@ -20,7 +20,15 @@ router.get('/:sessionId', authMiddleware, async (req, res) => {
     // Extract pagination parameters
     const page = parseInt(req.query.page) || 1;
     const limit = Math.min(parseInt(req.query.limit) || 100, 1000); // Cap at 1000 channels max
-    const category = req.query.category || null;
+    // Accepts ?category=A&category=B (express gives an array) or a single
+    // comma-separated value. Always normalised to an array so one and many
+    // take the same path.
+    const rawCategory = req.query.category;
+    const categoryFilters = (Array.isArray(rawCategory) ? rawCategory : (rawCategory ? [rawCategory] : []))
+        .flatMap((c) => String(c).split(','))
+        .map((c) => c.trim())
+        .filter(Boolean);
+    const category = categoryFilters.length ? categoryFilters : null;
     const sourceId = req.query.source_id ? parseInt(req.query.source_id) : null;
     const searchTerm = req.query.search || null;
 
@@ -114,7 +122,8 @@ router.get('/:sessionId', authMiddleware, async (req, res) => {
     // Apply category filter if provided
     let filteredChannels = allChannels;
     if (category) {
-      filteredChannels = allChannels.filter(ch => ch.groupTitle === category);
+      const wanted = new Set(category);
+      filteredChannels = allChannels.filter(ch => wanted.has(ch.groupTitle));
     }
 
     // Apply pagination

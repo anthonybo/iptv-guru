@@ -150,11 +150,17 @@ export const useChannels = (sessionId, sourceId = null) => {
         // Build URL with category filter if selected
         let url = `/channels/${sessionId}?page=${page}&limit=${limit}`;
 
-        // If exactly one category is selected, use backend filtering
-        if (selectedCategories.size === 1) {
-          const category = Array.from(selectedCategories)[0];
+        // Send EVERY selected category, not just a lone one. This used to
+        // filter server-side only when exactly one was selected; with two or
+        // more it sent no category at all, so the server returned the first
+        // page of all channels and the client filtered that page down. If none
+        // of those rows happened to be in the chosen categories the UI showed
+        // "No channels match these filters" while each category clearly had
+        // data on its own — the filter was being applied to one page rather
+        // than to the catalogue.
+        selectedCategories.forEach((category) => {
           url += `&category=${encodeURIComponent(category)}`;
-        }
+        });
 
         // Add source filter if provided
         if (sourceId) {
@@ -227,7 +233,10 @@ export const useChannels = (sessionId, sourceId = null) => {
       return channels;
     }
 
-    // Otherwise filter by selected categories
+    // Category filtering is now done server-side (see the fetch above), so
+    // this is only a safety net for a response that predates that — it must
+    // stay an OR across the selected set, never an intersection, because a
+    // channel belongs to exactly one category.
     const filtered = channels.filter(channel => {
       const categoryMatch = selectedCategories.size === 0 ||
         (channel.groupTitle && selectedCategories.has(channel.groupTitle));

@@ -819,7 +819,12 @@ async function getChannelsForSession(sessionId, options = {}) {
     const page = parseInt(options.page) || 1;
     const limit = parseInt(options.limit) || 50;
     const search = options.search || '';
-    const categoryId = options.categoryId || '';
+    // One or many. Multi-select on the Channels page sends every selected
+    // category; a channel belongs to exactly one, so these are OR'd.
+    const categoryList = (Array.isArray(options.categoryId)
+        ? options.categoryId
+        : (options.categoryId ? [options.categoryId] : [])
+    ).map((c) => String(c)).filter(Boolean);
     const sourceId = options.sourceId ? parseInt(options.sourceId) : null;
     const userId = options.userId || null;
 
@@ -853,9 +858,15 @@ async function getChannelsForSession(sessionId, options = {}) {
     }
 
     // Filter by category if provided
-    if (categoryId) {
-        query += ` AND c.category = $${paramIndex}`;
-        params.push(categoryId);
+    if (categoryList.length) {
+        // = ANY($n) rather than = $n: filtering must happen in SQL for every
+        // selected category, not just one. Previously a multi-select sent no
+        // category at all, so the server returned the first page of ALL
+        // channels and the client filtered that page — if none of those rows
+        // happened to be in the chosen categories the page showed "0 matches"
+        // while each category plainly had data on its own.
+        query += ` AND c.category = ANY($${paramIndex}::text[])`;
+        params.push(categoryList);
         paramIndex++;
     }
 
