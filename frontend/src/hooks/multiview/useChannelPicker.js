@@ -338,6 +338,36 @@ export function useChannelPicker({
     return true;
   }, [mode, swapTarget, subtitle, mutedStreams, setStreams, setStreamQualities]);
 
+  /**
+   * Probe one candidate without adding it. A popular channel lists ~200
+   * near-identical entries across accounts, and the only way to learn which
+   * ones actually work used to be adding them to a tile and watching.
+   * Sends ids rather than the stream URL — that URL carries the account's
+   * username and password and has no business round-tripping through the
+   * browser for a test.
+   */
+  const testChannel = useCallback(async (sourceId, channelId) => {
+    const token = getToken();
+    try {
+      const response = await fetch('/api/live-events/channel-candidates/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sourceId, channelId })
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data || data.success !== true) {
+        return {
+          status: 'failed',
+          error: data?.error || `Test failed (${response.status})`,
+          toolingUnavailable: data?.toolingUnavailable === true
+        };
+      }
+      return data;
+    } catch (e) {
+      return { status: 'failed', error: 'Network error' };
+    }
+  }, []);
+
   return {
     // Bind into <ChannelPickerModal {...pickerState} />.
     pickerState: {
@@ -351,7 +381,8 @@ export function useChannelPicker({
       onPick,
       currentQuery,
       currentChannelId,
-      currentSourceId
+      currentSourceId,
+      onTestChannel: testChannel
     },
     openForQuery,
     openForStream,

@@ -31,6 +31,62 @@ const router = express.Router();
 const logger = require('../../config/logger');
 const postgresService = require('../../services/postgresService');
 const { expandBroadcaster, hasAlias } = require('../../utils/broadcasterAliases');
+const { probeChannel, checkProbeTooling } = require('../../services/channelProbe');
+
+/**
+ * POST /api/live-events/channel-candidates/test
+ *
+ * Probe ONE candidate before it is added to a tile. The picker can list 200
+ * entries for a popular channel — one per account across every provider —
+ * and they look identical in the list while being anything from 1080p to
+ * dead. Adding one to find out is the slow way round.
+ *
+ * Takes sourceId + channelId rather than the stream URL: the URL carries the
+ * account's username and password, and those should not make a round trip
+ * through the browser just to run a test.
+ */
+router.post('/channel-candidates/test', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+
+  const sourceId = parseInt(req.body?.sourceId, 10);
+  const channelId = req.body?.channelId;
+  if (!sourceId || !channelId) {
+    return res.status(400).json({ success: false, error: 'sourceId and channelId are required' });
+  }
+
+  try {
+    const { rows } = await postgresService.query(
+      `SELECT c.channel_id, c.name, c.stream_url,
+              s.type AS source_type, s.url AS source_url,
+              s.username AS source_username, s.password AS source_password,
+              s.mac_address AS source_mac
+         FROM iptv_channels c
+         JOIN iptv_sources s ON s.id = c.source_id
+        WHERE c.source_id = $1 AND c.channel_id = $2 AND s.user_id = $3
+        LIMIT 1`,
+      [sourceId, String(channelId), userId]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ success: false, error: 'Channel not found for this account' });
+    }
+
+    const tooling = await checkProbeTooling();
+    if (!tooling.ok) {
+      return res.status(503).json({
+        success: false,
+        toolingUnavailable: true,
+        error: `Stream testing unavailable — ${tooling.error}`
+      });
+    }
+
+    const result = await probeChannel(rows[0]);
+    return res.json({ success: true, channelId, sourceId, ...result });
+  } catch (error) {
+    logger.error(`[Channel Candidates] test failed: ${error.message}`);
+    return res.status(500).json({ success: false, error: 'Test failed' });
+  }
+});
 
 router.post('/channel-candidates', async (req, res) => {
   const userId = req.user?.id;

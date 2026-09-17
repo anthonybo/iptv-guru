@@ -47,6 +47,7 @@ const ChannelPickerModal = ({
   error = null,
   candidates = [],
   onPick,
+  onTestChannel,
   onSearch = null,      // (query) => void — runs a fresh backend search
   currentQuery = null,  // last query that produced the current candidates
   currentChannelId = null,
@@ -182,6 +183,26 @@ const ChannelPickerModal = ({
 
   if (!isOpen) return null;
 
+  // Probe verdicts, keyed like every other per-row map here. Kept across
+  // re-renders so you can test several accounts for the same channel and
+  // compare them side by side before committing one to a tile.
+  const [testResults, setTestResults] = useState({});
+  const [testingKey, setTestingKey] = useState(null);
+
+  const handleTest = async (e, channel) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!onTestChannel || testingKey) return;
+    const key = `${channel.sourceId}::${channel.id}`;
+    setTestingKey(key);
+    try {
+      const result = await onTestChannel(channel.sourceId, channel.id);
+      setTestResults((prev) => ({ ...prev, [key]: result }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
   const handlePick = async (channel) => {
     if (!onPick || pickingId) return;
     const key = `${channel.sourceId}::${channel.id}`;
@@ -256,6 +277,8 @@ const ChannelPickerModal = ({
     const otherDisabled = pickingId && !isPicking;
     const favored = isFavorite(c.sourceId, c.id);
     const heartPending = pendingFavKey === key;
+    const test = testResults[key];
+    const testing = testingKey === key;
 
     return (
       <li key={key}>
@@ -374,6 +397,55 @@ const ChannelPickerModal = ({
                 <button> so we don't get invalid HTML inside the parent
                 row button. */}
             <div className="flex-shrink-0 flex items-center gap-2.5">
+              {/* Verdict — shown once tested, so several accounts for the
+                  same channel can be compared before one is committed. */}
+              {test && !testing && (
+                <span
+                  title={test.status === 'passed'
+                    ? `Working${test.codec ? ` · ${test.codec}` : ''} · ${test.responseTimeMs}ms`
+                    : (test.error || 'Failed')}
+                  className={`flex-shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] ring-1 ${
+                    test.status === 'passed'
+                      ? 'text-emerald-300 bg-emerald-500/[0.10] ring-emerald-500/30'
+                      : 'text-rose-300 bg-rose-500/[0.10] ring-rose-500/30'
+                  }`}
+                >
+                  {test.status === 'passed' ? (test.resolution || 'OK') : 'DEAD'}
+                </span>
+              )}
+
+              {onTestChannel && (
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Test ${c.name}`}
+                  title={testing ? 'Testing…' : 'Test this stream before adding it'}
+                  onClick={(e) => handleTest(e, c)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleTest(e, c); }
+                  }}
+                  className={`relative flex items-center justify-center w-7 h-7 rounded-md transition ${
+                    testing
+                      ? 'text-cyan-300 cursor-wait'
+                      : 'text-slate-600 hover:text-cyan-300 hover:bg-cyan-500/10 opacity-50 group-hover/row:opacity-100'
+                  }`}
+                >
+                  {testing ? (
+                    <svg className="w-[15px] h-[15px] animate-spin" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" className="w-[15px] h-[15px]" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12a7 7 0 0114 0" />
+                      <path d="M8.5 12a3.5 3.5 0 017 0" />
+                      <circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none" />
+                    </svg>
+                  )}
+                </span>
+              )}
+
               {onToggleFavorite && (
                 <span
                   role="button"
