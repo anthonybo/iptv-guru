@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import ChannelTableRow from './ChannelTableRow';
 
 /**
@@ -88,7 +88,8 @@ const ChannelTable = ({
   onPreview,
   autoTestChannelKey = null,
   onAutoTest,
-  isAutoTesting = false
+  isAutoTesting = false,
+  selectedCategories = new Set()
 }) => {
   const [selectedChannels, setSelectedChannels] = useState(new Set());
   const [sortColumn, setSortColumn] = useState(null);
@@ -142,6 +143,37 @@ const ChannelTable = ({
 
   const allSelected = selectedChannels.size === channels.length && channels.length > 0;
   const someSelected = selectedChannels.size > 0 && selectedChannels.size < channels.length;
+
+  // Group only when combining categories is actually the thing on screen.
+  // One active category needs no headers, and zero means the user is browsing
+  // everything — banding all 40 groups there would be noise, not structure.
+  const groupByCategory = selectedCategories.size > 1;
+
+  const groupedChannels = useMemo(() => {
+    if (!groupByCategory) return [];
+    const order = [];
+    const buckets = new Map();
+    sortedChannels.forEach((ch) => {
+      const name = ch.groupTitle || 'Ungrouped';
+      if (!buckets.has(name)) {
+        buckets.set(name, []);
+        order.push(name);
+      }
+      buckets.get(name).push(ch);
+    });
+    return order.map((name) => ({ name, channels: buckets.get(name) }));
+  }, [groupByCategory, sortedChannels]);
+
+  // Select or clear a whole category at once, leaving every other category's
+  // selection untouched — the selection is cumulative across categories so a
+  // bulk action can span several.
+  const toggleGroup = (keys, select) => {
+    setSelectedChannels((prev) => {
+      const next = new Set(prev);
+      keys.forEach((k) => (select ? next.add(k) : next.delete(k)));
+      return next;
+    });
+  };
 
   // Shared shell so the loading, empty, and populated states all use
   // the same chrome — no layout jitter when channels appear or filters
@@ -329,28 +361,86 @@ const ChannelTable = ({
   }
 
   // Populated table
-  return renderShell(
-    sortedChannels.map((channel, idx) => {
-      const key = `${channel.sourceId}-${channel.id}`;
-      const isChannelAutoTesting = autoTestChannelKey === key;
-      return (
-        <ChannelTableRow
-          key={key}
-          channel={channel}
-          index={idx + 1}
-          isSelected={selectedChannels.has(key)}
-          isActive={selectedChannel?.id === channel.id}
-          isMatched={matchedChannels[channel.id] || matchedChannels[channel.tvgId]}
-          isAutoTesting={isChannelAutoTesting}
-          autoTestDisabled={isAutoTesting}
-          onToggle={toggleChannel}
-          onClick={onChannelClick}
-          onPreview={onPreview}
-          onAutoTest={onAutoTest}
-        />
-      );
-    })
-  );
+  const renderRow = (channel, idx) => {
+    const key = `${channel.sourceId}-${channel.id}`;
+    return (
+      <ChannelTableRow
+        key={key}
+        channel={channel}
+        index={idx + 1}
+        isSelected={selectedChannels.has(key)}
+        isActive={selectedChannel?.id === channel.id}
+        isMatched={matchedChannels[channel.id] || matchedChannels[channel.tvgId]}
+        isAutoTesting={autoTestChannelKey === key}
+        autoTestDisabled={isAutoTesting}
+        onToggle={toggleChannel}
+        onClick={onChannelClick}
+        onPreview={onPreview}
+        onAutoTest={onAutoTest}
+      />
+    );
+  };
+
+  // With one category active the rows are self-evidently all from it. With
+  // several, a flat list of 100 rows tells you nothing about which category
+  // each came from — the reason to combine categories is to compare them, and
+  // an unlabelled merge destroys exactly that. Headers restore the boundary
+  // and give each category its own select-all, so "take everything in
+  // SPORTSNET+" stays one click even while BIG10+ is on screen.
+  if (!groupByCategory) {
+    return renderShell(sortedChannels.map(renderRow));
+  }
+
+  const rows = [];
+  let cursor = 0;
+  groupedChannels.forEach(({ name, channels: groupChannels }) => {
+    const groupKeys = groupChannels.map((c) => `${c.sourceId}-${c.id}`);
+    const allInGroup = groupKeys.every((k) => selectedChannels.has(k));
+
+    rows.push(
+      <tr key={`group-${name}`} className="bg-slate-900/70">
+        <td colSpan={4} className="border-y border-slate-800/70 px-3 py-2">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => toggleGroup(groupKeys, !allInGroup)}
+              className="group/g inline-flex items-center gap-2 rounded-md px-1.5 py-1 transition hover:bg-slate-800/70"
+              aria-pressed={allInGroup}
+              title={allInGroup ? `Deselect all in ${name}` : `Select all ${groupChannels.length} in ${name}`}
+            >
+              <span
+                className={`flex h-4 w-4 items-center justify-center rounded-sm border transition ${
+                  allInGroup
+                    ? 'border-cyan-500/60 bg-cyan-500 shadow-[0_1px_6px_-1px_rgba(34,211,238,0.55)]'
+                    : 'border-slate-700 bg-slate-900/40 group-hover/g:border-slate-500'
+                }`}
+              >
+                {allInGroup && (
+                  <svg className="h-3 w-3 text-slate-950" fill="none" stroke="currentColor" strokeWidth={3.5} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                  </svg>
+                )}
+              </span>
+              <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-200">
+                {name}
+              </span>
+            </button>
+            <span className="font-mono text-[10px] tabular-nums text-slate-500">
+              {groupChannels.length}
+            </span>
+            <span className="h-px flex-1 bg-slate-800/80" />
+          </div>
+        </td>
+      </tr>
+    );
+
+    groupChannels.forEach((channel) => {
+      cursor += 1;
+      rows.push(renderRow(channel, cursor - 1));
+    });
+  });
+
+  return renderShell(rows);
 };
 
 export default ChannelTable;

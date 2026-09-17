@@ -825,6 +825,7 @@ const ChannelsView = ({ sessionId, onChannelSelect, selectedChannel, matchedChan
                 onAutoTest={handleAutoTest}
                 autoTestChannelKey={showAutoTestPlayer && autoTestChannel ? `${autoTestChannel.sourceId}-${autoTestChannel.id}` : null}
                 isAutoTesting={autoTesting}
+                selectedCategories={selectedCategories}
               />
             </div>
           )}
