@@ -344,12 +344,22 @@ export function initializeHlsPlayer(ctx) {
             // few seconds in" symptom — hls.js was trying to play
             // within 4s of the live edge while ffmpeg was still
             // writing fragment N+1.
-            liveSyncDurationCount: theatreMode ? 3 : 4,
+            // Measured against the real upstreams: ffmpeg writes 2s segments,
+            // but providers deliver in bursts — segment gaps of +10s, +10s
+            // followed by four segments inside one second are typical. A
+            // cushion of 4 segments is 8s, i.e. SMALLER than the observed
+            // gap, so every burst drained the buffer and surfaced as
+            // bufferStalledError with the picture freezing. 6 segments (12s)
+            // clears the gaps actually seen. The cost is sitting further
+            // behind the live edge, which for watching a channel is a fair
+            // trade against a stutter every ten seconds.
+            liveSyncDurationCount: theatreMode ? 4 : 6,
             // Must be strictly > liveSyncDurationCount per docs.
             // Default is Infinity — we set explicit ceilings so a
             // long stall triggers a recovery seek instead of getting
             // stuck.
-            liveMaxLatencyDurationCount: theatreMode ? 8 : 12,
+            // Must stay strictly greater than liveSyncDurationCount.
+            liveMaxLatencyDurationCount: theatreMode ? 12 : 20,
             // Always run the demuxer in a Web Worker. Disabling it in
             // multi-view (the previous "save memory" tradeoff) caused
             // simultaneous DEMUXER_ERROR_COULD_NOT_PARSE failures: with
