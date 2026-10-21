@@ -22,8 +22,10 @@
  * scoring pass — much higher than even a "both teams in name" channel
  * (~350) — because EPG confirmation is the strongest possible signal.
  *
- * Backed by the GIN trigram index on epg_programs.title (migration
- * 022) for sub-100ms lookups across the 3.3M-row table.
+ * Reads epg_airing_now (migration 057), the ~47k-row copy of what is on
+ * now and in the next 3h, joined to the non-partitioned channel search
+ * shadow. It used to join epg_programs (207 partitions) to the partitioned
+ * iptv_channels, which measured 30.2s just to PLAN on a fresh connection.
  */
 
 const logger = require('../config/logger');
@@ -72,7 +74,8 @@ async function findChannelsByEpg({
   excludeChannelIds = [],
   limit = 30
 }) {
-  if (!userId && !sessionId) return [];
+  // The search shadow is keyed by user; every caller is authenticated.
+  if (!userId) return [];
 
   const homeList = tieredToList(homeAliases);
   const awayList = tieredToList(awayAliases);
@@ -91,15 +94,26 @@ async function findChannelsByEpg({
 
   // Build the exclusion clauses inline.
   const sourceExclusion = excludeSourceIds.length > 0
-    ? `AND s.id NOT IN (${excludeSourceIds.map((_, i) => `$${i + 5}`).join(', ')})`
+    ? `AND s.id NOT IN (${excludeSourceIds.map((_, i) => `$${i + 4}`).join(', ')})`
     : '';
-  const channelExclusionStart = 5 + excludeSourceIds.length;
+  const channelExclusionStart = 4 + excludeSourceIds.length;
   const channelExclusion = excludeChannelIds.length > 0
     ? `AND c.channel_id NOT IN (${excludeChannelIds.map((_, i) => `$${i + channelExclusionStart}`).join(', ')})`
     : '';
 
+  // channel_id is not unique across sources, so one row per
+  // (source, channel), not per channel_id.
   const sql = `
-    SELECT DISTINCT ON (c.channel_id)
+    WITH airing AS (
+      SELECT DISTINCT ON (channel_id) channel_id, title, start_time
+        FROM epg_airing_now
+       WHERE start_time <= NOW()
+         AND stop_time  >  NOW()
+         AND title ~* $1
+         AND title ~* $2
+       ORDER BY channel_id, start_time DESC
+    )
+    SELECT DISTINCT ON (c.source_id, c.channel_id)
       c.channel_id      AS id,
       c.name,
       c.logo_url        AS logo,
@@ -113,26 +127,21 @@ async function findChannelsByEpg({
       s.username        AS source_username,
       s.password        AS source_password,
       s.mac_address     AS source_mac,
-      p.title           AS epg_title
-    FROM epg_programs p
-    JOIN iptv_channels c ON c.tvg_id = p.channel_id
-    JOIN iptv_sources s   ON s.id = c.source_id
-    WHERE p.start_time <= NOW()
-      AND p.stop_time  >  NOW()
-      AND p.title ~* $1
-      AND p.title ~* $2
-      AND (s.user_id = $3 OR s.session_id = $4)
+      a.title           AS epg_title
+    FROM airing a
+    JOIN iptv_channels_search c ON c.user_id = $3 AND c.tvg_id = a.channel_id
+    JOIN iptv_sources s          ON s.id = c.source_id
+    WHERE TRUE
       ${sourceExclusion}
       ${channelExclusion}
-    ORDER BY c.channel_id, p.start_time DESC
+    ORDER BY c.source_id, c.channel_id, a.start_time DESC
     LIMIT ${Math.max(1, Math.min(parseInt(limit, 10) || 30, 100))}
   `;
 
   const params = [
     homeRegex,
     awayRegex,
-    userId || -1,
-    sessionId || '',
+    userId,
     ...excludeSourceIds,
     ...excludeChannelIds
   ];

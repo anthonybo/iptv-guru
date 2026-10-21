@@ -9,6 +9,7 @@ const router = express.Router();
 const axios = require('axios');
 const logger = require('../../config/logger');
 const postgresService = require('../../services/postgresService');
+const { getAiringTitles } = require('../../services/epgAiringNowService');
 const { execFileAsync, httpAgent, httpsAgent } = require('../../utils/streamAgents');
 const { extractSearchTerms } = require('../../utils/channelScoring');
 const teamMatcher = require('../../utils/teamMatcher');
@@ -185,20 +186,13 @@ router.post('/random-working-stream', async (req, res) => {
 
       if (homeBundle && awayBundle) {
         // EPG lookup for "what's airing right now" on each candidate.
-        const epgByTvgId = new Map();
+        let epgByTvgId = new Map();
         const tvgIds = channels.map(c => c.epg_channel_id).filter(Boolean);
         if (tvgIds.length > 0) {
           try {
-            const { rows } = await postgresService.query(
-              `SELECT DISTINCT ON (channel_id) channel_id, title
-                 FROM epg_programs
-                WHERE channel_id = ANY($1)
-                  AND start_time <= NOW()
-                  AND stop_time > NOW()
-                ORDER BY channel_id, start_time DESC`,
-              [tvgIds]
-            );
-            for (const r of rows) epgByTvgId.set(r.channel_id, r.title);
+            // Small "airing now" copy (migration 057), not the 207-partition
+            // epg_programs: planning that measured 5.1s per lookup.
+            epgByTvgId = await getAiringTitles(tvgIds);
           } catch (err) {
             logger.warn(`[RandomWorkingStream] EPG lookup failed: ${err.message}`);
           }

@@ -873,6 +873,20 @@ try { require('./services/breakingEvents').startMatchWarmer(); } catch (e) { log
 // the prewarm itself is ~1s and holds one of 50 pool connections. Fire-and-forget.
 dbReady.then(() => setTimeout(() => postgresService.prewarmHotTables(), 2000));
 
+// Rebuild epg_airing_now, the small "what is on now / next 3h" copy that
+// every live EPG lookup reads (migration 057), shortly after startup and
+// every 5 minutes. ~7s warm; one at a time via an advisory lock. Readers
+// filter on NOW(), so a missed run only loses programs starting late in the
+// window. Warn if it has gone stale.
+{
+    const airingNow = require('./services/epgAiringNowService');
+    dbReady.then(() => setTimeout(() => airingNow.refreshAiringNow(), 15000));
+    require('node-cron').schedule('*/5 * * * *', async () => {
+        const result = await airingNow.refreshAiringNow();
+        if (!result) await airingNow.warnIfStale();
+    });
+}
+
 // Handle process termination gracefully
 process.on('SIGTERM', async () => {
   logger.info('SIGTERM received, shutting down server');
@@ -1296,6 +1310,11 @@ try {
             // (DELETE-all + INSERT-all re-inserts every entry), which is what
             // turns a ~1 minute rebuild into a 14 minute one over time.
             await expiredSourceCleanup.reindexVodCatalogs();
+            // Channel search: drop shadow rows whose account has no channels
+            // left, then bring the distinct-name table back in line with the
+            // shadow (migration 056). Orphans first so their names prune too.
+            await expiredSourceCleanup.purgeOrphanedSearchRows();
+            await expiredSourceCleanup.reconcileChannelNames();
         } catch (err) {
             logger.warn(`[expiredCleanup] weekly purge failed: ${err.message}`);
         }
