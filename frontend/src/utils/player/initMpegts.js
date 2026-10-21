@@ -357,17 +357,38 @@ export function initializeMpegtsPlayerInstance(ctx) {
       // dead stream via MAX_STALE_TIME_MS (45s of frozen currentTime).
       // The 'corrupted' fast-path above still fires for unrecoverable
       // crashes — only the network/media transient cascade is silenced.
+      // A MediaSource error means the browser's decode pipeline (the
+      // SourceBuffer) is dead — it happens when the feed glitches mid-stream,
+      // e.g. across a backend restart. The backend reconnecting cannot revive
+      // it, and mpegts then fires this error for every chunk (~16/s), which
+      // read as "180 attempts failed" over a white tile until the 45s freeze
+      // check. Only a player reload recovers, so hand straight to the
+      // dead-stream path: it refreshes the same channel first and looks for
+      // an alternative only if that also fails. notifyStreamDead ignores
+      // repeat calls, so the burst triggers it once.
+      if (
+        shouldUseResilientProxy &&
+        errorType === window.mpegts.ErrorTypes.MEDIA_ERROR &&
+        errorDetail === window.mpegts.ErrorDetails.MEDIA_MSE_ERROR
+      ) {
+        log('warn', 'MediaSource error — decode pipeline is dead, reloading the player');
+        setRecoveryStatus('Video decoder failed — reloading the player');
+        notifyStreamDead('mse_error');
+        return;
+      }
+
       if (shouldUseResilientProxy) {
         log('info', `mpegts ${errorContext} — backend handles reconnect in resilient mode, not soft-recovering`);
-        // Bump the failure counter so the chyron can say "3 attempts
-        // failed" instead of a generic "buffering". Reset on the
-        // first 'playing' event along with the other counters.
+        // Count errors so the chyron can say how bad it is instead of a
+        // generic "buffering". Reset on the first 'playing' event along with
+        // the other counters. The player is not retrying here — the backend
+        // is reconnecting — so the copy says that.
         if (failureCountRef) failureCountRef.current += 1;
         const n = failureCountRef ? failureCountRef.current : 1;
         setRecoveryStatus(
           n === 1
-            ? `Connection failed — retrying (${errorContext})`
-            : `${n} attempts failed — retrying (${errorContext})`
+            ? `Stream error — waiting for the server to reconnect (${errorContext})`
+            : `${n} stream errors — waiting for the server to reconnect (${errorContext})`
         );
         return;
       }
