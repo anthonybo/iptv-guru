@@ -107,6 +107,11 @@ async function purgeExpiredSourceData(opts = {}) {
       const ser = await client.query('DELETE FROM series_sources    WHERE source_id = ANY($1)', [ids]);
       const mov = await client.query('DELETE FROM movie_streams     WHERE source_id = ANY($1)', [ids]);
       const chn = await client.query('DELETE FROM iptv_channels      WHERE source_id = ANY($1)', [ids]);
+      // The search shadow (migration 033) has no FK, so it has to be cleared
+      // by hand. Leaving it out is how 622,884 rows from 62 accounts with no
+      // channels left stayed in iptv_channels_search — 21% of it — and kept
+      // being scanned by every multi-view search.
+      await client.query('DELETE FROM iptv_channels_search WHERE source_id = ANY($1)', [ids]);
       // iptv_sources.channel_count is a stored count, not a view over
       // iptv_channels. Leaving it behind makes the source advertise channels
       // it no longer has — the row reads "31,202 channels", you open it, and
@@ -196,9 +201,111 @@ async function reindexVodCatalogs() {
   return out;
 }
 
+/**
+ * Delete iptv_channels_search rows whose source no longer has any
+ * iptv_channels rows.
+ *
+ * The shadow is kept in step by hand, and any path that clears a source's
+ * channels without clearing the shadow leaves rows behind — rows that still
+ * match every search and can never play. This is the safety net for that.
+ *
+ * The distinct source_ids come from a loose index scan (one probe per source
+ * on the source_id btree) rather than a GROUP BY over the whole table. The
+ * liveness check and the delete are one statement, so a refresh that commits
+ * a source's first channels in between cannot have them deleted.
+ *
+ * @returns {Promise<{sources:number, rows:number}>}
+ */
+async function purgeOrphanedSearchRows() {
+  const { rows } = await postgresService.query(`
+    WITH RECURSIVE ids AS (
+      (SELECT source_id FROM iptv_channels_search ORDER BY source_id LIMIT 1)
+      UNION ALL
+      SELECT (SELECT c.source_id FROM iptv_channels_search c
+               WHERE c.source_id > ids.source_id
+               ORDER BY c.source_id LIMIT 1)
+        FROM ids WHERE ids.source_id IS NOT NULL
+    )
+    SELECT source_id FROM ids WHERE source_id IS NOT NULL`);
+
+  const out = { sources: 0, rows: 0 };
+  for (const { source_id: id } of rows) {
+    const client = await postgresService.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL statement_timeout = 900000');
+      const del = await client.query(
+        `DELETE FROM iptv_channels_search
+          WHERE source_id = $1
+            AND NOT EXISTS (SELECT 1 FROM iptv_channels WHERE source_id = $1)`,
+        [id]
+      );
+      await client.query('COMMIT');
+      if (del.rowCount > 0) {
+        out.sources += 1;
+        out.rows += del.rowCount;
+      }
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch (_) {}
+      logger.error(`[expiredCleanup] orphan search purge for source ${id} failed: ${err.message}`);
+    } finally {
+      client.release();
+    }
+  }
+  logger.info(`[expiredCleanup] purged ${out.rows} orphaned search row(s) from ${out.sources} source(s)`);
+  return out;
+}
+
+/**
+ * Bring iptv_channel_names (migration 056) back in line with
+ * iptv_channels_search: add any name the shadow carries that the table is
+ * missing, and drop names no row carries any more.
+ *
+ * saveChannels adds names as sources refresh, but nothing removes them there,
+ * and its insert is best-effort. A stale name is harmless — search expands it
+ * to zero rows — so a weekly pass is enough. Two transactions, so the long
+ * insert does not hold name locks through the prune as well.
+ *
+ * @returns {Promise<{added:number, pruned:number}>}
+ */
+async function reconcileChannelNames() {
+  const maxBytes = postgresService.CHANNEL_NAME_MAX_BYTES;
+  const run = async (sql) => {
+    const client = await postgresService.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL statement_timeout = 1800000');
+      const r = await client.query(sql);
+      await client.query('COMMIT');
+      return r.rowCount;
+    } catch (err) {
+      try { await client.query('ROLLBACK'); } catch (_) {}
+      throw err;
+    } finally {
+      client.release();
+    }
+  };
+  const added = await run(`
+    INSERT INTO iptv_channel_names (user_id, name)
+    SELECT DISTINCT user_id, name FROM iptv_channels_search
+     WHERE octet_length(name) <= ${maxBytes}
+     ORDER BY user_id, name
+    ON CONFLICT DO NOTHING`);
+  const pruned = await run(`
+    DELETE FROM iptv_channel_names n
+     WHERE NOT EXISTS (
+       SELECT 1 FROM iptv_channels_search c
+        WHERE c.user_id = n.user_id AND c.name = n.name
+          AND octet_length(c.name) <= ${maxBytes})`);
+  logger.info(`[expiredCleanup] channel names reconciled: +${added} added, ${pruned} pruned`);
+  return { added, pruned };
+}
+
 module.exports = {
   purgeExpiredSourceData,
   findExpiredSources,
   reindexVodCatalogs,
+  purgeOrphanedSearchRows,
+  reconcileChannelNames,
   MIN_EXPIRED_DAYS
 };

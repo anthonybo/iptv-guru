@@ -202,6 +202,10 @@ function waitForReady(timeoutMs = 120000) {
 async function prewarmHotTables() {
     const RELS = [
         'idx_movie_streams_unenriched',        // tiny partial — stops enrich cold-thrash
+        'idx_iptv_channel_names_name_trgm',    // distinct-name search (search-channel / Play)
+        'iptv_channel_names',
+        'epg_airing_now',                      // live "what is on now" lookups (~47k rows)
+        'idx_epg_airing_now_channel',
         'iptv_channels_search_user_id_idx',
         'iptv_channels_search_source_id_idx',  // drives the JOIN iptv_sources
         'idx_iptv_channels_search_name_trgm',  // trgm GIN — interactive ILIKE search
@@ -806,12 +810,51 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
         client.release();
     }
 
+    await addChannelNames(sourceId);
+
     const elapsedSec = ((Date.now() - saveStartedAt) / 1000).toFixed(1);
     logger.info(
         `[saveChannels] Source ${sourceId}: ${savedCount} channels saved in ${elapsedSec}s via TRUNCATE+COPY`
     );
     onProgress({ saved: savedCount, total });
     return { saved: savedCount };
+}
+
+// Names longer than this stay out of iptv_channel_names and its expansion
+// index (migration 056): a btree entry is capped near 2.7kB, and one oversize
+// key would fail the insert. Real channel names average 24 bytes.
+const CHANNEL_NAME_MAX_BYTES = 2000;
+
+/**
+ * Add a source's channel names to iptv_channel_names (migration 056), the
+ * distinct-name table search-channel matches against.
+ *
+ * Runs AFTER saveChannels commits, in its own short transaction. Inside the
+ * save it would hold name locks for the whole COPY, so two sources refreshing
+ * at once would queue on every name they share. Best-effort: a failure only
+ * means those names are missing until the weekly reconcileChannelNames, so it
+ * logs and never throws. Inserting in name order keeps two concurrent inserts
+ * from deadlocking on each other's keys.
+ */
+async function addChannelNames(sourceId) {
+    const t0 = Date.now();
+    try {
+        const added = await transaction(async (client) => {
+            await client.query(`SET LOCAL statement_timeout = ${parseInt(process.env.CHANNEL_NAMES_TIMEOUT_MS, 10) || 5 * 60 * 1000}`);
+            const r = await client.query(
+                `INSERT INTO iptv_channel_names (user_id, name)
+                 SELECT DISTINCT user_id, name FROM iptv_channels_search
+                  WHERE source_id = $1 AND octet_length(name) <= ${CHANNEL_NAME_MAX_BYTES}
+                  ORDER BY user_id, name
+                 ON CONFLICT DO NOTHING`,
+                [sourceId]
+            );
+            return r.rowCount;
+        });
+        logger.info(`[saveChannels] Source ${sourceId}: ${added} new channel name(s) indexed in ${Date.now() - t0}ms`);
+    } catch (e) {
+        logger.warn(`[saveChannels] Source ${sourceId}: channel-name index update failed (weekly reconcile will catch up): ${e.message}`);
+    }
 }
 
 async function getChannelsForSession(sessionId, options = {}) {
@@ -1116,6 +1159,7 @@ module.exports = {
     close,
     waitForReady,
     prewarmHotTables,
+    CHANNEL_NAME_MAX_BYTES,
 
     // Users
     createUser,

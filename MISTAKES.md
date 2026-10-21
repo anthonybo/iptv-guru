@@ -248,3 +248,73 @@ help it regardless of query shape.
 **Also note:** `\di vod_catalog_movies*` matches indexes by *name*, so it
 showed only the primary key and suggested the trgm/sort indexes were missing.
 They were all present. Use `pg_indexes WHERE tablename = '...'`.
+
+---
+
+## `shared_buffers = 4GB` on the 16GB laptop — made every query slower
+
+**Area:** local Postgres config (`/usr/local/var/postgresql@15/postgresql.auto.conf`),
+everything that queries `iptv_channels_search` (multi-view Play / search-channel)
+
+**What was changed:** On 2026-10-17 `ALTER SYSTEM SET shared_buffers = '4GB'`
+(plus `effective_cache_size = 12GB`, `work_mem = 64MB`), up from the 128MB default.
+It looked right because the hot search tables are ~1.4GB (`iptv_channels_search`
+819MB heap + 396MB trgm GIN + smaller indexes) and would then fit in Postgres's
+own cache, and 25% of RAM is the textbook setting.
+
+**What actually happened:** the laptop is shared with Chrome, cmux, several
+terminal sessions and two other Postgres databases (`stormwire`, `marina`).
+macOS compressed/swapped the buffer pool itself, so a buffer "hit" became a page
+fault. By 2026-10-20, Play in Today's Slate failed on every click: the
+search-channel batch query and the EPG-first query both hit the 30s
+`statement_timeout` before a single stream was tested.
+
+**What was measured (2026-10-20 ~15:45):**
+- `top -o mem`: postgres checkpointer `MEM 3708M, CMPRS 3666M`. ~99% of the
+  pool was compressed. `vm_stat`: 2.83M pages in the compressor, 218M swapouts.
+- `EXPLAIN (ANALYZE, BUFFERS)`, 4-term search: **54.6s** with
+  `shared hit=46734 read=163`. Nearly everything was a buffer *hit*, yet it was
+  slow. `%Lions%` alone: 13.3s, `hit=13937 read=192`. **Hits that slow mean the
+  buffers are swapped**, not that the query reads disk.
+- The real 12-term matchup query did not finish in 180s.
+- Trivial statements were slow too: `user_sessions` by token 3.8s, an INSERT
+  *parse* 2.5s.
+- The startup `prewarmHotTables()` took 11.9s on 10-19 and **7+ minutes** on
+  10-20. It was prewarming into memory that was being swapped out.
+
+Do **not** answer this by changing `shared_buffers` again. On 2026-10-16, still
+at the 128MB default, the startup prewarm took **5,563s** and the day logged 22
+statement timeouts. Both settings have failed. This search had already been
+"fixed" four times by moving a knob: statement_timeout 5s -> 8s (a21ff08) -> 25s
+(4d0b425) -> 30s, then a prewarm (f285789), then this. Each fix held for a few
+weeks while `iptv_channels_search` kept growing.
+
+**Also wrong along the way:** I quoted pg_stats' `n_distinct` for `name` as
+~132k (a 20x duplication). The real count after backfill was **627,378**, so the
+ratio is ~3.7x. `n_distinct` is a sampled estimate. Do not size a design on it
+without a real count.
+
+**Resolution (solved for the search-channel SQL, 2026-10-20):** two causes, both
+structural.
+
+1. **The expired-source purge never cleared the search shadow.** It deleted from
+   `iptv_channels` only, so **622,884 rows (21%) from 62 accounts with no channels**
+   stayed searchable forever. The purge now clears the shadow too, and
+   `purgeOrphanedSearchRows()` runs weekly as a safety net.
+2. **Every predicate in that query depends only on the name**, so it now ranks
+   distinct names (`iptv_channel_names`, migration 056). It then expands only the
+   names the test loop reaches, through a `(user_id, name)` index. Measured on
+   the real 12-term Penn State query: **154,414 pages -> 2,293, identical 200
+   rows in identical order**. ESPN: 16,994 -> 5,518. No-match: 11,209 -> 13.
+   Wall time end to end: the channel lookup returned in <1s, and Play found
+   `:BTN+ 02` (720p) after testing 10 streams.
+
+**Still slow, not solved:** the same Play took 33s, almost all of it in
+`epg_programs` (207 partitions). This time it is planning, not data. 4.5s of
+planning vs 134ms warm, 600 pages either way, because each fresh pool
+connection plans across every partition. That is the same fan-out migration 033
+fixed for channels. It grows with EPG sources.
+
+Lesson either way: on this machine **`Buffers: shared hit` does not mean fast**.
+Check `top -o mem` CMPRS for postgres before reading a plan, and compare pages
+touched, not wall time, across runs.
