@@ -11,6 +11,7 @@ import {
   BlacklistModal,
   TrendingModal,
   AllGamesModal,
+  StreamFeedsDrawer,
   BreakingModal,
   YouTubeModal,
   BroadcasterCoverageModal,
@@ -249,7 +250,8 @@ const MultiViewPage = ({ sessionId }) => {
   const {
     findingAlternativeFor,
     handleFindAlternative,
-    handleFindDifferentGame
+    handleFindDifferentGame,
+    swapStream
   } = useFindAlternative({
     streams,
     setStreams,
@@ -765,11 +767,10 @@ const MultiViewPage = ({ sessionId }) => {
     (channel, signal) => searchByName(channel.name, { mode: 'brand', signal }),
     [searchByName]
   );
+  // Resolves to the search outcome; the slate shows it and only minimizes
+  // when a stream was actually added.
   const onAllGamesPick = useCallback(
-    async (event, signal) => {
-      await handleTickerEventClick(event, { signal });
-      return true;
-    },
+    (event, signal, onProgress) => handleTickerEventClick(event, { signal, onProgress }),
     [handleTickerEventClick]
   );
   const onAllGamesPickBroadcaster = useCallback(
@@ -884,6 +885,61 @@ const MultiViewPage = ({ sessionId }) => {
   // Wrap openForStream so the per-tile "alternate sources" button
   // opens the drawer too (the picker hook flips its own isOpen,
   // which the effect mirrors, but we want the descriptor right).
+  // ─── Other feeds drawer ────────────────────────────────────────────
+  // Per-tile list of every candidate feed for what the tile is playing,
+  // with quality tests and Swap / Add (components/MultiView/StreamFeedsDrawer).
+  const [feedsStream, setFeedsStream] = useState(null);
+  const openFeedsPanel = useCallback((stream) => {
+    setFeedsStream(stream);
+    openPanel('feeds', {
+      title: stream?.name ? `Feeds: ${String(stream.name).trim()}` : 'Other feeds',
+      spineColor: 'emerald',
+      icon: FEEDS_ICON
+    });
+  }, [openPanel]);
+  const onMinimizeFeeds = useCallback(() => minimizePanel('feeds'), [minimizePanel]);
+  const onCloseFeeds = useCallback(() => { closePanel('feeds'); setFeedsStream(null); }, [closePanel]);
+  const onStatusFeeds = useCallback((s) => setPanelStatus('feeds', s), [setPanelStatus]);
+
+  // Keep the tile's identity on the new feed (game, search query), so the
+  // drawer's list and later find-alternative runs stay anchored to it.
+  const feedIdentity = (target, channel) => ({
+    ...channel,
+    espnEventId:   channel.espnEventId   ?? target?.espnEventId   ?? null,
+    espnEventName: channel.espnEventName ?? target?.espnEventName ?? null,
+    searchQuery:   channel.searchQuery   ?? target?.searchQuery   ?? target?.name ?? null
+  });
+
+  const onFeedsSwap = useCallback(async (channel) => {
+    const target = feedsStream;
+    if (!target) return false;
+    const next = feedIdentity(target, channel);
+    const ok = await swapStream(target, next);
+    if (ok) {
+      window.dispatchEvent(new Event('multiviewUpdate'));
+      showToast(`Switched to "${String(channel.name || '').trim()}"`, 'success');
+      setFeedsStream(next);
+    } else {
+      showToast('Could not switch to that feed', 'error');
+    }
+    return ok;
+  }, [feedsStream, swapStream]);
+
+  const onFeedsAdd = useCallback(async (channel) => {
+    if (streams.length >= autoFillSettings.maxSlots) {
+      showToast(`Already at max slots (${autoFillSettings.maxSlots})`, 'info');
+      return false;
+    }
+    const ok = await addToMultiview(feedIdentity(feedsStream, channel));
+    if (ok) {
+      window.dispatchEvent(new Event('multiviewUpdate'));
+      showToast(`Added "${String(channel.name || '').trim()}"`, 'success');
+    } else {
+      showToast('Could not add that feed', 'error');
+    }
+    return ok;
+  }, [feedsStream, streams.length, autoFillSettings.maxSlots]);
+
   const openPickerForStreamPanel = useCallback((stream) => {
     openPanel('search', {
       title: stream?.name ? `Alt: ${stream.name}` : 'Alt sources',
@@ -1057,6 +1113,7 @@ const MultiViewPage = ({ sessionId }) => {
             onFindAlternative={handleFindAlternative}
             onFindDifferentGame={handleFindDifferentGame}
             onAlternateSources={openPickerForStreamPanel}
+            onShowFeeds={openFeedsPanel}
             onBlacklist={addToBlacklist}
             onRemove={removeStream}
             isFavorited={(sourceId, id) =>
@@ -1174,6 +1231,35 @@ const MultiViewPage = ({ sessionId }) => {
                   onPickBroadcaster={onAllGamesPickBroadcaster}
                   onAfterPick={onMinimizeAllGames}
                   onStatusChange={onStatusAllGames}
+                />
+              </DrawerShell>
+            )}
+
+            {/* OTHER FEEDS — every candidate feed for one tile, with
+                quality tests and Swap / Add. 520px fits a feed name, its
+                badges and the stacked Test / Swap / Add column. */}
+            {isPanelMounted('feeds') && (
+              <DrawerShell
+                isMounted={isPanelMounted('feeds')}
+                isVisible={isPanelOpen('feeds')}
+                width={520}
+                topGap={drawerTopGap}
+                bottomGap={drawerBottomGap}
+                title="Other feeds"
+                subtitle={feedsStream?.name ? String(feedsStream.name).trim() : undefined}
+                icon={FEEDS_ICON}
+                spineColor="emerald"
+                status={getPanel('feeds')?.status}
+                onMinimize={onMinimizeFeeds}
+                onClose={onCloseFeeds}
+              >
+                <StreamFeedsDrawer
+                  stream={feedsStream}
+                  streams={streams}
+                  canAdd={streams.length < autoFillSettings.maxSlots}
+                  onSwap={onFeedsSwap}
+                  onAdd={onFeedsAdd}
+                  onStatusChange={onStatusFeeds}
                 />
               </DrawerShell>
             )}
@@ -1448,6 +1534,7 @@ const ICON_PROPS = {
 };
 const SEARCH_ICON = (<svg {...ICON_PROPS}><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>);
 const FLAME_ICON = (<svg {...ICON_PROPS}><path strokeLinecap="round" strokeLinejoin="round" d="M12 3c1 4 5 5 5 9a5 5 0 11-10 0c0-2 1-3 2-4-1 4 3 4 3 0 0-2 0-3 0-5z" /></svg>);
+const FEEDS_ICON = (<svg {...ICON_PROPS}><rect x="3" y="4" width="13" height="9" rx="1.5" /><path strokeLinecap="round" strokeLinejoin="round" d="M8 17h11a2 2 0 002-2V8M12 20.5h5" /></svg>);
 const BALL_ICON = (<svg {...ICON_PROPS}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3v18M5.5 5.5l13 13M18.5 5.5l-13 13" /></svg>);
 const BROADCAST_ICON = (<svg {...ICON_PROPS}><path strokeLinecap="round" strokeLinejoin="round" d="M4.93 19.07a10 10 0 010-14.14M19.07 4.93a10 10 0 010 14.14M8.46 16.46a5 5 0 010-7.07M15.54 9.39a5 5 0 010 7.07" /><circle cx="12" cy="12" r="1.5" fill="currentColor" /></svg>);
 const YOUTUBE_ICON = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} className="w-full h-full"><rect x="2.5" y="6" width="19" height="12" rx="3" /><path d="M11 9.5l4 2.5-4 2.5v-5z" fill="currentColor" stroke="none" /></svg>);

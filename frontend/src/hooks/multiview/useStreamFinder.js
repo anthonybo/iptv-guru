@@ -307,6 +307,10 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
   // Searches for a working stream for that specific matchup and adds it,
   // tagging the channel with espnEventId/espnEventName so later features
   // (find-alternative, duplicate detection) know what game it represents.
+  //
+  // opts.onProgress receives each NDJSON progress line, so a caller can show
+  // what the search is doing. Resolves to the outcome:
+  //   { success, cancelled?, tested?, channelName?, quality?, message? }
   const handleTickerEventClick = async (score, opts = {}) => {
     // Log bail conditions as console.warn so they relay to the backend
     // via utils/logger.js — otherwise "click did nothing" is impossible
@@ -317,7 +321,7 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
     if (streams.length >= autoFillSettings.maxSlots) {
       console.warn(`${tag} blocked: max slots (${streams.length}/${autoFillSettings.maxSlots}) — remove a stream first or raise the cap in settings`);
       showToast(`Already at max slots (${autoFillSettings.maxSlots})`, 'info');
-      return;
+      return { success: false, message: `Already at max slots (${autoFillSettings.maxSlots})` };
     }
 
     setSearchingStream(true);
@@ -353,7 +357,7 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
         showToast('Authentication required', 'error');
         setSearchingStream(false);
         setSearchStatus(null);
-        return;
+        return { success: false, message: 'Authentication required' };
       }
 
       // Use "Team1 at Team2" so the backend event parser picks up both
@@ -372,7 +376,7 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
         showToast('No stream info available for this event', 'info');
         setSearchingStream(false);
         setSearchStatus(null);
-        return;
+        return { success: false, message: 'No stream info available for this event' };
       }
       const response = await fetch('/api/live-events/search-channel', {
         method: 'POST',
@@ -413,12 +417,14 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
             const line = buffer.slice(0, nl).trim();
             buffer = buffer.slice(nl + 1);
             if (!line) continue;
+            let msg;
             try {
-              const msg = JSON.parse(line);
-              if (msg.type === 'done' || msg.type === 'error') terminal = msg;
+              msg = JSON.parse(line);
             } catch {
-              /* ignore bad NDJSON line */
+              continue; // ignore bad NDJSON line
             }
+            if (msg.type === 'done' || msg.type === 'error') terminal = msg;
+            else if (msg.type === 'progress') opts.onProgress?.(msg);
           }
         }
         if (buffer.trim()) {
@@ -451,9 +457,15 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
             `Added stream for ${score.away_team} vs ${score.home_team}${qualityText}`,
             'success'
           );
-        } else {
-          showToast('Failed to add channel to Multi-View', 'error');
+          return {
+            success: true,
+            tested: terminal.tested,
+            channelName: terminal.channel.name,
+            quality: terminal.channel.quality
+          };
         }
+        showToast('Failed to add channel to Multi-View', 'error');
+        return { success: false, tested: terminal.tested, message: 'Found a stream but could not add it to Multi-View' };
       } else {
         // Include the raw ESPN broadcaster codes on failure so the user
         // can see whether the issue is "no ESPN broadcaster data" vs.
@@ -473,6 +485,7 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
           console.log(`${tag} ESPN broadcasters were: ${broadcasters.join(', ')}`);
         }
         showToast(failMsg, 'error');
+        return { success: false, tested: terminal?.tested, message: failMsg };
       }
     } catch (error) {
       // AbortError = caller-initiated cancel (modal Cancel button) —
@@ -480,10 +493,11 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
       if (error?.name === 'AbortError') {
         console.log(`${tag} cancelled by user`);
         showToast('Search cancelled', 'info');
-      } else {
-        console.error('[Ticker Event Click] Error:', error);
-        showToast('Failed to find stream for this game', 'error');
+        return { success: false, cancelled: true };
       }
+      console.error('[Ticker Event Click] Error:', error);
+      showToast('Failed to find stream for this game', 'error');
+      return { success: false, message: 'Failed to find stream for this game' };
     } finally {
       setSearchingStream(false);
       setSearchStatus(null);

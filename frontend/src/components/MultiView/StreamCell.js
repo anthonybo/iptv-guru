@@ -45,6 +45,7 @@ const StreamCellInner = memo(({
   onFindAlternative,
   onFindDifferentGame,
   onAlternateSources,
+  onShowFeeds,
   onStreamDead,
   onBlacklist,
   onRemove,
@@ -100,6 +101,7 @@ const StreamCellInner = memo(({
              driven; Blacklist filters the IPTV random-fill pool. None
              of those map to a YouTube channel. */
           onAlternateSources={isYoutube ? null : onAlternateSources}
+          onShowFeeds={isYoutube ? null : onShowFeeds}
           onFindAlternative={isYoutube ? null : onFindAlternative}
           onFindDifferentGame={isYoutube ? null : onFindDifferentGame}
           onBlacklist={isYoutube ? null : onBlacklist}
@@ -173,6 +175,7 @@ export const SortableStreamCell = ({
   onFindAlternative,
   onFindDifferentGame,
   onAlternateSources,
+  onShowFeeds,
   onStreamDead,
   onBlacklist,
   onRemove,
@@ -225,6 +228,7 @@ export const SortableStreamCell = ({
         onFindAlternative={onFindAlternative}
         onFindDifferentGame={onFindDifferentGame}
         onAlternateSources={onAlternateSources}
+        onShowFeeds={onShowFeeds}
         onStreamDead={onStreamDead}
         onBlacklist={onBlacklist}
         onRemove={onRemove}

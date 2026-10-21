@@ -730,6 +730,9 @@ export function useFindAlternative({
   return {
     findingAlternativeFor,
     handleFindAlternative,
-    handleFindDifferentGame
+    handleFindDifferentGame,
+    // Exposed for the Other feeds drawer's Swap, so a user swap keeps the
+    // tile's game identity and mute state exactly like an automatic one.
+    swapStream
   };
 }

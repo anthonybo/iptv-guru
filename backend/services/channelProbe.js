@@ -54,10 +54,22 @@ const classify = (err) => {
     return { errorType: 'auth', error: 'HTTP 403 Forbidden' };
   }
   if (/404|Not Found/i.test(text)) return { errorType: 'notFound', error: 'HTTP 404 Not Found' };
+  // ffprobe's catch-all for any other 4xx (providers use 405/429/458 for
+  // "connection limit reached" and blocked accounts).
+  if (/4XX Client Error/i.test(text)) {
+    return { errorType: 'refused', error: 'Provider refused the stream (HTTP 4xx)' };
+  }
   if (/5XX Server Error|50[0234]/i.test(text)) {
     return { errorType: 'server', error: 'Provider returned a server error' };
   }
   if (/Connection refused|No route to host|Name or service not known/i.test(text)) {
+    return { errorType: 'network', error: 'Host unreachable' };
+  }
+  // Node's own DNS errors (the Stalker create_link lookup runs in-process).
+  if (/ENOTFOUND|EAI_AGAIN/.test(text)) {
+    return { errorType: 'network', error: 'Provider host not found' };
+  }
+  if (/ECONNREFUSED|EHOSTUNREACH|ECONNRESET/.test(text)) {
     return { errorType: 'network', error: 'Host unreachable' };
   }
   // ffprobe repeats the URL for each retry; keep the first line only so the
@@ -149,6 +161,108 @@ async function probeChannel(channel) {
   }
 }
 
+const QUALITY_READ_SECONDS = 5;
+const QUALITY_TIMEOUT_MS = 16000;
+// Fewer video packets than this in the read window = the feed connected but
+// stalled (the "first chunk, then nothing" pattern search-channel rejects).
+const MIN_VIDEO_PACKETS = 15;
+
+const parseRate = (rate) => {
+  const [n, d] = String(rate || '').split('/').map(Number);
+  return n > 0 && d > 0 ? n / d : null;
+};
+
+/**
+ * Measure a feed's quality by reading ~5s of real packets, for comparing
+ * feeds of the same channel. probeChannel above only reads the header (fast,
+ * pass/fail); this reports what the viewer would get:
+ *   resolution, fps, codec/profile, audio codec,
+ *   videoKbps / audioKbps — from packet sizes over their pts span,
+ *   speed — seconds of media received per second of wall time, including
+ *           connecting. Below 1 the feed cannot keep up: that is lag.
+ *
+ * @returns {Promise<object>} {status:'passed'|'failed', …, responseTimeMs}
+ */
+async function probeQuality(channel) {
+  const startedAt = Date.now();
+  try {
+    const { url, headers } = await resolveStreamUrl(channel);
+    if (!url) {
+      return { status: 'failed', errorType: 'noUrl', error: 'No stream URL for this channel', responseTimeMs: 0 };
+    }
+    const args = [
+      '-v', 'error',
+      '-of', 'json',
+      '-show_entries',
+      'stream=index,codec_type,codec_name,profile,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels'
+        + ':packet=stream_index,codec_type,pts_time,dts_time,size',
+      '-read_intervals', `%+${QUALITY_READ_SECONDS}`,
+      '-rw_timeout', '6000000'
+    ];
+    if (channel.source_type !== 'stalker') args.push('-user_agent', PLAYBACK_UA);
+    if (headers) args.push('-headers', headers);
+    args.push(url);
+
+    const { stdout } = await execFileAsync('ffprobe', args, {
+      timeout: QUALITY_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024
+    });
+    const responseTimeMs = Date.now() - startedAt;
+    const data = JSON.parse(stdout);
+    const streams = data.streams || [];
+    const video = streams.find((s) => s.codec_type === 'video');
+    const audio = streams.find((s) => s.codec_type === 'audio');
+    if (!video) {
+      return { status: 'failed', errorType: 'noVideo', error: audio ? 'Audio only, no video' : 'No video stream found', responseTimeMs };
+    }
+
+    const packets = data.packets || [];
+    const span = (list) => {
+      const times = list.map((p) => Number(p.pts_time ?? p.dts_time)).filter(Number.isFinite);
+      if (times.length < 2) return 0;
+      return Math.max(...times) - Math.min(...times);
+    };
+    const kbps = (list, seconds) => (seconds > 0
+      ? Math.round(list.reduce((sum, p) => sum + (Number(p.size) || 0), 0) * 8 / seconds / 1000)
+      : null);
+    const vPackets = packets.filter((p) => p.codec_type === 'video');
+    const aPackets = packets.filter((p) => p.codec_type === 'audio');
+    const vSpan = span(vPackets);
+
+    if (vPackets.length < MIN_VIDEO_PACKETS) {
+      return {
+        status: 'failed',
+        errorType: 'stalled',
+        error: `Stalled — ${vPackets.length} video packets in ${(responseTimeMs / 1000).toFixed(1)}s`,
+        responseTimeMs
+      };
+    }
+
+    const fps = parseRate(video.avg_frame_rate) || parseRate(video.r_frame_rate)
+      || (vSpan > 0 ? (vPackets.length - 1) / vSpan : null);
+    return {
+      status: 'passed',
+      width: video.width || null,
+      height: video.height || null,
+      resolution: video.height ? `${video.height}p` : 'unknown',
+      fps: fps ? Math.round(fps * 100) / 100 : null,
+      codec: video.codec_name || null,
+      profile: video.profile || null,
+      audioCodec: audio ? audio.codec_name || null : null,
+      videoKbps: kbps(vPackets, vSpan),
+      audioKbps: kbps(aPackets, span(aPackets)),
+      mediaSeconds: Math.round(vSpan * 10) / 10,
+      speed: responseTimeMs > 0 ? Math.round((vSpan * 1000 / responseTimeMs) * 100) / 100 : null,
+      responseTimeMs
+    };
+  } catch (err) {
+    const responseTimeMs = Date.now() - startedAt;
+    const { errorType, error } = classify(err);
+    logger.debug(`[channelProbe] quality ${channel.name || channel.channel_id} failed: ${errorType}`);
+    return { status: 'failed', errorType, error, responseTimeMs };
+  }
+}
+
 /**
  * Is ffprobe actually runnable? Distinguishing "the prober is broken" from
  * "this channel is broken" matters: a missing or mis-linked ffprobe would
@@ -175,4 +289,4 @@ async function checkProbeTooling() {
   return value;
 }
 
-module.exports = { probeChannel, checkProbeTooling, sanitize };
+module.exports = { probeChannel, probeQuality, checkProbeTooling, sanitize };

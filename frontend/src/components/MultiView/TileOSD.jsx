@@ -36,6 +36,7 @@ const TileOSD = ({
   onRefresh,
   onMinimize,
   onAlternateSources,
+  onShowFeeds,
   onFindAlternative,
   onFindDifferentGame,
   onBlacklist,
@@ -251,6 +252,16 @@ const TileOSD = ({
                   <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
                 </svg>
               )}
+            </OSDButton>
+          )}
+
+          {onShowFeeds && (
+            <OSDButton onClick={onShowFeeds} title="Other feeds — compare quality, then swap or add another" color="emerald">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-3.5 h-3.5">
+                <rect x="3" y="4" width="13" height="9" rx="1.5" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M8 17h11a2 2 0 002-2V8" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 20.5h5" />
+              </svg>
             </OSDButton>
           )}
 

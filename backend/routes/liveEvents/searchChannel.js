@@ -13,9 +13,10 @@ const { execFileAsync, httpAgent, httpsAgent } = require('../../utils/streamAgen
 const { extractSearchTerms, calculateRelevanceScore } = require('../../utils/channelScoring');
 const teamMatcher = require('../../utils/teamMatcher');
 const teamAliasesService = require('../../services/teamAliasesService');
-const { expandBroadcastersList, expandLeagueBroadcastersFallback, expandBroadcaster, hasAlias } = require('../../utils/broadcasterAliases');
+const { expandBroadcastersList, expandLeagueBroadcastersFallback, expandBroadcaster, hasAlias, isCallSign, callSignPattern, broadcasterTokenPattern } = require('../../utils/broadcasterAliases');
 const broadcasterStats = require('../../services/broadcasterMatchStats');
 const { findChannelsByEpg } = require('../../utils/epgSearch');
+const { getAiringTitles } = require('../../services/epgAiringNowService');
 const { lookupSoccerBroadcasters } = require('../../utils/liveSoccerTvEnricher');
 const aiChannelMatcher = require('../../services/ai/aiChannelMatcher');
 
@@ -60,7 +61,12 @@ router.post('/search-channel', async (req, res) => {
     // every name variant a user's catalog might use for a single
     // broadcaster family. Brand-mode scoring iterates over the full
     // list, not just the primary `query`. Ignored in 'event' mode.
-    aliases: rawAliases = []
+    aliases: rawAliases = [],
+    // Return the ranked candidates instead of testing them — the multi-view
+    // "other feeds" drawer lists what Play would work through. Same
+    // ranking, exclusions, scoring and AI ordering; nothing is probed.
+    listOnly = false,
+    listLimit = 40
   } = req.body;
 
   if (!query || typeof query !== 'string' || query.trim().length < 2) {
@@ -73,6 +79,7 @@ router.post('/search-channel', async (req, res) => {
   const searchQuery = query.trim();
   const minHeight = parseInt(minQuality) || 0;
   const startOffset = parseInt(searchOffset) || 0;
+  const listMax = Math.min(Math.max(parseInt(listLimit, 10) || 40, 1), 100);
 
   // Stream progress back as NDJSON (same pattern as auto-fill) so the
   // error modal in the player can show "Tested X of Y" in real time
@@ -127,16 +134,18 @@ router.post('/search-channel', async (req, res) => {
     let sportType = sportTypeHint;
     let leagueName = leagueNameHint;
     let broadcasts = [];
+    let eventStart = null;
     if (espnEventId) {
       try {
         const eventLookup = await postgresService.query(
-          `SELECT sport_type, league_name, broadcasts FROM live_events WHERE event_id = $1 LIMIT 1`,
+          `SELECT sport_type, league_name, broadcasts, event_start FROM live_events WHERE event_id = $1 LIMIT 1`,
           [espnEventId]
         );
         if (eventLookup.rows.length > 0) {
           sportType = sportType || eventLookup.rows[0].sport_type;
           leagueName = leagueName || eventLookup.rows[0].league_name;
           broadcasts = eventLookup.rows[0].broadcasts || [];
+          eventStart = eventLookup.rows[0].event_start || null;
         }
       } catch (err) {
         logger.warn(`[Find Alternative] Event lookup failed for ${espnEventId}: ${err.message}`);
@@ -241,7 +250,9 @@ router.post('/search-channel', async (req, res) => {
     // the winning channel matched on (or null if it failed / EPG-won).
     let recordedOutcome = false;
     const recordOutcome = ({ matchedTerm = null, searchFailed = false } = {}) => {
-      if (recordedOutcome) return;
+      // A listing is browsing, not a search outcome: keep it out of the
+      // broadcaster match statistics.
+      if (recordedOutcome || listOnly) return;
       recordedOutcome = true;
       // Fire-and-forget; don't await — the response is already
       // streaming and we don't want to block writeLine on a stats
@@ -306,6 +317,28 @@ router.post('/search-channel', async (req, res) => {
       } else {
         homeAliases = { full: [homeTeam], mascot: [], abbr: [], short: [], manual: [], city: [] };
         awayAliases = { full: [awayTeam], mascot: [], abbr: [], short: [], manual: [], city: [] };
+      }
+
+      // Inputs for the matcher's stale / wrong-game event-channel check
+      // (teamMatcher.eventChannelMismatch). The game's date in US Eastern
+      // and in UTC: US listings use ET, EU listings show the next day for a
+      // late game. Other teams' names exclude anything that overlaps one of
+      // our own aliases, so a shared word cannot reject the right game.
+      if (eventStart) {
+        const fmt = (tz) => new Date(eventStart).toLocaleDateString('en-US', { timeZone: tz, month: 'numeric', day: 'numeric' });
+        scoringContext.eventDates = [...new Set([fmt('America/New_York'), fmt('UTC')])];
+      }
+      if (leagueName) {
+        try {
+          const own = [homeTeam, awayTeam, ...Object.values(homeAliases), ...Object.values(awayAliases)]
+            .flat()
+            .filter(Boolean)
+            .map((t) => String(t).toLowerCase());
+          scoringContext.otherTeamNames = (await teamAliasesService.getLeagueTeamNames(leagueName))
+            .filter((t) => !own.some((o) => o.includes(t) || t.includes(o)));
+        } catch (err) {
+          logger.warn(`[Find Alternative] League team list failed: ${err.message}`);
+        }
       }
     } else {
       searchTerms = [searchQuery];
@@ -372,27 +405,28 @@ router.post('/search-channel', async (req, res) => {
       seenLower.add(key);
       allSearchTerms.push(term);
     }
-    const channelConditions = allSearchTerms.map((_, i) => `c.name ILIKE $${i + 2}`).join(' OR ');
-    const searchParams = allSearchTerms.map(term => `%${term}%`);
+    // Call signs (KONG, KCOP) match case-sensitively as a whole token, like
+    // the scorer does; ILIKE '%KONG%' filled batches with "King Kong" and
+    // "Hong Kong" names. Everything else stays a case-insensitive substring.
+    // Broadcaster codes and aliases match as whole tokens, like the scorer;
+    // team words stay substrings.
+    const broadcasterTermSet = new Set([...broadcasterTerms, ...aliasesArr].map((t) => String(t).toUpperCase()));
+    const termMatch = (term) => {
+      if (isCallSign(term)) return { op: '~', param: callSignPattern(term) };
+      if (broadcasterTermSet.has(String(term).toUpperCase())) return { op: '~*', param: broadcasterTokenPattern(term) };
+      return { op: 'ILIKE', param: `%${term}%` };
+    };
+    const channelConditions = allSearchTerms
+      .map((term, i) => `c.name ${termMatch(term).op} $${i + 2}`)
+      .join(' OR ');
+    const searchParams = allSearchTerms.map((term) => termMatch(term).param);
     let baseQueryParams = [userId, ...searchParams];
 
-    // Build source exclusion clause
-    let sourceExclusion = '';
-    if (excludeSourceIds.length > 0) {
-      const sourceParamIndex = baseQueryParams.length + 1;
-      const sourcePlaceholders = excludeSourceIds.map((_, i) => `$${sourceParamIndex + i}`).join(', ');
-      sourceExclusion = `AND s.id NOT IN (${sourcePlaceholders})`;
-      baseQueryParams.push(...excludeSourceIds);
-    }
-
-    // Build channel exclusion clause
-    let channelExclusion = '';
-    if (excludeChannelIds.length > 0) {
-      const channelParamIndex = baseQueryParams.length + 1;
-      const channelPlaceholders = excludeChannelIds.map((_, i) => `$${channelParamIndex + i}`).join(', ');
-      channelExclusion = `AND c.channel_id NOT IN (${channelPlaceholders})`;
-      baseQueryParams.push(...excludeChannelIds);
-    }
+    // Source and channel-id exclusions are per account, so they apply when
+    // names are expanded to rows (expandNames, below). Every other filter and
+    // sort key in this block depends only on the name, and runs against the
+    // distinct-name table.
+    let nameExclusion = '';
 
     // Additional name-based exclusion. The caller passes the CURRENT
     // channel's name so find-alternative doesn't just return the same
@@ -404,7 +438,7 @@ router.post('/search-channel', async (req, res) => {
       const namePlaceholders = excludeChannelNames
         .map((_, i) => `LOWER(c.name) != LOWER($${nameStartIdx + i})`)
         .join(' AND ');
-      channelExclusion += ` AND (${namePlaceholders})`;
+      nameExclusion += ` AND (${namePlaceholders})`;
       baseQueryParams.push(...excludeChannelNames);
     }
 
@@ -499,7 +533,7 @@ router.post('/search-channel', async (req, res) => {
     // behind hundreds of offline affiliates and never get probed in time.
     // Leading ASC sort key: 0 (live) before 1 (offline).
     orderParams.push('%OFFLINE%');
-    const offlineDemotion = `(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN 1 ELSE 0 END) ASC`;
+    const offlineExpr = `(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN 1 ELSE 0 END)`;
     if (homeTeam) {
       orderParams.push(`%${escapeLike(homeTeam)}%`);
       orderTerms.push(`(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN 30 ELSE 0 END)`);
@@ -516,13 +550,46 @@ router.post('/search-channel', async (req, res) => {
     // batch rather than behind ~600 country-name ("Mexico") news/affiliate
     // channels. Free-form / non-confirmed searches keep the gentler 20.
     const bcastWeight = espnEventId ? 40 : 20;
-    for (const term of broadcasterTerms) {
-      if (!term || String(term).length < 3) continue;
-      orderParams.push(`%${escapeLike(String(term))}%`);
-      orderTerms.push(`(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN ${bcastWeight} ELSE 0 END)`);
+    // Which ESPN carrier each alias belongs to, so equal-scoring names can
+    // be taken in turn from each carrier (see fetchNamePage). Without it a
+    // carrier with hundreds of numbered slots buries the rest: for Wild @
+    // Oilers 5,372 ESPN+ slot names (" :ESPN+  100" …) sorted ahead of the 30
+    // Sportsnet West channels, and the 2,000-row budget ran out before one
+    // Sportsnet channel was tried.
+    const carrierGroupWhens = [];
+    broadcasterTerms.forEach((term, termIndex) => {
+      if (!term || String(term).length < 3) return;
+      const { op: matchOp, param } = termMatch(term);
+      orderParams.push(param);
+      const paramRef = `$${baseQueryParams.length + orderParams.length}`;
+      orderTerms.push(`(CASE WHEN c.name ${matchOp} ${paramRef} THEN ${bcastWeight} ELSE 0 END)`);
+      const upper = String(term).toUpperCase();
+      const codeIndex = rawCodes.findIndex((code) =>
+        (termsForCode[code] || []).some((t) => String(t).toUpperCase() === upper));
+      carrierGroupWhens.push(`WHEN c.name ${matchOp} ${paramRef} THEN ${codeIndex >= 0 ? codeIndex + 1 : 1000 + termIndex}`);
+    });
+    // Within one carrier, ties sorted by name, so "NL - ESPN", "ESPN PPV" and
+    // "(13:30) - Torino vs Roma - ESPN 2" filled the budget before "USA: NHL
+    // 02 - ESPN" for Lightning @ Golden Knights. Nudge the order (it only
+    // decides what gets tested first; the scorer still decides what passes):
+    //   +25 the league named as a word ("NHL")
+    //   -30 a timed listing of a slot: "(13:30) - …"
+    //   -20 a named matchup — our own team names (+30 each) outweigh it
+    //   -20 a foreign country prefix ("NL -", "GR -") for a North American league
+    const addOrderTerm = (op, pattern, points) => {
+      orderParams.push(pattern);
+      orderTerms.push(`(CASE WHEN c.name ${op} $${baseQueryParams.length + orderParams.length} THEN ${points} ELSE 0 END)`);
+    };
+    const leagueWord = (String(leagueName || '').match(/^(NHL|NBA|MLB|NFL|WNBA|MLS|NCAA)\b/i) || [])[1];
+    if (homeTeam || awayTeam) {
+      if (leagueWord) addOrderTerm('~*', `\\m${leagueWord}\\M`, 25);
+      addOrderTerm('~', '^\\s*\\(\\d{1,2}:\\d{2}\\)', -30);
+      addOrderTerm('~*', '\\s(vs\\.?|v)\\s|\\s@\\s', -20);
+      // League prefixes ("NHL:", "NBA |", "PPV:") look like country codes; keep them out.
+      if (leagueWord) addOrderTerm('~', '^[^A-Za-z0-9]*(?!(US|USA|CA|CAN|EN|ENG|NHL|NBA|MLB|NFL|MLS|PPV)\\s*[|:-])[A-Z]{2,3}\\s*[|:-]', -20);
     }
-    const scoreSort = orderTerms.length > 0 ? `(${orderTerms.join(' + ')}) DESC, ` : '';
-    const orderClause = `${offlineDemotion}, ${scoreSort}c.name`;
+    const scoreExpr = orderTerms.length > 0 ? `(${orderTerms.join(' + ')})` : '0';
+    const carrierGroupExpr = carrierGroupWhens.length > 0 ? `(CASE ${carrierGroupWhens.join(' ')} ELSE 0 END)` : '0';
     baseQueryParams.push(...orderParams);
 
     // Helper function to test a single channel
@@ -643,20 +710,19 @@ router.post('/search-channel', async (req, res) => {
       }
     };
 
-    // Incremental batch processing.
+    // Incremental batch processing. The SQL ranks names by team / carrier
+    // score with carriers taking turns, so the first batch already holds the
+    // strongest candidates; the JS scorer and AI picker refine within it.
     //
-    // BATCH_SIZE bumped from 50 → 200 alongside the trgm-index +
-    // ORDER-BY-name change above. SQL no longer pre-sorts candidates
-    // by team-match score, so a 50-row batch could miss the highest
-    // scorers (the JS scorer wins on relevance, but it can only score
-    // what we hand it). 200 gives the JS scorer a wide enough pool
-    // that the top survivors are reliably the right ones, and the
-    // trigram-indexed WHERE turns the SELECT itself into a sub-100ms
-    // operation either way. MAX_BATCHES halved to keep the safety
-    // ceiling at 1000 channels per search.
-    const BATCH_SIZE = 200;
+    // Batches are DISTINCT streams now (copies of a channel on one server are
+    // dropped before batching), so the budget counts real probes. The old
+    // 10 × 200 rows was mostly duplicates: ~13 distinct per batch, 134 probes
+    // in the Wild @ Oilers search. 10 × 200 distinct would be ~2,000 probes,
+    // about 30 minutes at ~1s each. 5 × 40 = 200 probes keeps more coverage
+    // than before and bounds the worst case to a few minutes.
+    const BATCH_SIZE = 40;
     const PARALLEL_TESTS = 5;
-    const MAX_BATCHES = 10; // Safety limit: 10 batches × 200 = 2000 channels max
+    const MAX_BATCHES = 5;
     let currentDbOffset = startOffset;
     let totalChannelsTested = 0;
     let totalChannelsMatched = 0;
@@ -674,6 +740,28 @@ router.post('/search-channel', async (req, res) => {
     let totalEpgAvailable = 0;
     let totalEpgConfirmed = 0;
 
+    // listOnly: candidates collected in rank order instead of probed.
+    const listed = [];
+    const toListed = (c) => ({
+      id: c.id,
+      name: c.name,
+      logo: c.logo,
+      url: c.url,
+      sourceId: c.source_id,
+      sourceName: c.source_name,
+      sourceType: c.source_type,
+      sourceUrl: c.source_url,
+      sourceUsername: c.source_username,
+      sourcePassword: c.source_password,
+      sourceMac: c.source_mac,
+      category: c.category,
+      epgChannelId: c.epg_channel_id || null,
+      epgProgram: c._epgProgram || null,
+      epgConfirmed: Boolean(c._epgConfirmed || c._matchDetails?.epgConfirmed),
+      broadcaster: c._matchDetails?.broadcasterMatched || null,
+      relevanceScore: c.relevanceScore ?? null
+    });
+
     // ─── EPG-first pre-pass ──────────────────────────────────────────
     // Channels whose CURRENT EPG program contains both team names are
     // the strongest possible signal — the broadcaster is literally
@@ -681,6 +769,17 @@ router.post('/search-channel', async (req, res) => {
     // and broadcaster-based candidate pool so we get to a working
     // stream faster. Only runs when we have alias bundles for both
     // teams (i.e. event-format query, not free-form text search).
+    // Budget first, so the UI can show "batch 3 of 10" and a time bound
+    // instead of an open-ended spinner.
+    writeLine({
+      type: 'progress',
+      phase: 'start',
+      query: searchQuery,
+      maxBatches: MAX_BATCHES,
+      batchSize: BATCH_SIZE,
+      epgFirst: Boolean(homeAliases && awayAliases)
+    });
+
     if (homeAliases && awayAliases && !clientGone) {
       writeLine({
         type: 'progress',
@@ -692,15 +791,30 @@ router.post('/search-channel', async (req, res) => {
         note: 'epg-first'
       });
 
-      const epgHits = await findChannelsByEpg({
-        homeAliases,
-        awayAliases,
-        userId,
-        sessionId: req.params?.sessionId, // best-effort; the route doesn't consume it but resolveChannel may have
-        excludeSourceIds,
-        excludeChannelIds,
-        limit: 30
-      });
+      // Hard wall-clock cap, kept as a safety net. The pre-pass used to plan
+      // an epg_programs x iptv_channels join (207 x 183 partitions): 30.2s on
+      // a fresh pool connection, and a Wild @ Oilers click waited 50s. It now
+      // reads the small epg_airing_now copy (migration 057); the query's own
+      // statement_timeout does not cover planning, so the cap stays.
+      const EPG_FIRST_BUDGET_MS = 8000;
+      const epgStartedAt = Date.now();
+      let epgTimer;
+      const epgResult = await Promise.race([
+        findChannelsByEpg({
+          homeAliases,
+          awayAliases,
+          userId,
+          sessionId: req.params?.sessionId, // best-effort; the route doesn't consume it but resolveChannel may have
+          excludeSourceIds,
+          excludeChannelIds,
+          limit: 30
+        }),
+        new Promise((resolve) => { epgTimer = setTimeout(() => resolve(null), EPG_FIRST_BUDGET_MS); })
+      ]).finally(() => clearTimeout(epgTimer));
+      if (epgResult === null) {
+        logger.info(`[EPG-first] skipped after ${Date.now() - epgStartedAt}ms (budget ${EPG_FIRST_BUDGET_MS}ms)`);
+      }
+      const epgHits = epgResult || [];
 
       // Dedupe by (name, host) — same as the main loop does.
       const hostOf = (url) => {
@@ -720,7 +834,9 @@ router.post('/search-channel', async (req, res) => {
         epgCandidates.push({ ...c, _epgProgram: hit.epgTitle, _epgConfirmed: true });
       }
 
-      if (epgCandidates.length > 0) {
+      if (epgCandidates.length > 0 && listOnly) {
+        for (const c of epgCandidates) listed.push(toListed(c));
+      } else if (epgCandidates.length > 0) {
         logger.info(`[Find Alternative] EPG pre-pass: testing ${epgCandidates.length} EPG-confirmed channels first`);
         writeLine({
           type: 'progress',
@@ -736,6 +852,17 @@ router.post('/search-channel', async (req, res) => {
         for (let i = 0; i < epgCandidates.length; i += PARALLEL_TESTS) {
           if (clientGone) break;
           const chunk = epgCandidates.slice(i, i + PARALLEL_TESTS);
+          // Name the streams before probing them (each probe reads ~4s of
+          // video), so the UI shows what is being tried, not what just was.
+          writeLine({
+            type: 'progress',
+            phase: 'probing',
+            note: 'epg-first',
+            names: chunk.map((c) => c.name),
+            position: i,
+            total: epgCandidates.length,
+            tested: totalChannelsTested
+          });
           const results = await Promise.all(chunk.map((channel, chunkIndex) => {
             const globalIndex = i + chunkIndex;
             logger.debug(`Testing EPG-confirmed: ${channel.name} (currently airing "${channel._epgProgram?.substring(0, 80)}")`);
@@ -805,6 +932,123 @@ router.post('/search-channel', async (req, res) => {
       }
     }
 
+    // ─── Candidate cursor ────────────────────────────────────────────
+    // Rank DISTINCT names (iptv_channel_names, migration 056) with the
+    // filters and sort the old single query used, then expand only the names
+    // the loop actually reaches into their per-account rows. The old query
+    // ran over iptv_channels_search directly, every per-account copy of every
+    // name, so a matchup with common words ("Penn", "Lions") seq-scanned the
+    // 819MB heap and sorted every match before LIMIT, past the 30s timeout
+    // once the table reached 2.9M rows. Measured on that query: 154,414
+    // pages touched before, 2,293 after, identical 200 rows. Work here grows with matching distinct names
+    // and with the rows handed to the loop, not with how many accounts
+    // duplicate the catalog.
+    //
+    // Order: (offline, score, carriers in turn, name), with a stable
+    // (source_id, channel_id) inside one name. The loop consumes exactly BATCH_SIZE positions per batch, so
+    // sequential takeRows() reproduces its LIMIT/OFFSET paging, including a
+    // caller-supplied searchOffset.
+    const NAME_PAGE = 500;
+    const EXPAND_CHUNK = 100;
+    let namesOffset = 0;
+    let namesDone = false;
+    const pendingNames = [];
+    const rowBuffer = [];
+    // Copies of one channel on one server are the same stream. They used to
+    // fill the 200-row batches and be collapsed afterwards: Wild @ Oilers
+    // tested 134 streams out of a 2,000-row budget. Drop them here, across
+    // the whole search, so every batch position is a distinct stream.
+    const seenStreamKeys = new Set();
+    const streamKey = (r) => {
+      let host = '';
+      try { host = new URL(r.source_url || r.url).host.toLowerCase(); } catch { /* keep '' */ }
+      return `${(r.name || '').toLowerCase().trim()}::${host}`;
+    };
+
+    const fetchNamePage = async () => {
+      // Live before "(OFFLINE)", higher score first, and within one score the
+      // carriers take turns (row number per carrier), so every carrier ESPN
+      // named gets tried early instead of whichever sorts first by name.
+      const { rows } = await postgresService.query(`
+        SELECT name FROM (
+          SELECT c.name, ${offlineExpr} AS off, ${scoreExpr} AS sc, ${carrierGroupExpr} AS carrier
+          FROM iptv_channel_names c
+          WHERE c.user_id = $1
+            AND (${channelConditions})
+            ${nameExclusion}
+            ${brandModeNoiseExclusion}
+            AND ${blacklistConditions}
+        ) n
+        ORDER BY off ASC, sc DESC,
+                 ROW_NUMBER() OVER (PARTITION BY off, sc, carrier ORDER BY name), name
+        LIMIT ${NAME_PAGE} OFFSET ${namesOffset}
+      `, baseQueryParams);
+      namesOffset += rows.length;
+      if (rows.length < NAME_PAGE) namesDone = true;
+      pendingNames.push(...rows.map((r) => r.name));
+    };
+
+    const expandNames = async (names) => {
+      const params = [userId, names];
+      const placeholders = (values) => values.map((v) => { params.push(v); return `$${params.length}`; }).join(', ');
+      const sourceExclusion = excludeSourceIds.length > 0
+        ? `AND s.id NOT IN (${placeholders(excludeSourceIds)})`
+        : '';
+      const channelExclusion = excludeChannelIds.length > 0
+        ? `AND c.channel_id NOT IN (${placeholders(excludeChannelIds)})`
+        : '';
+      const { rows } = await postgresService.query(`
+        SELECT
+          c.channel_id as id,
+          c.name,
+          c.logo_url as logo,
+          c.stream_url as url,
+          c.tvg_id as epg_channel_id,
+          c.group_title as category,
+          s.id as source_id,
+          s.name as source_name,
+          s.type as source_type,
+          s.url as source_url,
+          s.username as source_username,
+          s.password as source_password,
+          s.mac_address as source_mac
+        FROM iptv_channels_search c
+        JOIN iptv_sources s ON c.source_id = s.id
+        WHERE c.user_id = $1
+          AND s.user_id = $1
+          AND c.name = ANY($2::text[])
+          AND octet_length(c.name) <= ${postgresService.CHANNEL_NAME_MAX_BYTES}
+          ${sourceExclusion}
+          ${channelExclusion}
+      `, params);
+      const rank = new Map(names.map((n, i) => [n, i]));
+      return rows
+        .sort((a, b) =>
+          (rank.get(a.name) - rank.get(b.name)) ||
+          (a.source_id - b.source_id) ||
+          String(a.id).localeCompare(String(b.id)))
+        .filter((r) => {
+          const key = streamKey(r);
+          if (seenStreamKeys.has(key)) return false;
+          seenStreamKeys.add(key);
+          return true;
+        });
+    };
+
+    const takeRows = async (n) => {
+      while (rowBuffer.length < n && !clientGone) {
+        if (pendingNames.length === 0) {
+          if (namesDone) break;
+          await fetchNamePage();
+          continue;
+        }
+        rowBuffer.push(...await expandNames(pendingNames.splice(0, EXPAND_CHUNK)));
+      }
+      return rowBuffer.splice(0, n);
+    };
+
+    if (startOffset > 0) await takeRows(startOffset);
+
     for (let batchNum = 0; batchNum < MAX_BATCHES; batchNum++) {
       if (clientGone) break;
 
@@ -822,37 +1066,7 @@ router.post('/search-channel', async (req, res) => {
         matched: totalChannelsMatched
       });
 
-      // Fetch next batch from database
-      const limitParamIndex = baseQueryParams.length + 1;
-      const offsetParamIndex = baseQueryParams.length + 2;
-      const batchQueryParams = [...baseQueryParams, BATCH_SIZE, currentDbOffset];
-
-      const channelsResult = await postgresService.query(`
-        SELECT
-          c.channel_id as id,
-          c.name,
-          c.logo_url as logo,
-          c.stream_url as url,
-          c.tvg_id as epg_channel_id,
-          c.group_title as category,
-          s.id as source_id,
-          s.name as source_name,
-          s.type as source_type,
-          s.url as source_url,
-          s.username as source_username,
-          s.password as source_password,
-          s.mac_address as source_mac
-        FROM iptv_channels_search c
-        JOIN iptv_sources s ON c.source_id = s.id
-        WHERE s.user_id = $1
-          AND (${channelConditions})
-          ${sourceExclusion}
-          ${channelExclusion}
-          ${brandModeNoiseExclusion}
-          AND ${blacklistConditions}
-        ORDER BY ${orderClause}
-        LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}
-      `, batchQueryParams);
+      const channelsResult = { rows: await takeRows(BATCH_SIZE) };
 
       let channels = channelsResult.rows || [];
 
@@ -1000,23 +1214,13 @@ router.post('/search-channel', async (req, res) => {
         // Fetch EPG "what's airing right now" for any candidate with a
         // tvg_id. Done per-batch so each query is bounded by BATCH_SIZE
         // channels. The result is a Map keyed by tvg_id → program title.
-        const epgByTvgId = new Map();
+        let epgByTvgId = new Map();
         const tvgIds = channels
           .map(c => c.epg_channel_id || c.tvg_id)
           .filter(Boolean);
         if (tvgIds.length > 0) {
           try {
-            const { rows: epgRows } = await postgresService.query(
-              `SELECT DISTINCT ON (channel_id)
-                      channel_id, title
-                 FROM epg_programs
-                WHERE channel_id = ANY($1)
-                  AND start_time <= NOW()
-                  AND stop_time > NOW()
-                ORDER BY channel_id, start_time DESC`,
-              [tvgIds]
-            );
-            for (const r of epgRows) epgByTvgId.set(r.channel_id, r.title);
+            epgByTvgId = await getAiringTitles(tvgIds);
           } catch (err) {
             logger.warn(`[Find Alternative] EPG lookup failed: ${err.message}`);
           }
@@ -1148,17 +1352,41 @@ router.post('/search-channel', async (req, res) => {
         try {
           channels = await aiChannelMatcher.rerankCandidates({
             channels,
-            event: { sportType, leagueName, eventName: searchQuery, homeTeam, awayTeam, espnEventId },
+            event: { sportType, leagueName, eventName: searchQuery, homeTeam, awayTeam, espnEventId, broadcasts: rawCodes },
           });
         } catch (err) {
           logger.warn(`[AI Picker] rerank failed, using scoring order: ${err.message}`);
         }
       }
 
+      if (listOnly) {
+        const seenListed = new Set(listed.map((c) => `${c.sourceId}::${c.id}`));
+        for (const c of channels) {
+          const key = `${c.source_id}::${c.id}`;
+          if (seenListed.has(key)) continue;
+          seenListed.add(key);
+          listed.push(toListed(c));
+        }
+        writeLine({ type: 'progress', phase: 'listed', listed: listed.length, batch: batchNum + 1 });
+        if (listed.length >= listMax) break;
+        currentDbOffset += BATCH_SIZE;
+        if (channelsResult.rows.length < BATCH_SIZE) break;
+        continue;
+      }
+
       // Test channels in parallel batches
       for (let i = 0; i < channels.length; i += PARALLEL_TESTS) {
         if (clientGone) break;
         const chunk = channels.slice(i, i + PARALLEL_TESTS);
+        writeLine({
+          type: 'progress',
+          phase: 'probing',
+          batch: batchNum + 1,
+          names: chunk.map((c) => c.name),
+          position: i,
+          total: channels.length,
+          tested: totalChannelsTested
+        });
         const results = await Promise.all(chunk.map((channel, chunkIndex) => {
           const globalIndex = i + chunkIndex;
           logger.debug(`Testing channel: ${channel.name} from source ${channel.source_id} (${channel.source_type})`);
@@ -1247,6 +1475,11 @@ router.post('/search-channel', async (req, res) => {
       if (channelsResult.rows.length < BATCH_SIZE) {
         break;
       }
+    }
+
+    if (listOnly) {
+      writeLine({ type: 'done', success: true, listOnly: true, candidates: listed.slice(0, listMax), matched: totalChannelsMatched });
+      return res.end();
     }
 
     // Build informative error message
