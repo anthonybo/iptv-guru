@@ -46,6 +46,8 @@ const SCRUB_PATTERNS = [
   /\s+/g                                              // collapse whitespace last
 ];
 
+const { isCallSign, callSignPattern } = require('./broadcasterAliases');
+
 function scrub(text) {
   if (!text) return '';
   let s = String(text).toLowerCase();
@@ -66,6 +68,92 @@ function wordContains(haystack, needle) {
   } catch {
     return haystack.toLowerCase().includes(String(needle).toLowerCase());
   }
+}
+
+// A "24/7" loop channel ("24-7 Godzilla vs King Kong", "24/7: Hong Kong
+// Phooey") replays one show or film forever; it is never a live game. 14,244
+// of one catalog's names were 24/7 channels. "24-07-2026" is a date, not one.
+const LOOP_CHANNEL_RE = /(^|[^0-9])24\s?[/-]\s?7(?![0-9])/;
+
+// Calendar dates written into a channel name, in the order they appear,
+// each as the list of 'M/D' readings it could be. Numeric dates are
+// ambiguous: US listings write M/D and UK ones D/M ("EFL01 | Wolves 19:45
+// Portsmouth 20/10"), so "05/10" is ['5/10', '10/5']. Providers
+// keep per-event channels after the event and reuse the slot for whatever
+// airs next without renaming it, so "NHL: Anaheim Ducks vs New York Rangers
+// @ Oct 19 7:00 PM :ESPN+ 22" was airing college volleyball on Oct 20.
+// Formats seen in real catalogs: "Oct 19", "OCT 19 – 7:00 PM", "16 Sep",
+// "Sat 12 Sep", "05/05", "(2026-09-19 20:00:00)". A month name followed by a time ("Sep 07:00") is
+// not a day, hence the (?![\d:]) guard.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_RE = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+function parseNameDates(name) {
+  if (!name) return [];
+  const found = []; // [index, ['M/D', ...]]
+  const valid = (month, day) => month >= 1 && month <= 12 && day >= 1 && day <= 31;
+  const push = (month, day, index) => {
+    if (valid(month, day)) found.push([index, [`${month}/${day}`]]);
+  };
+  const monthOf = (word) => MONTHS.indexOf(word.slice(0, 3).toLowerCase()) + 1;
+  let m;
+  const monthDay = new RegExp(`\\b${MONTH_RE}\\s+(\\d{1,2})(?![\\d:])`, 'gi');
+  while ((m = monthDay.exec(name))) push(monthOf(m[1]), +m[2], m.index);
+  const dayMonth = new RegExp(`\\b(\\d{1,2})\\s+${MONTH_RE}(?![a-z])`, 'gi');
+  while ((m = dayMonth.exec(name))) push(monthOf(m[2]), +m[1], m.index);
+  const numeric = /\b(\d{1,2})\/(\d{1,2})\b/g;
+  while ((m = numeric.exec(name))) {
+    if (m[0] === '24/7') continue; // "ESPN 24/7" is not July 24
+    const readings = [[+m[1], +m[2]], [+m[2], +m[1]]].filter(([mo, d]) => valid(mo, d)).map(([mo, d]) => `${mo}/${d}`);
+    if (readings.length > 0) found.push([m.index, [...new Set(readings)]]);
+  }
+  const iso = /\b(?:19|20)\d{2}-(\d{1,2})-(\d{1,2})\b/g;
+  while ((m = iso.exec(name))) push(+m[1], +m[2], m.index);
+  found.sort((a, b) => a[0] - b[0]);
+  return found.map(([, readings]) => readings);
+}
+
+// Why a channel is a past or different-game event channel rather than this
+// game's feed, or null. Both checks need the caller to know the event
+// (context.eventDates / context.otherTeamNames), so free-form searches are
+// unaffected.
+//   - The name's FIRST date is not the game's. Listings lead with the
+//     primary (US Eastern) date; a trailing UK date is the next day for an
+//     evening game, so "OCT 19 – 7:00 PM ET / OCT 20 – 12:00 AM UK" is
+//     yesterday's game even though it also says Oct 20.
+//   - The name names a different team in the same league ("DUCKS @ RANGERS"
+//     for a Ducks @ Islanders game), unless it also names both of ours —
+//     a doubleheader slot "DUCKS @ ISLANDERS / AVALANCHE @ FLYERS" is ours.
+// A named matchup: "Villarreal vs Real Betis", "MTL VS CAR", "Ducks @ Rangers".
+const MATCHUP_RE = /\s(vs\.?|v)\s|\s@\s/i;
+
+// ourTeamNamed: whether either of our teams appears at a real tier. Only
+// callers that scored the name know; when it is not passed, the matchup rule
+// is skipped rather than assuming "no".
+function eventChannelMismatch(name, context = {}, bothTeamsNamed = false, ourTeamNamed = undefined) {
+  if (!name) return null;
+  if ((context.eventDates || context.otherTeamNames) && LOOP_CHANNEL_RE.test(name)) {
+    return '24/7 loop channel';
+  }
+  const eventDates = context.eventDates || [];
+  if (eventDates.length > 0) {
+    const dates = parseNameDates(name);
+    if (dates.length > 0 && !dates[0].some((d) => eventDates.includes(d))) {
+      return `dated ${dates[0].join(' or ')}`;
+    }
+  }
+  // A channel that names a matchup with neither of our teams in it is a
+  // different game, whatever league: "(16:00) - Villarreal vs Real Betis -
+  // ESPN 3" scored 250 on the ESPN carrier for Lightning @ Golden Knights.
+  if ((context.eventDates || context.otherTeamNames) && ourTeamNamed === false && MATCHUP_RE.test(name)) {
+    return 'different matchup';
+  }
+  const others = context.otherTeamNames || [];
+  if (others.length > 0 && !bothTeamsNamed) {
+    const scrubbed = scrub(name);
+    const other = others.find((t) => wordContains(scrubbed, t));
+    if (other) return `names ${other}`;
+  }
+  return null;
 }
 
 // Keyword sets for league context. Same idea as channelScoring.js but
@@ -524,8 +612,13 @@ function matchChannel(channel, homeAliases, awayAliases, context = {}) {
       // that themselves contain `+` (`ESPN+`, `B1G+`) still match
       // verbatim because the term is the full literal.
       const escapedTerm = upperTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const tokenRe = new RegExp(`(?:^|[^A-Z0-9+])${escapedTerm}(?:[^A-Z0-9+]|$)`);
-      if (!tokenRe.test(upperName)) continue;
+      if (isCallSign(term)) {
+        // Call signs keep their case: KONG the station, not "King Kong".
+        if (!new RegExp(callSignPattern(escapedTerm)).test(channel.name)) continue;
+      } else {
+        const tokenRe = new RegExp(`(?:^|[^A-Z0-9+])${escapedTerm}(?:[^A-Z0-9+]|$)`);
+        if (!tokenRe.test(upperName)) continue;
+      }
       // Sub-brand disambiguation: if the channel name contains a
       // distinct child of this parent brand AND that child isn't the
       // broadcaster the caller asked about, this channel is the wrong
@@ -649,6 +742,21 @@ function matchChannel(channel, homeAliases, awayAliases, context = {}) {
   const OFFLINE_RE = /\b(offline|off[\s-]?air|no[\s-]?signal)\b/i;
   const offlinePenalty = (channel.name && OFFLINE_RE.test(channel.name)) ? -10000 : 0;
 
+  // A per-event channel named for another date or another opponent is not
+  // this game, however well the team words score, so floor it like an
+  // offline one. Unless the EPG says this game is on it right now: that is
+  // better evidence than a name the provider never updated.
+  // "Our team named" means a real team tier, not a bare city: "Tampa Bay
+  // Rays vs Yankees" names the city, not the Lightning.
+  const ourTeamNamed = Boolean(
+    (nameResult.homeTier && nameResult.homeTier !== 'city') ||
+    (nameResult.awayTier && nameResult.awayTier !== 'city')
+  );
+  const eventMismatch = epgConfirmed
+    ? null
+    : eventChannelMismatch(channel.name, context, nameResult.bothTeamsBonus > 0, ourTeamNamed);
+  const eventMismatchPenalty = eventMismatch ? -10000 : 0;
+
   // Lone team-name hit + a confirmed broadcaster is almost always a
   // geographic / vanity collision: for a national-team game like
   // "Mexico vs South Korea" on Telemundo, "(OFFLINE) TELEMUNDO MEXICO" earns
@@ -667,10 +775,11 @@ function matchChannel(channel, homeAliases, awayAliases, context = {}) {
   }
 
   return {
-    score: nameScore + programBonus + broadcasterBonus + offlinePenalty,
+    score: nameScore + programBonus + broadcasterBonus + offlinePenalty + eventMismatchPenalty,
     details: {
       nameScore,
       offlinePenalty,
+      eventMismatch,
       loneTeamSuppressed,
       programBonus,
       broadcasterBonus,
@@ -697,6 +806,8 @@ module.exports = {
   scoreLeagueContext,
   scoreText,
   matchChannel,
+  parseNameDates,
+  eventChannelMismatch,
   normalizeLeague,
   LEAGUE_KEYWORDS,
   LEAGUE_SPORT

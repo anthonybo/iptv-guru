@@ -583,7 +583,37 @@ function expandLeagueBroadcastersFallback(leagueName) {
   return [];
 }
 
+// A station call sign (KONG, KCOP, WGN, CBUT): K/W/C plus 2-3 letters,
+// written in capitals. In channel names a call sign appears in capitals as
+// its own word ("CITY| IND KONG SEATTLE"), while the same letters in other
+// case are ordinary words: "24-7 Godzilla vs King Kong" took the KONG
+// carrier bonus and won a Red Wings @ Kraken click on 2026-10-20. So call
+// signs match case-sensitively and as a whole token ("KHNL" is not KHN).
+function isCallSign(term) {
+  return /^[KWC][A-Z]{2,3}$/.test(String(term || ''));
+}
+
+// Postgres (and JS) regex source matching a call sign as a capitalised
+// whole token. Same token edges as teamMatcher's broadcaster match.
+function callSignPattern(term) {
+  return `(^|[^A-Za-z0-9+])${term}([^A-Za-z0-9+]|$)`;
+}
+
+// Postgres regex source matching any broadcaster code or alias as a whole
+// token, case-insensitively (use with ~*). Same token edges as teamMatcher,
+// so the SQL candidate filter and the scorer agree: "ESPN" is not ":ESPN+
+// 100", and "SN+" is not the end of "ESPN+". As a substring (ILIKE) both
+// matched, and for Lightning @ Golden Knights (ESPN, SN+) all 200 candidates
+// were ESPN+ slots the scorer then rejected — nothing was ever tested.
+function broadcasterTokenPattern(term) {
+  const escaped = String(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return `(^|[^A-Za-z0-9+])${escaped}([^A-Za-z0-9+]|$)`;
+}
+
 module.exports = {
+  isCallSign,
+  callSignPattern,
+  broadcasterTokenPattern,
   BROADCASTER_ALIASES,
   LEAGUE_BROADCASTER_FALLBACKS,
   expandBroadcaster,

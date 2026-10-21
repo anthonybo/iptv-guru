@@ -5,7 +5,7 @@
  * cloud-only — no local-llama support).
  *
  * Providers (all free tier):
- *   - Groq         · llama-3.3-70b-versatile          · 30 RPM
+ *   - Groq         · openai/gpt-oss-120b              · 30 RPM
  *   - Cerebras     · gpt-oss-120b                      · 30 RPM
  *   - Gemini       · gemini-2.5-flash                  · 15 RPM, 1500 RPD
  *   - SambaNova    · Meta-Llama-3.3-70B-Instruct       · daily quota
@@ -31,7 +31,7 @@ const logger = require('../../config/logger');
 // ── Provider definitions (all OpenAI-compatible) ────────────────────
 
 const CLOUD_PROVIDERS = {
-  groq:      { name: 'groq',      baseUrl: 'https://api.groq.com/openai/v1',                          defaultModel: 'llama-3.3-70b-versatile' },
+  groq:      { name: 'groq',      baseUrl: 'https://api.groq.com/openai/v1',                          defaultModel: 'openai/gpt-oss-120b' },
   cerebras:  { name: 'cerebras',  baseUrl: 'https://api.cerebras.ai/v1',                              defaultModel: 'gpt-oss-120b' },
   gemini:    { name: 'gemini',    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',defaultModel: 'gemini-2.5-flash' },
   sambanova: { name: 'sambanova', baseUrl: 'https://api.sambanova.ai/v1',                             defaultModel: 'Meta-Llama-3.3-70B-Instruct' },
@@ -232,6 +232,11 @@ function signalProviderFailure(name) {
   if (!p) return;
   p.consecutiveFailures++;
   p.totalFailures++;
+  // Rotate past it. getNextProvider orders by lastUsed, so a provider that
+  // fails without touching it stays first forever: from 2026-10-17 every
+  // attempt in generateCompletion's loop went back to groq (its model had
+  // been retired, HTTP 404) and cerebras/sambanova/mistral were never tried.
+  p.lastUsed = Date.now();
 }
 
 // ── Query API ────────────────────────────────────────────────────────

@@ -249,6 +249,31 @@ async function seedFromEspn() {
  *      live_events feed returned "Nashville SC" and we have
  *      "Nashville SC" canonical; no-op for real data but cheap)
  */
+// Names of every team in a league, lowercased, for the matcher's
+// wrong-opponent check: the full display name plus the short name
+// ("rangers") when that is not just the city ("colorado" for MLS). Cached:
+// the registry changes weekly.
+const LEAGUE_TEAMS_TTL_MS = 60 * 60 * 1000;
+const leagueTeamsCache = new Map(); // league -> { at, names }
+async function getLeagueTeamNames(leagueName) {
+  if (!leagueName) return [];
+  const hit = leagueTeamsCache.get(leagueName);
+  if (hit && Date.now() - hit.at < LEAGUE_TEAMS_TTL_MS) return hit.names;
+  const { rows } = await postgresService.query(
+    `SELECT LOWER(display_name) AS name FROM team_aliases
+      WHERE league = $1 AND display_name IS NOT NULL
+     UNION
+     SELECT LOWER(short_display_name) FROM team_aliases
+      WHERE league = $1 AND short_display_name IS NOT NULL
+        AND LOWER(short_display_name) <> LOWER(COALESCE(location, ''))
+        AND LOWER(short_display_name) <> LOWER(COALESCE(display_name, ''))`,
+    [leagueName]
+  );
+  const names = rows.map((r) => r.name).filter(Boolean);
+  leagueTeamsCache.set(leagueName, { at: Date.now(), names });
+  return names;
+}
+
 async function getAliasesForTeam(leagueName, teamName) {
   if (!leagueName || !teamName) return null;
 
@@ -321,7 +346,16 @@ function rowToBundle(row) {
   add(full, row.display_name);
 
   // Mascot / abbreviation tiers — distinctive but not the full name.
-  add(mascot, row.nickname);
+  // ESPN's `nickname` is the mascot only in some leagues (MLS "Rapids").
+  // For every NHL/NBA/MLB/WNBA team and most college and European soccer
+  // teams it is the CITY ("New York" for the Islanders, measured 2026-10-20:
+  // 32/32 NHL, 30/30 NBA, 30/30 MLB). As a mascot it disabled the matcher's
+  // city guard, so "Anaheim Ducks vs New York Rangers" took the both-teams
+  // bonus for a Ducks @ Islanders game. A nickname that is the location goes
+  // to the city tier below instead.
+  const locationLower = row.location ? String(row.location).trim().toLowerCase() : '';
+  const nicknameLower = row.nickname ? String(row.nickname).trim().toLowerCase() : '';
+  if (nicknameLower && nicknameLower !== locationLower) add(mascot, row.nickname);
   add(abbr, row.abbreviation);
 
   // shortDisplayName is slippery: for "LAFC" it equals displayName
@@ -402,6 +436,7 @@ module.exports = {
   fetchEspnTeams,
   upsertTeam,
   getAliasesForTeam,
+  getLeagueTeamNames,
   count,
   SPORT_LEAGUES,
   MANUAL_ALIASES

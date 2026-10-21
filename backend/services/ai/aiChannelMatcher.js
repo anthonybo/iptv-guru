@@ -54,8 +54,10 @@ const PICKER_SYSTEM =
   'NOT this event (24/7 themed channels, replays/highlights, team-vanity ' +
   'channels, documentaries, unrelated content). Omit candidates you are unsure ' +
   'about from both lists. Be conservative: only put a channel in "live" if its ' +
-  'name/EPG genuinely fits this event\'s sport, league, and identity. Strict ' +
-  'JSON only — no prose, no markdown.';
+  'name/EPG genuinely fits this event\'s sport, league, and identity. When the ' +
+  'event lists its carriers, a channel for one of them (e.g. a local station by ' +
+  'call sign) can be carrying it with no team words in its name: never reject ' +
+  'it for that. Strict JSON only — no prose, no markdown.';
 
 const PICKER_SCHEMA =
   '{ "live": ["<candidate id, best first>"], "reject": ["<candidate id clearly not this event>"] } ' +
@@ -70,6 +72,9 @@ function buildPickerPrompt(event, candidates) {
   const hasTeams = event.homeTeam && event.awayTeam &&
     !/^unknown$/i.test(event.homeTeam) && !/^unknown$/i.test(event.awayTeam);
   if (hasTeams) lines.push(`  Matchup: ${event.awayTeam} at ${event.homeTeam}`);
+  if (Array.isArray(event.broadcasts) && event.broadcasts.length > 0) {
+    lines.push(`  Carried by (per ESPN): ${event.broadcasts.join(', ')}`);
+  }
   lines.push('');
   lines.push('CANDIDATES (id — channel name — now playing)');
   for (const c of candidates) {
@@ -148,6 +153,12 @@ async function rerankCandidates({ channels, event = {} }) {
   // candidates in their original scoring order. A candidate is DROPPED only
   // when the model rejected it AND it accepted at least one alternative —
   // so a real match can never be stranded.
+  //
+  // Never dropped, whatever the model says: a channel for a carrier ESPN
+  // named for this game, or one whose EPG confirms it. The model sees only
+  // names, and on 2026-10-20 it rejected "US MY 13 (KCOP) Los Angeles" — the
+  // Ducks' TV partner and the only working feed — for a Ducks @ Islanders
+  // game, so the search tested 2,000 channels and found nothing.
   const byId = new Map(channels.map((c) => [String(c.id), c]));
   const accepted = liveOrder.map((id) => byId.get(id)).filter(Boolean);
   let droppedCount = 0;
@@ -155,7 +166,8 @@ async function rerankCandidates({ channels, event = {} }) {
   for (const c of channels) {
     const id = String(c.id);
     if (liveSet.has(id)) continue; // already in accepted
-    if (anyAccepted && rejectSet.has(id)) { droppedCount++; continue; }
+    const confirmed = Boolean(c._matchDetails?.broadcasterMatched || c._matchDetails?.epgConfirmed);
+    if (anyAccepted && rejectSet.has(id) && !confirmed) { droppedCount++; continue; }
     rest.push(c);
   }
   const reordered = [...accepted, ...rest];
