@@ -1,0 +1,6 @@
+LAYOUT FOR THIS COMP ("Collapsible frame"):
+1. One combined left sidebar (app navigation and Multi-View tools merged) shown COLLAPSED to a 48px icon-only strip, with a small chevron button at its top edge to expand it.
+2. A slim top bar: PRESETS 06 with the six preset chips ("USA Reelz", "Smoke N' Scan", "4K: Big Ten Network", "HBO Max", "24/7 Anthony Bourdain", "24/7 Naked and Afraid"), the search field "Find anything ⌘K" on the right, and a small collapse chevron button at the bar's right end.
+3. The 2x2 wall of four live video tiles takes about three quarters of the screen height.
+4. Below it a single-row lineup shelf with standard tabs on its left ("Live now" selected, "Starting soon", "Favorites"), one row of game cards (the focused card "Rangers vs Bruins · 2nd 8:41 · ESPN" enlarged with a Play button), and a collapse chevron button with the label "Hide lineup" on its right edge.
+Every collapsible section visibly carries its own small chevron control, so the viewer can collapse each one independently.

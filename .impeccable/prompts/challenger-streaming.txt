@@ -1,0 +1,5 @@
+DIRECTION "Lineup Wall": the visual world of a streaming app's title wall, applied only through type, palette, density and one signature move.
+Palette: deep neutral #0e0f12 and #1a1c22, the artwork and video as the only colour, white type, a single red #e50914 accent for LIVE and the focused card's border.
+Type: a clean modern sans; metadata appears only inside the focused card.
+Layout change for this direction: the 2x2 live wall takes the top two-thirds of the main area; below it, a lineup shelf of horizontally scrolling rows titled "Live now", "Starting soon" and "Your favorites", each row a line of same-ratio game cards (team matchup artwork, score, clock).
+Signature move: the focused card in the "Live now" row is enlarged and lifted, showing "Rangers vs Bruins · 2nd 8:41 · ESPN" and a Play button, while the other rows dim behind it.

@@ -1,0 +1,14 @@
+A high-fidelity UI design comp of a desktop web app screen, rendered edge to edge as the page itself (no browser window, no device, no desk), landscape 1536x1024. The app is "IPTV Guru", and this is its Multi-View page: one person watching several live sports streams at once.
+
+Screen structure, left to right and top to bottom:
+1. A narrow app navigation rail on the far left (about 56px) with simple icons for the app's sections and the IPTV Guru mark (a small TV with a four-screen grid and a red dot) at the top.
+2. A second, slightly wider Multi-View tool rail (about 64px) with grouped icon buttons labelled in tiny caps: FIND (search, trending, presets), DISCOVER (today's slate, breaking, YouTube), SAVED (favorites 11, blacklist 1), VIEW (layout, theatre).
+3. A top bar across the rest of the width: the word PRESETS with a count "06", then saved preset chips: "USA Reelz", "Smoke N' Scan", "4K: Big Ten Network", "HBO Max", "24/7 Anthony Bourdain", "24/7 Naked and Afraid", and on the far right a search field "Find anything ⌘K".
+4. The main area: a 2x2 wall of four live video tiles filling the rest of the screen with thin gutters. The video in each tile is a realistic broadcast frame (synthetic, no real network logos or real people's faces in focus):
+   - Tile 1: an NHL hockey game in progress on ice, channel "USA: NHL 02 - ESPN", 720p; Tampa Bay Lightning 6, Vegas Golden Knights 2, 3rd period 13:06.
+   - Tile 2: another NHL game, channel "CA (FR) TVA SPORTS", 720p; Minnesota Wild 3, Edmonton Oilers 3, 3rd 2:34.
+   - Tile 3: an NBA basketball game, channel "NBA: 76ers vs Knicks :NBC Sports 11", 1080p; 76ers 88, Knicks 91, 4th 5:12. This tile is in a recovering state: the picture is dimmed and an in-tile status reads "Video decoder failed — reloading the player".
+   - Tile 4: a reality TV show, channel "US Reelz", 720p, now airing "On Patrol: Live".
+   Each tile shows its channel name and quality, and a compact row of standard icon buttons for that stream (mute, refresh, favorite, switch source, find alternative, other feeds, info, more, remove).
+
+All controls are ordinary web controls (icon buttons, chips, a search input). Use the real labels above at readable sizes; no placeholder text, no lorem ipsum, no invented numbers beyond those given. A clean aligned grid, consistent spacing, a clear type scale. It must read as a working product screen first.

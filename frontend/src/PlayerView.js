@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import IPTVPlayer from './IPTVPlayer';
 import EPGMatcher from './EPGMatcher';
 import FeedSelector from './components/FeedSelector/FeedSelector';
@@ -193,9 +193,33 @@ const PlayerView = ({
 
   const MAX_REMOUNT_CYCLES = 2;
 
+  // Channels from the TV guide carry `alternates`: the same network on other
+  // accounts. When one dies (a provider answering 458 for a full account, say),
+  // move to the next instead of remounting the same dead feed.
+  const [altIndex, setAltIndex] = useState(0);
+  const alternates = selectedChannel?.alternates || [];
+  useEffect(() => { setAltIndex(0); }, [selectedChannel]);
+  const playChannel = useMemo(() => {
+    const alt = altIndex > 0 ? alternates[altIndex] : null;
+    if (!selectedChannel || !alt) return selectedChannel;
+    return { ...selectedChannel, id: alt.id, url: alt.url, sourceId: alt.sourceId,
+      sourceName: alt.sourceName, sourceType: alt.sourceType, logo: selectedChannel.logo || alt.logo };
+  }, [selectedChannel, alternates, altIndex]);
+
   const handleStreamDead = (reason) => {
     // Already given up — don't loop further.
     if (permanentFailure) return;
+    if (altIndex + 1 < alternates.length) {
+      const next = altIndex + 1;
+      console.warn(`[player] feed ${next}/${alternates.length} dead (${reason || 'no reason'}) — trying feed ${next + 1}`);
+      showToast(`Feed ${next} didn't play — trying feed ${next + 1} of ${alternates.length}`, 'info');
+      cumulativeFailuresRef.current = 0;
+      recoveryCycleRef.current = 0;
+      setAltIndex(next);
+      setSourceName(alternates[next].sourceName || null);
+      setPlayerRefreshKey((k) => k + 1);
+      return;
+    }
     recoveryCycleRef.current += 1;
     const n = recoveryCycleRef.current;
     console.warn(
@@ -508,9 +532,9 @@ const PlayerView = ({
               />
             ) : selectedChannel && sessionId ? (
               <IPTVPlayer
-                key={`${selectedChannel.id || selectedChannel.tvgId}-${playerRefreshKey}`}
+                key={`${playChannel.id || playChannel.tvgId}-${playerRefreshKey}`}
                 sessionId={sessionId}
-                selectedChannel={selectedChannel}
+                selectedChannel={playChannel}
                 playbackMethod={playerType}
                 matchedChannels={matchedChannels}
                 onQualityDetected={setVideoQuality}

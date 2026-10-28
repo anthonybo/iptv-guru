@@ -1,0 +1,5 @@
+DIRECTION "Prevue Guide": the visual world of 1990s TV listings and the Prevue Channel cable guide, applied only through type, palette, density and one signature move.
+Palette: the app shell (both rails and the top bar) is a committed royal blue built from a fixed ramp of six blues from deep #0a2470 to #123a9c, with thin light-cyan #8fd3ff grid rules like a cable guide; warm yellow #ffd23f marks "now"; white text. Red #ff3b30 is used for exactly one meaning, LIVE, and nowhere else.
+Type: condensed grotesque caps for channel and program names like a printed TV listing, tabular numerals for times and scores.
+Signature move: the top bar becomes a slim two-row program guide strip, one row per playing tile, each with a NOW cell (program, minutes remaining) and a NEXT cell, and a vertical yellow now-line crossing the strip at the current time. Each video tile's header is a single guide cell: a channel number box, the program name, and a thin yellow time-elapsed bar. In the tool rail, each section shows a small bar sized to how many items it holds.
+The video tiles themselves stay clean, full-bleed picture.

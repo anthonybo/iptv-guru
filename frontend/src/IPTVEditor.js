@@ -1,8 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import apiClient from './utils/apiClient';
 import IPTVPlayer from './IPTVPlayer';
+import GuideFixDrawer from './components/Editor/GuideFixDrawer';
 
-const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sessionId }) => {
+const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sessionId, fixGuideChannel, onFixGuideClose, onEpgMatch }) => {
+  // The matcher for one channel ("Fix guide data"), opened from the Watch page or a channel's drawer.
+  const [fixChannel, setFixChannel] = useState(fixGuideChannel || null);
+  useEffect(() => { if (fixGuideChannel) setFixChannel(fixGuideChannel); }, [fixGuideChannel]);
+  const closeFix = () => { setFixChannel(null); onFixGuideClose?.(); };
   const [channels, setChannels] = useState([]);
   const [categories, setCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState(null);
@@ -580,6 +585,24 @@ const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sess
             onNavigateToPlayer?.(selectedChannelDetail);
             handleCloseDetail();
           }}
+          onFixGuide={() => {
+            const c = selectedChannelDetail;
+            setFixChannel({
+              id: c.iptv_channel_id, name: c.name || c.iptv_channel_name, tvgId: c.epg_channel_id,
+              logo: c.logo, url: c.url, sourceId: c.source_id
+            });
+            handleCloseDetail();
+          }}
+        />
+      )}
+
+      {fixChannel && (
+        <GuideFixDrawer
+          channel={fixChannel}
+          sessionId={sessionId}
+          matchedChannels={matchedChannels}
+          onEpgMatch={onEpgMatch}
+          onClose={closeFix}
         />
       )}
 
@@ -1025,7 +1048,7 @@ const CategoryManager = ({ categories, channels, onRenameCategory }) => {
   );
 };
 
-const ChannelDetailDrawer = ({ channel, epgData, loadingEpg, sessionId, onClose, onNavigateToPlayer }) => {
+const ChannelDetailDrawer = ({ channel, epgData, loadingEpg, sessionId, onClose, onNavigateToPlayer, onFixGuide }) => {
   const [showPip, setShowPip] = useState(false);
   const [showScrollToNow, setShowScrollToNow] = useState(false);
   const epgContainerRef = React.useRef(null);
@@ -1228,13 +1251,22 @@ const ChannelDetailDrawer = ({ channel, epgData, loadingEpg, sessionId, onClose,
               {showPip ? 'Hide Stream' : 'Test Stream'}
             </button>
             <button
-              onClick={onNavigateToPlayer}
+              onClick={onFixGuide}
               className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-3 font-semibold text-slate-200 transition hover:bg-slate-700"
             >
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
               </svg>
-              Edit EPG Match
+              Fix guide data
+            </button>
+            <button
+              onClick={onNavigateToPlayer}
+              className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-3 font-semibold text-slate-200 transition hover:bg-slate-700"
+            >
+              <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <polygon points="6 4 20 12 6 20 6 4" strokeWidth="2" strokeLinejoin="round" />
+              </svg>
+              Watch
             </button>
           </div>
 

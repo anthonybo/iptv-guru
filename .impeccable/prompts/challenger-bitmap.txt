@@ -1,0 +1,4 @@
+DIRECTION "Scoreboard Specimen": Emigre-style bitmap type specimens read as stadium scoreboards, applied only through type, palette, density and one signature move.
+Palette: a bright newsprint-white shell #f2f0ea for both rails and the top bar, rich black #111111 type and tile frames, one synthetic signal orange #ff4f00 for LIVE and alerts, mid grey #8a8a8a for secondary text; subtle dot-matrix halftone texture on the shell.
+Type: a coarse bitmap pixel display face for every score, clock and channel number, set large at whole-pixel scale like an LED scoreboard; a fine neutral grotesk for small labels.
+Signature move: each video tile sits in a black frame topped by a scoreboard strip with the score and clock in big pixel numerals (TBL 6 — VGK 2 · P3 13:06); the recovering tile's strip reads "RELOADING" in orange dot-matrix.

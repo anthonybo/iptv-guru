@@ -1,0 +1,4 @@
+DIRECTION "Catalog Black": Peter Saville's Factory Records catalog sleeves, applied only through type, palette, density and one signature move.
+Palette: matte black everywhere #0b0b0b and #151515, white hairlines #f4f4f4, the video as the only real colour; a small set of code colours (orange #ff6a3d, cyan #3dd5ff, lime #c6ff3d) used only in colour-code strips.
+Type: small, widely spaced engraved-feel caps used sparingly; vast unprinted black around the tiles; the chrome almost disappears.
+Signature move: each tile is a numbered catalog entry (MV-01 to MV-04 in small caps beside it) with a thin strip of colour blocks under it that encodes sport, stream status and quality; one strip is shown decoded on hover into text ("HOCKEY · LIVE · 720P · 1.38× SPEED"). Along the bottom edge of the screen a stack of fine white hairlines forms a pulse plot of each tile's stream health, with tile 3's line dropping.

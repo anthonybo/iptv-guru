@@ -1,0 +1,4 @@
+DIRECTION "Broadcast Package": the graphics language of live sports TV (network score bugs and the ESPN BottomLine ticker), applied only through type, palette, density and one signature move.
+Palette: near-black shell #0a0a0c and #17181c, white type, broadcast red #e3162b used only for LIVE, gold #f5c400 for scores, team colours inside small team chips.
+Type: heavy italic condensed sports-broadcast display type for scores and clocks; a clean neutral sans for the app's own labels and controls.
+Signature move: every sports tile carries its own broadcast score bug in the lower-left of the picture (team abbreviations TBL / VGK in team-colour chips, the scores, period and clock); the reality-show tile carries a slim "NOW: On Patrol: Live" bug instead. Across the bottom of the whole screen runs a BottomLine ticker bar listing every live score on today's slate plus each tile's stream status ("TILE 3 RECOVERING").

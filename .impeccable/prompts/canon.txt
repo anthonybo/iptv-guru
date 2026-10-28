@@ -1,0 +1,4 @@
+DIRECTION "The category standard": a modern streaming multiview such as YouTube TV or the Apple TV app, executed impeccably and played straight.
+Palette: dark grey #141416 and #1f2024, near-white text #f5f5f7, one blue accent #2f7bff, red only for the LIVE badge.
+Type: a clean system UI font with a clear scale.
+Character: rounded 12px video tiles with soft shadows, a translucent frosted control bar along the bottom edge of the hovered tile, small LIVE badges, generous but tidy spacing, polished and familiar.

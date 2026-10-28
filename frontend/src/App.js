@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AppProvider, useAppContext } from './contexts/AppContext';
 import { useAppSession } from './hooks/useAppSession';
 import { useAppEPG } from './hooks/useAppEPG';
@@ -9,9 +9,9 @@ import { ToastContainer } from './components/Toast';
 import TestRunDrawer from './components/TestRunDrawer';
 import Configuration from './Configuration';
 import ChannelsView from './components/ChannelsView';
-import PlayerView from './PlayerView';
+import WatchPage from './components/Watch/WatchPage';
 import ResultView from './ResultView';
-import GuideView from './GuideView';
+import CouchGuide from './components/Guide/CouchGuide';
 import IPTVEditor from './IPTVEditor';
 import LiveEventsView from './LiveEventsView';
 import MultiViewPage from './MultiViewPage';
@@ -21,6 +21,11 @@ import MyIPTVs from './pages/MyIPTVs/MyIPTVs';
 import VodPage from './pages/VOD/VodPage';
 import iptvSourcesService from './services/iptvSourcesService';
 import apiClient from './utils/apiClient';
+
+const TAB_LABELS = {
+  guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', editor: 'IPTV Editor',
+  multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series'
+};
 
 function AppContent() {
   const {
@@ -60,6 +65,19 @@ function AppContent() {
 
   // Initialize hooks with side effects
   const { handleLoad, handleChannelSelect, fetchCategoriesFromApi } = useAppChannels();
+
+  // The Watch page goes back to wherever it was opened from.
+  const prevTabRef = useRef(activeTab);
+  const [watchReturnTab, setWatchReturnTab] = useState('guide');
+  useEffect(() => {
+    if (activeTab === 'player' && prevTabRef.current !== 'player') setWatchReturnTab(prevTabRef.current || 'guide');
+    prevTabRef.current = activeTab;
+  }, [activeTab]);
+  // A channel whose guide data the Watch page asked the Editor to fix.
+  const [fixGuideChannel, setFixGuideChannel] = useState(null);
+  // While the Watch page's video is in picture-in-picture it stays mounted
+  // (hidden) on other tabs; unmounting it would end the floating window.
+  const [watchPip, setWatchPip] = useState(false);
   const { handleEpgMatch, handleEpgSourcesUpdated, fetchMatchedChannels } = useAppEPG();
 
   // Load categories and matched channels when switching to relevant tabs
@@ -177,10 +195,7 @@ function AppContent() {
 
       case 'guide':
         return (
-          <GuideView
-            sessionId={sessionId}
-            onChannelSelect={handleChannelSelect}
-          />
+          <CouchGuide onChannelSelect={handleChannelSelect} />
         );
 
       case 'liveevents':
@@ -236,21 +251,7 @@ function AppContent() {
         );
 
       case 'player':
-        if (isTheatreMode) {
-          return null;
-        }
-        return (
-          <PlayerView
-            sessionId={sessionId}
-            selectedChannel={selectedChannel}
-            onEpgMatch={handleEpgMatch}
-            matchedChannels={matchedChannels}
-            availableSources={userSources}
-            onBackToChannels={() => setActiveTab('channels')}
-            onToggleTheatre={() => setIsTheatreMode(!isTheatreMode)}
-            isTheatreMode={isTheatreMode}
-          />
-        );
+        return null; // rendered below, so picture-in-picture can outlive the tab
 
       case 'editor':
         return (
@@ -267,6 +268,9 @@ function AppContent() {
               });
               setActiveTab('player');
             }}
+            fixGuideChannel={fixGuideChannel}
+            onFixGuideClose={() => setFixGuideChannel(null)}
+            onEpgMatch={handleEpgMatch}
           />
         );
 
@@ -318,6 +322,22 @@ function AppContent() {
       onEpgMatch={handleEpgMatch}
     >
       {renderActiveTabContent()}
+      {(activeTab === 'player' || watchPip) && (
+        <div hidden={activeTab !== 'player'}>
+          <WatchPage
+            active={activeTab === 'player'}
+            sessionId={sessionId}
+            selectedChannel={selectedChannel}
+            matchedChannels={matchedChannels}
+            backLabel={TAB_LABELS[watchReturnTab] || 'Back'}
+            onBack={() => setActiveTab(watchReturnTab || 'guide')}
+            onTune={handleChannelSelect}
+            onFixGuide={(channel) => { setFixGuideChannel(channel); setActiveTab('editor'); }}
+            onPipChange={setWatchPip}
+            onShow={() => setActiveTab('player')}
+          />
+        </div>
+      )}
     </AppLayout>
   );
 }

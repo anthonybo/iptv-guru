@@ -1,0 +1,6 @@
+LAYOUT FOR THIS COMP ("Max picture"): every section collapsed so the video wall fills about 90% of the screen.
+1. The top bar is collapsed to a slim 32px strip: the IPTV Guru mark at the left, a prominent search field "Find anything ⌘K" in the centre, a small "Presets ▾" button, and an expand chevron at the right.
+2. The left sidebar is collapsed to a thin edge tab on the far left with an expand chevron.
+3. The 2x2 wall of four live video tiles fills almost the entire screen with thin gutters.
+4. The lineup shelf is collapsed into a 40px bar along the bottom edge: "Live now · 12" with a red LIVE dot, four compact chips ("Rangers vs Bruins 2nd 8:41", "Celtics vs Heat 7:30 PM", "Avalanche vs Stars 9:00 PM", "UFC Fight Night"), and an expand chevron labelled "Show lineup".
+The collapsed edges stay clearly labelled and clickable, so the viewer can bring each section back independently.
