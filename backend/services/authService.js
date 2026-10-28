@@ -48,7 +48,7 @@ async function comparePassword(password, hashedPassword) {
  * @param {Object} user User object
  * @returns {string} JWT token
  */
-function generateToken(user) {
+function generateToken(user, { expiresIn = JWT_EXPIRES_IN } = {}) {
   try {
     const payload = {
       userId: user.id,
@@ -57,7 +57,7 @@ function generateToken(user) {
     };
 
     const token = jwt.sign(payload, JWT_SECRET, {
-      expiresIn: JWT_EXPIRES_IN
+      expiresIn
     });
 
     return token;
