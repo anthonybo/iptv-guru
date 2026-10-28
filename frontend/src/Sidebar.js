@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { UserBadge } from './components/AuthWrapper';
+import EpgSyncStatus from './components/EpgSyncStatus';
 
 /**
  * Sidebar — the global app navigation. Designed as a patchbay-style rail
@@ -188,6 +189,9 @@ const Sidebar = ({
           global app header used to host these; consolidating them here
           gives content pages 100% of the vertical viewport. */}
       <div className="flex-shrink-0 border-t border-slate-800/70 px-2 py-1.5 flex flex-col gap-1.5">
+        {/* Background TV-guide sync: spinner + step while it runs. */}
+        {user && <EpgSyncStatus variant={expanded ? 'row' : 'compact'} />}
+
         {/* User row — dropdown opens upward (top-left) since we're at
             the sidebar bottom. */}
         {user && (

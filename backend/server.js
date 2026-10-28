@@ -285,16 +285,16 @@ if (!fs.existsSync(chunksDir)) {
 // 2,679,469 programme objects. Six of those parses ran concurrently.
 //
 // Why it was pointless: every URL in EXTERNAL_EPG_URLS is already a subset of
-// config/epg_sources.json, which the 3AM cron (EPG_AUTO_REFRESH_CRON) ingests
-// into Postgres via epgParserService → xmltvParser.parseSinglePassStreaming.
+// config/epg_sources.json, which the background sync (workers/epgSync.js)
+// streams into Postgres.
 // That path flushes to the DB in batches and stays flat regardless of feed
 // size. Runtime EPG reads all go through epgQueryService against Postgres, and
 // the parsed programmes this path built were discarded by the caller — the only
 // artifact it left was a `<md5>_channels.json` cache that nothing but
 // loadSingleEpgSource itself ever read.
 //
-// If you need to force an EPG ingest outside the cron, POST to
-// /api/epg-refresh/source (single) or /api/epg-refresh/all (bulk).
+// To force an EPG ingest now, POST /api/epg-sync/run (or run
+// `node workers/epgSync.js` from backend/).
 
 // Add middleware to validate session IDs
 app.use(['/api/channels/:sessionId', '/api/channels/:sessionId/categories'], (req, res, next) => {
@@ -450,8 +450,11 @@ app.use('/api/m3u', m3uRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/iptv', iptvRoutes);
 app.use('/api/iptv', iptvSourcesRoutes); // Multi-IPTV source management
+app.use('/api/tv', require('./routes/tv')); // Pairing Guru Home (Fire TV) with an account
 app.use('/api/user-epg-sources', userEpgSourcesRoutes); // User EPG sources management
 app.use('/api/epg-refresh', epgRefreshRoutes); // EPG refresh management
+app.use('/api/epg-sync', require('./routes/epgSync')); // background EPG sync status + Update now
+app.use('/api/guide', require('./routes/guide')); // TV guide lineup + listings
 app.use('/api/live-events', liveEventsRoutes); // Live sports events management
 app.use('/api/multiview', multiviewRoutes); // Multiview streams management
 app.use('/api/favorites', favoritesRoutes); // Per-user channel favorites for fast multi-view tile fill
@@ -1161,37 +1164,12 @@ epgFinder.findAndExposeEpgData();
   }
 })();
 
-// Set up automatic EPG refresh schedule
+// EPG refresh runs in its own process, backend/workers/epgSync.js, started by
+// launchd every 30 minutes (~/Library/LaunchAgents/com.iptvguru.epgsync.plist)
+// and by "Update now" (/api/epg-sync/run). The old in-process 3 AM cron ran on
+// 2 of 8 days (the laptop sleeps at 3 AM and node-cron never catches up) and
+// imported 4M programmes in 1h41m; see workers/epgSync.js.
 const cron = require('node-cron');
-const { EPG_AUTO_REFRESH_ENABLED, EPG_AUTO_REFRESH_CRON } = require('./config/constants');
-const epgParserService = require('./services/epgParserService');
-const epgDatabaseService = require('./services/epgDatabaseService');
-
-if (EPG_AUTO_REFRESH_ENABLED) {
-  logger.info(`Setting up automatic EPG refresh schedule: ${EPG_AUTO_REFRESH_CRON}`);
-
-  cron.schedule(EPG_AUTO_REFRESH_CRON, async () => {
-    logger.info('Starting scheduled EPG refresh');
-
-    try {
-      const results = await epgParserService.parseAllSources({ force: true });
-
-      const successful = results.summary.successfulSources;
-      const total = results.summary.totalSources;
-      logger.info(`EPG refresh completed: ${successful}/${total} sources successful`);
-
-      // Log database stats after refresh
-      const stats = await epgDatabaseService.getStats();
-      logger.info(`Database now contains ${stats.sources} sources, ${stats.channels} channels, and ${stats.programs} programs`);
-    } catch (error) {
-      logger.error(`Scheduled EPG refresh failed: ${error.message}`);
-    }
-  });
-
-  logger.info('Automatic EPG refresh schedule configured successfully');
-} else {
-  logger.info('Automatic EPG refresh is disabled in configuration');
-}
 
 // Set up automatic live events refresh schedule
 // Run daily at 6 AM to fetch upcoming sports events
@@ -1217,6 +1195,14 @@ const runLiveEventsRefresh = async (trigger = 'scheduled') => {
 };
 
 cron.schedule('0 */3 * * *', () => runLiveEventsRefresh('cron'));
+
+// Per-game channel names (ESPN+ slots, PPV, league passes) are renamed by
+// providers daily; refresh just those categories on the best accounts until
+// enough are fresh to run four games with backups. Light by design: one
+// account at a time, a few small API calls each. See eventListingsRefresher.
+const eventListingsRefresher = require('./services/eventListingsRefresher');
+setTimeout(() => eventListingsRefresher.runCycle('startup'), 90 * 1000);
+cron.schedule('*/30 * * * *', () => eventListingsRefresher.runCycle('cron'));
 
 // Fire once at startup, after Postgres is ready (+ a short delay so other
 // services settle). Gating on dbReady avoids the upsert error flood when the

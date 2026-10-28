@@ -8,7 +8,12 @@
  * form). The data read was a few hundred pages. This table plans in
  * milliseconds and holds ~47k rows.
  *
- * Correctness: readers still filter on NOW(), so a rebuild that runs late can
+ * Times: epg_programs stores UTC in `timestamp without time zone` columns and
+ * the session runs in America/Phoenix, so every comparison uses NOW() AT TIME
+ * ZONE 'UTC'. Plain NOW() put this window 7 hours in the past (fixed
+ * 2026-10-27: 34,705 rows counted as on now, 1,370 really were).
+ *
+ * Correctness: readers still filter on the current time, so a rebuild that runs late can
  * only lose rows, never return a program that is not on. The window is 3h and
  * the rebuild runs every 5 minutes, so a missed run or two loses nothing.
  */
@@ -52,8 +57,8 @@ function refreshAiringNow() {
         `INSERT INTO epg_airing_now (channel_id, source_id, title, start_time, stop_time)
          SELECT channel_id, source_id, title, start_time, stop_time
            FROM epg_programs
-          WHERE stop_time > NOW()
-            AND start_time < NOW() + interval '${WINDOW}'`
+          WHERE stop_time > (NOW() AT TIME ZONE 'UTC')
+            AND start_time < (NOW() AT TIME ZONE 'UTC') + interval '${WINDOW}'`
       );
       const durationMs = Date.now() - started;
       await client.query(
@@ -92,8 +97,8 @@ async function getAiringTitles(tvgIds) {
     `SELECT DISTINCT ON (channel_id) channel_id, title
        FROM epg_airing_now
       WHERE channel_id = ANY($1)
-        AND start_time <= NOW()
-        AND stop_time > NOW()
+        AND start_time <= (NOW() AT TIME ZONE 'UTC')
+        AND stop_time > (NOW() AT TIME ZONE 'UTC')
       ORDER BY channel_id, start_time DESC`,
     [ids]
   );
