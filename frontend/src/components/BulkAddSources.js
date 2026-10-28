@@ -483,6 +483,9 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
   // each row owning its own interval.
   const [now, setNow] = useState(() => Date.now());
   const eventSourcesRef = useRef([]);
+  // Each row's live EventSource, so the watchdog below can close the one it fails.
+  const esByIdxRef = useRef({});
+  const serverDownSinceRef = useRef(null);
   const completedNotifiedRef = useRef(false);
   const queueRef = useRef({ pending: [], active: 0 });
 
@@ -528,6 +531,50 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
   const doneCount = entryStates.filter((s) => s.status === 'done').length;
   const failedCount = entryStates.filter((s) => s.status === 'failed').length;
   const activeCount = entryStates.filter((s) => s.status === 'queuing' || s.status === 'loading').length;
+  const entryStatesRef = useRef(entryStates);
+  entryStatesRef.current = entryStates;
+
+  // Watchdog. A load lives in the backend's memory, so a server restart or crash
+  // ends it without sending any event: the EventSource quietly reconnects and the
+  // row sat on "Stalled" forever. While loads run, ask the server every 10 s when
+  // it started (/api/health uptime); a load begun before that is gone. No server
+  // for a minute, or no progress for 10 minutes, also ends the row as failed, so
+  // it shows why and "Retry failed" can re-run it (retrying updates the source,
+  // it does not duplicate it).
+  useEffect(() => {
+    if (activeCount === 0) return undefined;
+    let cancelled = false;
+    const check = async () => {
+      let bootAt = null;
+      try {
+        const r = await fetch('/api/health', { cache: 'no-store' });
+        const d = await r.json();
+        bootAt = Date.parse(d.timestamp) - d.uptime * 1000;
+        serverDownSinceRef.current = null;
+      } catch (_err) {
+        if (serverDownSinceRef.current === null) serverDownSinceRef.current = Date.now();
+      }
+      if (cancelled) return;
+      const now = Date.now();
+      const downSince = serverDownSinceRef.current;
+      entryStatesRef.current.forEach((st, idx) => {
+        if (st.status !== 'loading' || !st.startedAt) return;
+        let error = null;
+        if (bootAt && st.startedAt < bootAt - 2000) {
+          error = 'The server restarted mid-load, so this import stopped. The account is fine: press Retry failed.';
+        } else if (downSince && now - downSince > 60000) {
+          error = 'Lost contact with the server for over a minute. Press Retry failed once it is back.';
+        } else if (now - (st.lastUpdatedAt || st.startedAt) > 10 * 60000) {
+          error = 'No progress for 10 minutes, so this load was stopped. Press Retry failed to try again.';
+        }
+        if (error) finalizeEntry(idx, esByIdxRef.current[idx], { status: 'failed', error, sessionId: st.sessionId });
+      });
+    };
+    check();
+    const id = setInterval(check, 10000);
+    return () => { cancelled = true; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeCount > 0]);
   const waitingCount = entryStates.filter((s) => s.status === 'pending').length;
   const allTerminal = phase === 'running' && entryStates.length > 0 && activeCount === 0 && waitingCount === 0;
 
@@ -659,6 +706,7 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
       return;
     }
     eventSourcesRef.current.push(es);
+    esByIdxRef.current[idx] = es;
 
     const safeParse = (raw) => {
       try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }

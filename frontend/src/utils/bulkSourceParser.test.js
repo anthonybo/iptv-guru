@@ -252,3 +252,41 @@ describe('parseBulkSources — decorated labels and split host/port', () => {
     expect(r.entries).toEqual([stalker('http://one.tv:8080/c/', '00:1A:79:00:00:AA')]);
   });
 });
+
+describe('parseBulkSources — account cards (Telegram style)', () => {
+  // Pasted 2026-10-27: small-capital labels, emoji bullets, SERVER after the credentials.
+  const card = (user, pass, server) => [
+    `├● 👑 ᴜꜱᴇʀ : ${user}`,
+    `├● 🔐 ᴘᴀꜱꜱ : ${pass}`,
+    '├● ✅ ꜱᴛᴀᴛᴜꜱ : Active',
+    '├● 📶 ᴀᴄᴛɪᴠᴇ : 2',
+    '├● 📡 ᴍᴀx   : 2',
+    '├● ⏰ ᴄʀᴇᴀᴛᴇᴅ    : 25/05/2025',
+    '├● 📅 ᴇxᴘɪʀᴀᴛɪᴏɴ : 27/05/2027',
+    `├● 🌐 ꜱᴇʀᴠᴇʀ : ${server}`,
+    '├● 🕰 ᴛɪᴍᴇᴢᴏɴᴇ : America/New_York',
+  ].join('\n');
+
+  it('reads small-capital labels with the server listed after the credentials', () => {
+    const r = clean(parseBulkSources(card('Pxhtmm833', 'Pxhtmm833', 'http://cards.example:80')));
+    expect(r.entries).toEqual([xtream('http://cards.example', 'Pxhtmm833', 'Pxhtmm833')]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('binds each card to its own server when several cards are pasted', () => {
+    const r = clean(parseBulkSources(`${card('a1', 'p1', 'http://one.tv:8080')}\n\n${card('b2', 'p2', 'http://two.tv:2095')}`));
+    expect(r.entries).toEqual([xtream('http://one.tv:8080', 'a1', 'p1'), xtream('http://two.tv:2095', 'b2', 'p2')]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('reads math-bold and fullwidth labels', () => {
+    const r = clean(parseBulkSources('𝐒𝐄𝐑𝐕𝐄𝐑: http://xt.tv:8080\n𝐔𝐒𝐄𝐑: bob\nＰＡＳＳ: secret'));
+    expect(r.entries).toEqual([xtream('http://xt.tv:8080', 'bob', 'secret')]);
+  });
+
+  it('still errors when no card names a server', () => {
+    const r = clean(parseBulkSources('ᴜꜱᴇʀ : bob\nᴘᴀꜱꜱ : secret'));
+    expect(r.entries).toEqual([]);
+    expect(r.errors).toHaveLength(1);
+  });
+});

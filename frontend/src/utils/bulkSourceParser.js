@@ -9,6 +9,22 @@ const PASSWORD_LABEL_RE = /\bpass(?:word)?\s*[:=]\s*([^\s|,]+)/i;
 
 const stripTrailingPunctuation = (value) => value.replace(/[.,;:)\]]+$/g, '');
 
+// Telegram/WhatsApp account cards style their labels with "fancy" letters:
+// small capitals ("ᴜꜱᴇʀ : x", "ꜱᴇʀᴠᴇʀ : http://…"), math bold or fullwidth.
+// None of those match /user/i, so a whole card parsed to nothing. Fold them to
+// ASCII before matching. Only those letter sets are touched, so an ordinary
+// password with other non-ASCII characters is left exactly as typed.
+const SMALL_CAPS = {
+  ᴀ: 'a', ʙ: 'b', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ꜰ: 'f', ɢ: 'g', ʜ: 'h', ɪ: 'i', ᴊ: 'j', ᴋ: 'k', ʟ: 'l', ᴍ: 'm',
+  ɴ: 'n', ᴏ: 'o', ᴘ: 'p', ꞯ: 'q', ʀ: 'r', ꜱ: 's', ᴛ: 't', ᴜ: 'u', ᴠ: 'v', ᴡ: 'w', ʏ: 'y', ᴢ: 'z',
+};
+const SMALL_CAPS_RE = new RegExp(`[${Object.keys(SMALL_CAPS).join('')}]`, 'gu');
+// Math alphanumerics (𝐔𝐒𝐄𝐑, 𝚄𝚂𝙴𝚁), fullwidth (ＵＳＥＲ), circled and squared letters.
+const STYLED_RE = /[\u{1D400}-\u{1D7FF}\uFF01-\uFF5E\u2460-\u24FF\u{1F130}-\u{1F189}]/gu;
+const foldStyled = (text) => text
+  .replace(SMALL_CAPS_RE, (c) => SMALL_CAPS[c])
+  .replace(STYLED_RE, (c) => c.normalize('NFKC'));
+
 const normalizeMac = (mac) => mac.toUpperCase();
 
 const extractUserPass = (line) => {
@@ -172,6 +188,12 @@ export const parseBulkSources = (rawText, options = {}) => {
   // A `Port:` line can appear either side of its `Host:` line, so remember it
   // and apply it whichever way round they come.
   let pendingPort = null;
+  // Account cards often list USER and PASS first and SERVER after them. A
+  // complete pair with no server yet waits here for the next server line.
+  // Once a paste has shown that layout, later pairs wait for THEIR server too
+  // rather than taking the previous card's.
+  let pendingCreds = []; // [{ username, password, line, text }]
+  let credsBeforeServer = false;
 
   const orphanReason = (kind) => (
     kind === 'username' ? 'Username without matching Password' : 'Password without matching Username'
@@ -185,8 +207,22 @@ export const parseBulkSources = (rawText, options = {}) => {
     entries.push(entry);
   };
 
-  // A portal just became known — bind every MAC that was waiting for one.
+  const addXtream = (server, username, password, raw) => {
+    const entry = { type: 'xtream', server, username, password, raw };
+    const key = dedupeKey(entry);
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push(entry);
+  };
+
+  // A portal just became known — bind every MAC and credential pair that was waiting for one.
   const flushPendingMacs = (portal) => {
+    if (pendingCreds.length && portal) {
+      const server = normalizeServer(portal);
+      pendingCreds.forEach(({ username, password, text }) => addXtream(server, username, password, text));
+      pendingCreds = [];
+      credsBeforeServer = true;
+    }
     if (!pendingMacs.length || !portal) return;
     const queued = pendingMacs;
     pendingMacs = [];
@@ -195,7 +231,7 @@ export const parseBulkSources = (rawText, options = {}) => {
 
   const lines = rawText.split(/\r?\n/);
   lines.forEach((originalLine, index) => {
-    const line = originalLine.trim();
+    const line = foldStyled(originalLine).trim();
     if (!line) return;
 
     const urlsInLine = extractUrls(line);
@@ -298,20 +334,11 @@ export const parseBulkSources = (rawText, options = {}) => {
           errors.push({ line: pendingHalf.line, text: pendingHalf.text, reason: orphanReason(pendingHalf.kind) });
           pendingHalf = null;
         }
-        if (!server) {
-          errors.push({
-            line: index + 1,
-            text: originalLine,
-            reason: 'Username/Password found without a server URL — add a "Portal: http://..." line above or set a default portal',
-          });
+        if (!inlineServer && (!server || credsBeforeServer)) {
+          pendingCreds.push({ username, password, line: index + 1, text: originalLine });
           return;
         }
-        const entry = { type: 'xtream', server, username, password, raw: originalLine };
-        const key = dedupeKey(entry);
-        if (!seen.has(key)) {
-          seen.add(key);
-          entries.push(entry);
-        }
+        addXtream(server, username, password, originalLine);
         return;
       }
 
@@ -353,6 +380,16 @@ export const parseBulkSources = (rawText, options = {}) => {
       flushPendingMacs(currentServerRaw);
       return;
     }
+  });
+
+  // Pairs whose card never named a server: the last server seen, else an error.
+  pendingCreds.forEach(({ username, password, line, text }) => {
+    if (currentServer) { addXtream(currentServer, username, password, text); return; }
+    errors.push({
+      line,
+      text,
+      reason: 'Username/Password found without a server URL — add a "Server: http://..." line or set a default portal',
+    });
   });
 
   // Any MACs still waiting never found a portal anywhere in the paste.
