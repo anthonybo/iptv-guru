@@ -134,12 +134,27 @@ function eventChannelMismatch(name, context = {}, bothTeamsNamed = false, ourTea
   if ((context.eventDates || context.otherTeamNames) && LOOP_CHANNEL_RE.test(name)) {
     return '24/7 loop channel';
   }
+  // A channel that says it is another sport ("NCAAF45: Georgia State at
+  // Kennesaw State" for a Georgia State college soccer game) is another game.
+  if (context.sportType && (context.eventDates || context.otherTeamNames)) {
+    const other = otherSportMarked(name, context.sportType);
+    if (other) return `${other} channel`;
+  }
   const eventDates = context.eventDates || [];
   if (eventDates.length > 0) {
     const dates = parseNameDates(name);
     if (dates.length > 0 && !dates[0].some((d) => eventDates.includes(d))) {
       return `dated ${dates[0].join(' or ')}`;
     }
+  }
+  // A dated per-game slot that names neither of our teams is another
+  // event's slot, even dated today: "ESPN+ 002: 10/21 08:00 GOOD MORNING"
+  // scored 300 on the ESPN+ carrier alone and was played for Cal Poly at
+  // UC Irvine after the two real slots' streams were dead. Undated network
+  // channels ("ESPN 2 FHD") are unaffected.
+  // Both sides named, even by city ("Tampa Bay vs Vegas @ Oct 21"), is ours.
+  if ((context.eventDates || context.otherTeamNames) && ourTeamNamed === false && !bothTeamsNamed && parseNameDates(name).length > 0) {
+    return 'dated slot for another event';
   }
   // A channel that names a matchup with neither of our teams in it is a
   // different game, whatever league: "(16:00) - Villarreal vs Real Betis -
@@ -200,8 +215,10 @@ const LEAGUE_SPORT = {
 const SPORT_KEYWORDS = {
   soccer: ['soccer', 'futbol', 'fussball'],
   hockey: ['hockey', 'nhl'],
-  basketball: ['basketball', 'nba', 'wnba'],
-  football: ['nfl', 'gridiron'],
+  // Not "NCAAM"/"NCAAW": providers use them for every men's/women's college
+  // sport ("NCAAM Soccer: Georgia State vs Old Dominion").
+  basketball: ['basketball', 'nba', 'wnba', 'ncaab', 'cbb'],
+  football: ['nfl', 'gridiron', 'ncaaf', 'cfb', 'college football'],
   baseball: ['baseball', 'mlb'],
   volleyball: ['volleyball', 'beach volleyball', 'volley'],
   lacrosse: ['lacrosse'],
@@ -216,6 +233,24 @@ const SPORT_KEYWORDS = {
   gymnastics: ['gymnastics'],
   wrestling: ['wwe', 'aew', 'wrestling']
 };
+
+// The other sport a channel name marks itself as, or null. Markers may run
+// straight into a slot number: "NCAAF45", "NBA12".
+function otherSportMarked(name, sportType) {
+  const target = String(sportType || '').toLowerCase();
+  if (!target) return null;
+  const scrubbed = scrub(name);
+  for (const [sport, keywords] of Object.entries(SPORT_KEYWORDS)) {
+    // "Field Hockey" is not a hockey game's rival, and a sport is never
+    // rejected for its own words.
+    if (sport === target || target.includes(sport) || keywords.some((k) => target.includes(k))) continue;
+    for (const kw of keywords) {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}(?![a-z])`, 'i').test(scrubbed)) return sport;
+    }
+  }
+  return null;
+}
 
 function normalizeLeague(leagueName) {
   if (!leagueName) return null;

@@ -823,6 +823,82 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
 // Names longer than this stay out of iptv_channel_names and its expansion
 // index (migration 056): a btree entry is capped near 2.7kB, and one oversize
 // key would fail the insert. Real channel names average 24 bytes.
+/**
+ * Replace only some categories of one source's channels: the event-listings
+ * refresher re-fetches a source's sports/event categories (per-game channels
+ * the provider renames daily) without the TRUNCATE+COPY of its whole list.
+ * Rows in other categories are untouched. Same save slot as saveChannels, so
+ * it never runs beside a full save, and the search copy and distinct-name
+ * table are kept in step for the replaced categories.
+ *
+ * @param {number} sourceId
+ * @param {string[]} groupTitles  categories being replaced (all of them, even
+ *                                ones that came back empty)
+ * @param {object[]} channels     rows in saveChannels' shape
+ * @returns {{ saved: number, removed: number }}
+ */
+async function replaceChannelGroups(sourceId, groupTitles, channels) {
+    if (!Array.isArray(groupTitles) || groupTitles.length === 0) return { saved: 0, removed: 0 };
+    await _acquireSaveSlot();
+    try {
+        await ensureChannelsPartition(sourceId);
+        const partitionName = `iptv_channels_p_${parseInt(sourceId, 10)}`;
+        const seen = new Set();
+        const rows = (channels || []).filter((c) => c && c.id && c.name && !seen.has(c.id) && seen.add(c.id));
+        let removed = 0;
+        await transaction(async (client) => {
+            await client.query('SET LOCAL statement_timeout = 120000');
+            const del = await client.query(
+                `DELETE FROM ${partitionName} WHERE group_title = ANY($1::text[])`,
+                [groupTitles]
+            );
+            removed = del.rowCount;
+            const COLS = 14;
+            for (let i = 0; i < rows.length; i += 500) {
+                const chunk = rows.slice(i, i + 500);
+                const params = [];
+                const values = chunk.map((c, j) => {
+                    const g = c.groupTitle || c.group_title || '';
+                    params.push(
+                        c.id, parseInt(sourceId, 10), c.name, c.url, c.logo || '', c.category || g,
+                        c.tvgId || c.tvg_id || '', c.tvgName || c.tvg_name || c.name || '', g,
+                        c.source_type, c.source_username, c.source_password, c.source_url, c.source_mac
+                    );
+                    const b = j * COLS;
+                    return `(${Array.from({ length: COLS }, (_, k) => `$${b + k + 1}`).join(', ')})`;
+                });
+                await client.query(
+                    `INSERT INTO ${partitionName} (
+                        channel_id, source_id, name, stream_url, logo_url, category,
+                        tvg_id, tvg_name, group_title, source_type, source_username,
+                        source_password, source_url, source_mac
+                    ) VALUES ${values.join(', ')}
+                    ON CONFLICT DO NOTHING`,
+                    params
+                );
+            }
+            await client.query(
+                `DELETE FROM iptv_channels_search WHERE source_id = $1 AND group_title = ANY($2::text[])`,
+                [sourceId, groupTitles]
+            );
+            await client.query(
+                `INSERT INTO iptv_channels_search
+                     (source_id, channel_id, user_id, name, logo_url, stream_url, tvg_id, group_title)
+                 SELECT c.source_id, c.channel_id, s.user_id, c.name, c.logo_url, c.stream_url,
+                        c.tvg_id, c.group_title
+                   FROM ${partitionName} c
+                   JOIN iptv_sources s ON s.id = c.source_id
+                  WHERE c.group_title = ANY($1::text[])`,
+                [groupTitles]
+            );
+        });
+        await addChannelNames(sourceId);
+        return { saved: rows.length, removed };
+    } finally {
+        _releaseSaveSlot();
+    }
+}
+
 const CHANNEL_NAME_MAX_BYTES = 2000;
 
 /**
@@ -1176,6 +1252,7 @@ module.exports = {
 
     // Channels
     saveChannels,
+    replaceChannelGroups,
     getChannelsForSession,
     getChannelById,
     getAlternateFeeds,

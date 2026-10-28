@@ -12,6 +12,7 @@ import {
   TrendingModal,
   AllGamesModal,
   StreamFeedsDrawer,
+  LineupShelf,
   BreakingModal,
   YouTubeModal,
   BroadcasterCoverageModal,
@@ -26,6 +27,8 @@ import {
   OPLiveFeedPanel
 } from './components/MultiView';
 import LiveScoresTicker from './components/LiveScoresTicker';
+import { useMultiViewChrome } from './hooks/multiview/useMultiViewChrome';
+import { useTodaySlate, readNdjson, isLinearStation } from './components/MultiView/slateData';
 
 // Behavior hooks that own self-contained slices of this page. Keeps the
 // component focused on rendering + wiring.
@@ -62,7 +65,16 @@ import useYouTubeFavorites from './hooks/multiview/useYouTubeFavorites';
  * live in a hover OSD inside each StreamCell.
  */
 const MultiViewPage = ({ sessionId }) => {
-  const { isTheatreMode, setIsTheatreMode } = useAppContext();
+  const { isTheatreMode, setIsTheatreMode, showSidebar, setShowSidebar } = useAppContext();
+  // How much room each section of chrome takes (rail, top bar, Lineup
+  // shelf), each collapsible on its own or all at once.
+  const chrome = useMultiViewChrome({ showSidebar, setShowSidebar });
+  // Today's slate feeds both the Lineup shelf and the tiles' score lines.
+  const slate = useTodaySlate({ enabled: !isTheatreMode });
+  const slateEventsById = useMemo(
+    () => new Map((slate.events || []).map((e) => [e.event_id, e])),
+    [slate.events]
+  );
   const [layout, setLayout] = useState({ columns: 1, rows: 1 });
 
   // ─── Persistent local state (layout mode, autofill prefs) ──────────
@@ -778,6 +790,51 @@ const MultiViewPage = ({ sessionId }) => {
     [searchByName]
   );
 
+  // The Lineup shelf's Play: every way of finding the game, in order, with
+  // each stage reported to the card's stepper.
+  //   1. search   channels named for the game (TV guide first, then names)
+  //   2. refresh  if nothing was found: re-fetch the game's carrier
+  //               categories on the best accounts (per-game slots are
+  //               renamed daily), then search again
+  //   3. station  the broadcaster's own channel, when it is a real network
+  //               (ESPN, beIN Sports…), not a streaming service
+  const onShelfPlay = useCallback(async (event, signal, onProgress) => {
+    const stage = (name, extra = {}) => onProgress?.({ phase: 'stage', stage: name, ...extra });
+    const won = (r) => r === true || Boolean(r?.success);
+    stage('search');
+    let result = await handleTickerEventClick(event, { signal, onProgress, quiet: true });
+    if (won(result) || result?.cancelled || signal?.aborted) return result;
+
+    stage('refresh');
+    try {
+      const token = localStorage.getItem('auth_token') || sessionStorage.getItem('token') || localStorage.getItem('token');
+      const resp = await fetch('/api/live-events/event-listings/refresh-for-event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, Accept: 'application/x-ndjson' },
+        body: JSON.stringify({ eventId: event.event_id, broadcasts: event.broadcasts || [] }),
+        signal
+      });
+      const done = resp.ok ? await readNdjson(resp, (m) => onProgress?.(m)) : null;
+      if (done?.refreshed > 0 && !signal?.aborted) {
+        stage('search', { retry: true });
+        result = await handleTickerEventClick(event, { signal, onProgress, quiet: true });
+        if (won(result) || result?.cancelled || signal?.aborted) return result;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return { success: false, cancelled: true };
+    }
+
+    for (const station of (event.broadcasts || []).filter(isLinearStation)) {
+      if (signal?.aborted) return { success: false, cancelled: true };
+      stage('station', { via: station });
+      if (await searchByName(station, { mode: 'brand', signal, quiet: true })) {
+        return { success: true, channelName: station };
+      }
+    }
+    showToast(`No working stream for ${event.away_team && event.home_team ? `${event.away_team} vs ${event.home_team}` : event.event_name || 'this game'}`, 'error');
+    return result && typeof result === 'object' ? { ...result, success: false } : { success: false };
+  }, [handleTickerEventClick, searchByName]);
+
   // Breaking-events modal hands back a pre-resolved channel object:
   //   { id, sourceId, name, url, sourceType, sourceName, logo, ... }
   // — or, when a hint has no catalog match, an unresolved pick with
@@ -1015,11 +1072,27 @@ const MultiViewPage = ({ sessionId }) => {
   const dockWidth = panels.minimizedPanels.length > 0 ? 48 : 0;
 
   return (
-    <div className="flex h-screen bg-slate-950 overflow-hidden">
+    <div className="flex h-screen overflow-hidden" style={{ background: '#0e0f12' }}>
       {/* Left rail — page-scoped controls. Hidden in theatre mode for
           true distraction-free viewing. */}
-      {!isTheatreMode && (
+      {!isTheatreMode && chrome.rail !== 'open' && (
+        <button
+          type="button"
+          onClick={chrome.toggleRail}
+          title="Show tools"
+          aria-label="Show tools"
+          className="group flex-shrink-0 w-7 h-full flex flex-col items-center justify-center gap-2 border-r text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50 transition-colors"
+          style={{ background: '#0e0f12', borderColor: 'rgba(255,255,255,0.08)' }}
+        >
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
+          </svg>
+          <span className="text-[11px] font-semibold" style={{ writingMode: 'vertical-rl' }}>Tools</span>
+        </button>
+      )}
+      {!isTheatreMode && chrome.rail === 'open' && (
         <MultiViewRail
+          onCollapse={chrome.toggleRail}
           onSearch={openSearch}
           onAutoFill={() => handleAutoFill(null, null)}
           onOpenPicker={openPickerEmpty}
@@ -1082,6 +1155,11 @@ const MultiViewPage = ({ sessionId }) => {
             searchStatus={searchStatus}
             onCancelSearch={cancelSearch}
             onOpenPalette={palette.open}
+            mode={chrome.topBar}
+            onToggleCollapse={chrome.toggleTopBar}
+            collapsedAll={chrome.collapsedAll}
+            onCollapseAll={chrome.collapseAll}
+            onRestoreAll={chrome.restoreAll}
           />
         )}
 
@@ -1114,6 +1192,7 @@ const MultiViewPage = ({ sessionId }) => {
             onFindDifferentGame={handleFindDifferentGame}
             onAlternateSources={openPickerForStreamPanel}
             onShowFeeds={openFeedsPanel}
+            slateEventsById={slateEventsById}
             onBlacklist={addToBlacklist}
             onRemove={removeStream}
             isFavorited={(sourceId, id) =>
@@ -1132,6 +1211,24 @@ const MultiViewPage = ({ sessionId }) => {
             onQualityDetected={onQualityDetected}
           />
         </div>
+
+        {/* LINEUP SHELF — today's live games, what starts soon and your
+            favorites under the wall; collapses to one row or a thin bar. */}
+        {!isTheatreMode && (
+          <div style={{ paddingRight: `${dockWidth}px` }} className="flex-shrink-0">
+            <LineupShelf
+              mode={chrome.shelf}
+              onModeChange={chrome.setShelf}
+              events={slate.events}
+              favorites={mergedFavorites}
+              streams={streams}
+              onPlayEvent={onShelfPlay}
+              onPlayFavorite={handlePlayFavorite}
+              onOpenSlate={openAllGamesPanel}
+              onOpenFavorites={openFavoritesPanel}
+            />
+          </div>
+        )}
 
         {/* ── Drawer panels ────────────────────────────────────────
             All drawers mount inside this content column (left edge =

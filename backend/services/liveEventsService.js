@@ -50,11 +50,11 @@ async function refreshLiveEvents() {
                         source, broadcasts, canonical_id, sources,
                         is_live, home_score, away_score, status_type,
                         game_clock, game_status, scores_updated_at,
-                        updated_at
+                        updated_at, team_art
                     )
                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                             $13, $14, $15, $16, $17, $18, CURRENT_TIMESTAMP,
-                            CURRENT_TIMESTAMP)
+                            CURRENT_TIMESTAMP, $19)
                     ON CONFLICT (event_id) DO UPDATE SET
                         event_name = EXCLUDED.event_name,
                         sport_type = EXCLUDED.sport_type,
@@ -85,6 +85,8 @@ async function refreshLiveEvents() {
                         status_type = EXCLUDED.status_type,
                         game_clock = EXCLUDED.game_clock,
                         game_status = EXCLUDED.game_status,
+                        -- Sticky like broadcasts: a refresh without art keeps it.
+                        team_art = COALESCE(EXCLUDED.team_art, live_events.team_art),
                         scores_updated_at = CURRENT_TIMESTAMP,
                         updated_at = CURRENT_TIMESTAMP
                 `, [
@@ -106,6 +108,7 @@ async function refreshLiveEvents() {
                     e.statusType ?? null,
                     e.gameClock ?? null,
                     e.gameStatus ?? null,
+                    e.teamArt ? JSON.stringify(e.teamArt) : null,
                 ]);
                 stored++;
             } catch (err) {

@@ -148,7 +148,7 @@ export function useStreamSearch({ streams, autoFillSettings }) {
         showToast('Failed to add channel to Multi-View', 'error');
         return false;
       }
-      showToast(terminal?.message || terminal?.error || 'No working channel found', 'error');
+      if (!opts.quiet) showToast(terminal?.message || terminal?.error || 'No working channel found', 'error');
       return false;
     } catch (error) {
       // AbortError = user clicked Cancel; that's not a real failure

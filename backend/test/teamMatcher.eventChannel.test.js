@@ -139,3 +139,61 @@ test('a channel naming a different matchup is rejected; our matchup and linear f
   // Free-form searches are unaffected.
   assert.strictEqual(eventChannelMismatch('(13:30) - Torino vs Roma - ESPN 2', {}), null);
 });
+
+// 2026-10-21: a Georgia State at Old Dominion college SOCCER click tested
+// "NCAAF45: Georgia State at Kennesaw State 7pm | ESPN+" (college football):
+// one of our teams plus the ESPN+ carrier scored 250, and NCAA men's soccer
+// has no league team list, so the other-team rule had nothing to go on. A
+// channel that says it is another sport is another game.
+const georgiaState = { full: ['georgia state'], mascot: [], abbr: [], short: [], manual: [], city: [] };
+const oldDominion = { full: ['old dominion'], mascot: [], abbr: [], short: [], manual: [], city: [] };
+const collegeSoccer = {
+  sportType: 'Soccer',
+  leagueName: "NCAA Men's Soccer",
+  broadcasterTerms: ['ESPN+'],
+  eventConfirmed: true,
+  eventDates: ['10/21'],
+  otherTeamNames: []
+};
+
+test('a channel marked as another sport is a different game, digits after the marker included', () => {
+  assert.match(eventChannelMismatch('NCAAF45: Georgia State at Kennesaw State 7pm | ESPN+', collegeSoccer, false, true) || '', /football/);
+  assert.match(eventChannelMismatch('NCAAF 45: Georgia State at Kennesaw State', collegeSoccer, false, true) || '', /football/);
+  const r = matchChannel({ name: 'NCAAF45: Georgia State at Kennesaw State 7pm | ESPN+', currentProgramTitle: null }, oldDominion, georgiaState, collegeSoccer);
+  assert.ok(r.score < 0, `scored ${r.score}`);
+});
+
+test('the same sport, or no sport marker, is not rejected for it', () => {
+  assert.strictEqual(eventChannelMismatch('NCAA Soccer: Georgia State at Old Dominion | ESPN+ 12', collegeSoccer, true, true), null);
+  assert.strictEqual(eventChannelMismatch('ESPN+ 12: Georgia State at Old Dominion', collegeSoccer, true, true), null);
+  // "NCAAM" is men's college anything, not basketball (2026-10-21: this
+  // rejected the right channel for the same game).
+  assert.strictEqual(eventChannelMismatch('NCAAM Soccer: Georgia State vs Old Dominion @ Oct 21 6:00 PM :ESPN+  22', collegeSoccer, true, true), null);
+  const right = matchChannel({ name: 'NCAAM Soccer: Georgia State vs Old Dominion @ Oct 21 6:00 PM :ESPN+  22', currentProgramTitle: null }, oldDominion, georgiaState, collegeSoccer);
+  assert.ok(right.score >= 100, `scored ${right.score}`);
+  // "Field Hockey" names its own sport with the hockey word.
+  assert.strictEqual(eventChannelMismatch('Big Ten Field Hockey: Iowa vs Maryland', { ...collegeSoccer, sportType: 'Field Hockey' }, true, true), null);
+  assert.strictEqual(eventChannelMismatch('NFL 07: Bears vs Packers', { ...collegeSoccer, sportType: 'Football' }, true, true), null);
+  // A free-form search (no event context) is never sport-filtered.
+  assert.strictEqual(eventChannelMismatch('NCAAF45: Georgia State at Kennesaw State', {}, false, true), null);
+});
+
+// 2026-10-21: Cal Poly at UC Irvine. The two real channels ranked first (750)
+// but their streams were dead, and the search went on to play
+// "ESPN+ 002: 10/21 08:00 GOOD MORNING", which scored 300 on the ESPN+
+// carrier alone and was airing an NFL replay. A dated per-game slot that names
+// neither of our teams is another event's slot.
+const ucIrvine = { full: ['uc irvine'], mascot: [], abbr: [], short: [], manual: [], city: [] };
+const calPoly = { full: ['cal poly'], mascot: [], abbr: [], short: [], manual: [], city: [] };
+test('a dated per-game slot that names neither team is another event', () => {
+  for (const name of ['ESPN+ 002: 10/21 08:00 GOOD MORNING (GOOD MORNING )', 'ESPN+ 026: 10/21 17:00 NCAA : ACC NETWORK PODCAST (ACC NETWORK PODCAST)', 'ESPN+ 018: 10/21 14:00 COLLEGE LIVE (COLLEGE LIVE)']) {
+    const r = matchChannel({ name, currentProgramTitle: null }, ucIrvine, calPoly, collegeSoccer);
+    assert.ok(r.score < 0, `${name} scored ${r.score}`);
+  }
+  for (const name of ['ESPN+ 085: 10/21 21:00 CAL POLY VS UC IRVINE', 'NCAAM Soccer: Cal Poly vs UC Irvine @ Oct 21 9:00 PM :ESPN+  52']) {
+    const r = matchChannel({ name, currentProgramTitle: null }, ucIrvine, calPoly, collegeSoccer);
+    assert.ok(r.score >= 100, `${name} scored ${r.score}`);
+  }
+  // An undated network channel still stands on the carrier: "ESPN2 HD".
+  assert.strictEqual(eventChannelMismatch('US : ESPN 2 FHD', collegeSoccer, false, false), null);
+});

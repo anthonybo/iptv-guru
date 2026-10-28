@@ -9,6 +9,7 @@ export { default as TrendingModal } from './TrendingModal';
 export { default as BreakingModal } from './BreakingModal';
 export { default as AllGamesModal } from './AllGamesModal';
 export { default as StreamFeedsDrawer } from './StreamFeedsDrawer';
+export { default as LineupShelf } from './LineupShelf';
 export { default as YouTubeModal } from './YouTubeModal';
 export { default as BroadcasterCoverageModal } from './BroadcasterCoverageModal';
 export { default as ChannelPickerModal } from './ChannelPickerModal';

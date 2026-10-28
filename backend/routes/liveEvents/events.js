@@ -22,6 +22,92 @@ const aiChannelMatcher = require('../../services/ai/aiChannelMatcher');
  * Returns the same shape as updateAllScores so the client can show
  * how many games are live right now.
  */
+// ─── Event listings (per-game channel names) ──────────────────────────
+// See services/eventListingsRefresher.js. Status for the UI, and the
+// just-in-time refresh Play runs when nothing is named for today's game.
+const eventListingsRefresher = require('../../services/eventListingsRefresher');
+
+router.get('/event-listings/status', async (req, res) => {
+  try {
+    res.json({ success: true, ...(await eventListingsRefresher.status(req.user?.id || null)) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/event-listings/details', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  try {
+    res.json({ success: true, ...(await eventListingsRefresher.details(userId)) });
+  } catch (err) {
+    logger.error(`[EventListings] details failed: ${err.message}`);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Top up now: queue stale providers until the target is met (ignores pause).
+router.post('/event-listings/run', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  eventListingsRefresher.runCycle('manual', { userId, force: true }).catch((err) => logger.error(`[EventListings] manual run: ${err.message}`));
+  res.json({ success: true, started: true });
+});
+
+// Refresh one provider now, at the front of the queue.
+router.post('/event-listings/refresh-provider', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  const host = String(req.body?.host || '').trim().toLowerCase();
+  if (!host) return res.status(400).json({ success: false, error: 'host required' });
+  res.json({ success: true, queued: eventListingsRefresher.refreshProviderNow(userId, host) });
+});
+
+router.get('/event-listings/categories', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  try {
+    res.json({ success: true, ...(await eventListingsRefresher.categoryCatalog(userId)) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.put('/event-listings/settings', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  try {
+    const settings = await eventListingsRefresher.saveSettings(userId, req.body || {});
+    // Raising the target or adding categories should act now, not in 30 min.
+    eventListingsRefresher.runCycle('settings', { userId }).catch((err) => logger.error(`[EventListings] settings run: ${err.message}`));
+    res.json({ success: true, settings });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/event-listings/refresh-for-event', async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, error: 'Authentication required' });
+  const { eventId = null, broadcasts: hinted = [] } = req.body || {};
+  try {
+    let broadcasts = Array.isArray(hinted) ? hinted : [];
+    if (eventId && broadcasts.length === 0) {
+      const r = await postgresService.query('SELECT broadcasts FROM live_events WHERE event_id = $1', [eventId]);
+      broadcasts = r.rows[0]?.broadcasts || [];
+    }
+    res.setHeader('Content-Type', 'application/x-ndjson');
+    const write = (o) => { try { res.write(`${JSON.stringify(o)}\n`); } catch (_) { /* client gone */ } };
+    const result = await eventListingsRefresher.refreshForEvent({ userId, broadcasts, onProgress: write });
+    write({ phase: 'done', success: true, ...result });
+    res.end();
+  } catch (err) {
+    logger.error(`[EventListings] refresh-for-event failed: ${err.message}`);
+    if (!res.headersSent) return res.status(500).json({ success: false, error: err.message });
+    try { res.write(`${JSON.stringify({ phase: 'done', success: false, error: err.message })}\n`); res.end(); } catch (_) { /* gone */ }
+  }
+});
+
 router.post('/refresh-scores', async (req, res) => {
   try {
     if (!req.user?.id) {
@@ -271,13 +357,23 @@ router.get('/today', async (req, res) => {
         event_id, event_name, sport_type, league_name,
         home_team, away_team, event_start, event_end,
         home_score, away_score, game_status, game_clock,
-        status_type, is_live, broadcasts
+        status_type, is_live, broadcasts,
+        -- The winning row may come from a source without team art; borrow
+        -- it from any other row for the same canonical game.
+        COALESCE(team_art, (
+          SELECT l2.team_art FROM live_events l2
+          WHERE deduped.canonical_id IS NOT NULL
+            AND l2.canonical_id = deduped.canonical_id
+            AND l2.team_art IS NOT NULL
+          LIMIT 1
+        )) AS team_art
       FROM (
         SELECT DISTINCT ON (COALESCE(canonical_id, event_id))
           event_id, event_name, sport_type, league_name,
           home_team, away_team, event_start, event_end,
           home_score, away_score, game_status, game_clock,
-          status_type, is_live, broadcasts, scores_updated_at
+          status_type, is_live, broadcasts, scores_updated_at,
+          canonical_id, team_art
         FROM live_events
         WHERE (event_start >= $1 AND event_start <= $2)
            -- Also include anything currently live, even if it started

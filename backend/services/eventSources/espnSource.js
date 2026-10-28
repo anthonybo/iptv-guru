@@ -252,6 +252,20 @@ function normaliseEvent(event, sportKey, leagueDisplayName) {
 
     const sportType = getSportDisplayName(sportKey);
 
+    // Team marks for the lineup UI. ESPN gives colours as bare hex.
+    const art = (c) => {
+        const t = c?.team;
+        if (!t || !(t.logo || t.color)) return null;
+        return {
+            logo: t.logo || null,
+            color: t.color ? `#${t.color}` : null,
+            alt: t.alternateColor ? `#${t.alternateColor}` : null,
+            abbr: t.abbreviation || null,
+        };
+    };
+    const homeArt = art(homeTeam);
+    const awayArt = art(awayTeam);
+
     return {
         sourceEventId: `espn_${event.id}`,
         // Don't compute canonicalKey for events with Unknown teams
@@ -277,6 +291,7 @@ function normaliseEvent(event, sportKey, leagueDisplayName) {
         statusType: competition?.status?.type?.name || null,
         gameClock: competition?.status?.type?.shortDetail || null,
         gameStatus: competition?.status?.type?.description || null,
+        teamArt: homeArt || awayArt ? { home: homeArt, away: awayArt } : null,
     };
 }
 

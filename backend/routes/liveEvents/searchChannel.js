@@ -534,6 +534,24 @@ router.post('/search-channel', async (req, res) => {
     // Leading ASC sort key: 0 (live) before 1 (offline).
     orderParams.push('%OFFLINE%');
     const offlineExpr = `(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN 1 ELSE 0 END)`;
+    // Names dated for the game's day go first. Per-game slots keep their old
+    // names for days ("… Old Dominion (2026-09-13)"), and those score as
+    // well as today's on team words, so without this the batch budget is
+    // spent on yesterday's games before today's slot is reached.
+    let todayExpr = '0';
+    if (eventStart) {
+      const d = new Date(eventStart);
+      const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'short', day: 'numeric' })
+        .formatToParts(d).map((p) => [p.type, p.value]));
+      const mm = String(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'numeric' }).format(d));
+      const pad = (v) => String(v).padStart(2, '0');
+      const patterns = [
+        `%${parts.month} ${parts.day}%`, `%${parts.day} ${parts.month}%`,
+        `%${mm}/${parts.day}%`, `%${parts.year}-${pad(mm)}-${pad(parts.day)}%`
+      ];
+      const ors = patterns.map((pat) => { orderParams.push(pat); return `c.name ILIKE $${baseQueryParams.length + orderParams.length}`; });
+      todayExpr = `(CASE WHEN ${ors.join(' OR ')} THEN 1 ELSE 0 END)`;
+    }
     if (homeTeam) {
       orderParams.push(`%${escapeLike(homeTeam)}%`);
       orderTerms.push(`(CASE WHEN c.name ILIKE $${baseQueryParams.length + orderParams.length} THEN 30 ELSE 0 END)`);
@@ -971,7 +989,7 @@ router.post('/search-channel', async (req, res) => {
       // named gets tried early instead of whichever sorts first by name.
       const { rows } = await postgresService.query(`
         SELECT name FROM (
-          SELECT c.name, ${offlineExpr} AS off, ${scoreExpr} AS sc, ${carrierGroupExpr} AS carrier
+          SELECT c.name, ${offlineExpr} AS off, ${todayExpr} AS td, ${scoreExpr} AS sc, ${carrierGroupExpr} AS carrier
           FROM iptv_channel_names c
           WHERE c.user_id = $1
             AND (${channelConditions})
@@ -979,8 +997,8 @@ router.post('/search-channel', async (req, res) => {
             ${brandModeNoiseExclusion}
             AND ${blacklistConditions}
         ) n
-        ORDER BY off ASC, sc DESC,
-                 ROW_NUMBER() OVER (PARTITION BY off, sc, carrier ORDER BY name), name
+        ORDER BY off ASC, td DESC, sc DESC,
+                 ROW_NUMBER() OVER (PARTITION BY off, td, sc, carrier ORDER BY name), name
         LIMIT ${NAME_PAGE} OFFSET ${namesOffset}
       `, baseQueryParams);
       namesOffset += rows.length;
@@ -1011,7 +1029,8 @@ router.post('/search-channel', async (req, res) => {
           s.url as source_url,
           s.username as source_username,
           s.password as source_password,
-          s.mac_address as source_mac
+          s.mac_address as source_mac,
+          s.event_refresh_at
         FROM iptv_channels_search c
         JOIN iptv_sources s ON c.source_id = s.id
         WHERE c.user_id = $1
@@ -1025,6 +1044,9 @@ router.post('/search-channel', async (req, res) => {
       return rows
         .sort((a, b) =>
           (rank.get(a.name) - rank.get(b.name)) ||
+          // Among copies of one name, the account whose event listings were
+          // refreshed most recently first: its slot is likeliest current.
+          ((b.event_refresh_at ? new Date(b.event_refresh_at).getTime() : 0) - (a.event_refresh_at ? new Date(a.event_refresh_at).getTime() : 0)) ||
           (a.source_id - b.source_id) ||
           String(a.id).localeCompare(String(b.id)))
         .filter((r) => {

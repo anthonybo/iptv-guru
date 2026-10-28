@@ -3,6 +3,7 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import IPTVPlayer from '../../IPTVPlayer';
 import TileOSD from './TileOSD';
+import TileScoreline from './TileScoreline';
 import AdBreakChip from './AdBreakChip';
 
 /**
@@ -46,6 +47,7 @@ const StreamCellInner = memo(({
   onFindDifferentGame,
   onAlternateSources,
   onShowFeeds,
+  liveEvent,
   onStreamDead,
   onBlacklist,
   onRemove,
@@ -109,6 +111,9 @@ const StreamCellInner = memo(({
           onMinimize={onMinimize}
         />
       )}
+
+      {/* Score line for a tile playing a game on today's slate. */}
+      {!isMinimized && liveEvent && <TileScoreline event={liveEvent} channelName={stream.name} />}
 
       {/* Video Player */}
       <div className="h-full w-full">
@@ -176,6 +181,7 @@ export const SortableStreamCell = ({
   onFindDifferentGame,
   onAlternateSources,
   onShowFeeds,
+  liveEvent,
   onStreamDead,
   onBlacklist,
   onRemove,
@@ -229,6 +235,7 @@ export const SortableStreamCell = ({
         onFindDifferentGame={onFindDifferentGame}
         onAlternateSources={onAlternateSources}
         onShowFeeds={onShowFeeds}
+        liveEvent={liveEvent}
         onStreamDead={onStreamDead}
         onBlacklist={onBlacklist}
         onRemove={onRemove}

@@ -23,12 +23,49 @@ const SPORTS_CONFIG = SPORTS_TO_FETCH;
 let updateInterval = null;
 let isUpdating = false;
 
-// Adaptive polling - slow down when no live games
-let currentIntervalMs = 30000;
-const FAST_INTERVAL_MS = 30000;  // 30 seconds when games are live
-const SLOW_INTERVAL_MS = 300000; // 5 minutes when no games are live
-let consecutiveNoLiveGames = 0;
-const SLOW_DOWN_THRESHOLD = 3; // Switch to slow mode after 3 updates with no live games
+// Polling by need. ESPN blocks the whole home connection (403, for the TV
+// too) when hammered, and polling all 129 leagues every 30 s was ~258
+// requests a minute. Each 30 s cycle now asks only the HOT leagues: a game
+// in progress, starting within 20 min, or inside its window without a final
+// (so a game is seen going live, and its final score is caught). Every other
+// league is still asked every 10 min, a slice of 7 per cycle in turn rather
+// than one burst, which also notices a game whose stored start was wrong. A 403/429 stops the cycle and pauses all ESPN calls,
+// doubling 2 min up to 30. The state lives in a temp file, so a nodemon
+// restart does not set off a fresh 129-league burst.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const SWEEP_MS = 10 * 60 * 1000;
+const CYCLE_MS = 30 * 1000;
+const POLL_STATE_FILE = path.join(os.tmpdir(), 'iptvguru-espn-poll.json');
+// Hot leagues are asked for the dates of their games on now: an undated
+// league scoreboard can jump to the next matchday while tonight's games are
+// still being played, and their finals never arrive (Liga MX stayed
+// "Halftime, live" for an hour that way). One date per request: ESPN returns
+// no events at all for a range (dates=A-B). Tournaments (golf, tennis,
+// racing) keep the undated feed, which is the current event.
+const UNDATED_SPORTS = new Set(['golf', 'tennis', 'racing']);
+
+function readPollState() {
+  try { return JSON.parse(fs.readFileSync(POLL_STATE_FILE, 'utf8')); } catch { return { sweepIndex: 0, blockedUntil: 0, blockMs: 0 }; }
+}
+function writePollState(state) {
+  try { fs.writeFileSync(POLL_STATE_FILE, JSON.stringify(state)); } catch (e) { logger.debug(`[Scores] poll state not saved: ${e.message}`); }
+}
+
+/** League name (SPORTS_TO_FETCH .name) -> ESPN dates (US Eastern, YYYYMMDD) of its games on now, or about to be. */
+async function hotLeagueDates() {
+  const { rows } = await postgresService.query(`
+    SELECT league_name, array_agg(DISTINCT to_char(event_start AT TIME ZONE 'America/New_York', 'YYYYMMDD')) AS dates
+    FROM live_events
+    WHERE event_id LIKE 'espn\\_%'
+      AND event_start <= NOW() + INTERVAL '20 minutes'
+      AND (is_live = TRUE OR event_end >= NOW() - INTERVAL '30 minutes')
+      AND COALESCE(status_type, '') !~ 'FINAL|FULL_TIME|PLAY_COMPLETE|POSTPONED|CANCEL'
+    GROUP BY league_name
+  `);
+  return new Map(rows.map((r) => [r.league_name, r.dates]));
+}
 
 /**
  * Parse ESPN status to user-friendly format
@@ -82,12 +119,13 @@ function parseGameStatus(status, competition) {
  * @param {string} league - League code
  * @returns {Promise<Array>} Array of score updates
  */
-async function fetchScoresFromESPN(sport, league) {
+async function fetchScoresFromESPN(sport, league, date = null) {
   try {
     // Match liveEventsService — boxing/wrestling have no league segment.
-    const url = league
+    const base = league
       ? `${ESPN_BASE_URL}/${sport}/${league}/scoreboard`
       : `${ESPN_BASE_URL}/${sport}/scoreboard`;
+    const url = date && !UNDATED_SPORTS.has(sport) ? `${base}?limit=300&dates=${date}` : base;
 
     const response = await axios.get(url, { timeout: 8000 });
 
@@ -98,6 +136,23 @@ async function fetchScoresFromESPN(sport, league) {
     const scoreUpdates = [];
 
     for (const event of response.data.events) {
+      // Tennis: the event is a whole tournament, its matches nested in groupings.
+      // It is live while a match is on, not for the whole week of its dates.
+      if (!event.competitions && Array.isArray(event.groupings)) {
+        const matches = event.groupings.flatMap((g) => g.competitions || []);
+        const on = matches.filter((c) => c.status?.type?.state === 'in').length;
+        const over = matches.length > 0 && matches.every((c) => c.status?.type?.state === 'post');
+        scoreUpdates.push({
+          eventId: `espn_${event.id}`,
+          homeScore: null,
+          awayScore: null,
+          gameStatus: on ? 'In Progress' : over ? 'Final' : 'Between matches',
+          gameClock: on ? `${on} match${on === 1 ? '' : 'es'} on` : '',
+          statusType: on ? 'STATUS_IN_PROGRESS' : over ? 'STATUS_FINAL' : 'STATUS_SCHEDULED',
+          isLive: on > 0
+        });
+        continue;
+      }
       const competition = event.competitions?.[0];
       if (!competition) continue;
 
@@ -123,6 +178,8 @@ async function fetchScoresFromESPN(sport, league) {
 
     return scoreUpdates;
   } catch (error) {
+    // Blocked: the caller stops asking anything.
+    if (error.response?.status === 403 || error.response?.status === 429) return null;
     // Only log errors for non-404s (some leagues may not have active games)
     if (error.response?.status !== 404) {
       logger.debug(`Error fetching scores for ${sport}/${league}:`, error.message);
@@ -146,15 +203,47 @@ async function updateAllScores() {
   const startTime = Date.now();
 
   try {
-    // Fetch scores for all sports in parallel (batched to avoid overwhelming ESPN)
+    // Hot leagues plus the next slice of the rest; nothing while blocked.
     const allUpdates = [];
+    const state = readPollState();
+    const now = Date.now();
+    let toAsk = [];
+    const sliceSize = Math.ceil(SPORTS_CONFIG.length / (SWEEP_MS / CYCLE_MS));
+    const sliceStart = (state.sweepIndex || 0) % SPORTS_CONFIG.length;
+    if (now < state.blockedUntil) {
+      logger.debug(`[Scores] ESPN blocked us; asking nothing for ${Math.round((state.blockedUntil - now) / 1000)}s more`);
+    } else {
+      // Hot: one request per date of its live games. Slice: the undated feed,
+      // which is how upcoming games and wrong start times are noticed.
+      const hot = await hotLeagueDates();
+      const slice = new Set(SPORTS_CONFIG.slice(sliceStart, sliceStart + sliceSize));
+      for (const s of SPORTS_CONFIG) {
+        const dates = hot.get(s.name);
+        if (dates && !UNDATED_SPORTS.has(s.sport)) for (const date of dates) toAsk.push({ ...s, date });
+        if (slice.has(s) && !(dates && UNDATED_SPORTS.has(s.sport))) toAsk.push(s);
+        else if (dates && UNDATED_SPORTS.has(s.sport)) toAsk.push(s);
+      }
+    }
+    let asked = 0;
+    let blocked = false;
     const batchSize = 5;
-    for (let i = 0; i < SPORTS_CONFIG.length; i += batchSize) {
-      const batch = SPORTS_CONFIG.slice(i, i + batchSize);
+    for (let i = 0; i < toAsk.length && !blocked; i += batchSize) {
+      const batch = toAsk.slice(i, i + batchSize);
       const results = await Promise.all(
-        batch.map(({ sport, league }) => fetchScoresFromESPN(sport, league))
+        batch.map(({ sport, league, date }) => fetchScoresFromESPN(sport, league, date))
       );
-      for (const scoreUpdates of results) allUpdates.push(...scoreUpdates);
+      asked += batch.length;
+      for (const scoreUpdates of results) {
+        if (scoreUpdates === null) blocked = true;
+        else allUpdates.push(...scoreUpdates);
+      }
+    }
+    if (blocked) {
+      const blockMs = Math.min(Math.max((state.blockMs || 0) * 2, 2 * 60 * 1000), 30 * 60 * 1000);
+      writePollState({ ...state, blockedUntil: Date.now() + blockMs, blockMs });
+      logger.warn(`[Scores] ESPN returned 403/429 after ${asked} leagues; pausing all ESPN calls for ${blockMs / 60000} min`);
+    } else if (toAsk.length > 0) {
+      writePollState({ sweepIndex: (sliceStart + sliceSize) % SPORTS_CONFIG.length, blockedUntil: 0, blockMs: 0 });
     }
 
     // Single batched UPDATE instead of one query per event. Previously
@@ -220,7 +309,10 @@ async function updateAllScores() {
       const reconResult = await postgresService.query(`
         UPDATE live_events le
         SET is_live = (
-              NOW() >= le.event_start
+              -- A tennis tournament is live only while ESPN shows a match on
+              -- (set above); its dates span a week of mostly no play.
+              le.sport_type <> 'Tennis'
+              AND NOW() >= le.event_start
               AND NOW() <= le.event_end
               AND COALESCE(le.status_type, '') NOT IN
                   ('STATUS_FINAL','STATUS_FULL_TIME','STATUS_PLAY_COMPLETE','STATUS_POSTPONED','STATUS_CANCELED','STATUS_SUSPENDED')
@@ -259,24 +351,7 @@ async function updateAllScores() {
     }
 
     const duration = Date.now() - startTime;
-    logger.info(`Scores updated: ${totalUpdated} events, ${liveGames} live games (${windowLive} via time-window) (${duration}ms)`);
-
-    // Adaptive polling: adjust interval based on whether there are live games
-    if (liveGames > 0) {
-      consecutiveNoLiveGames = 0;
-      if (currentIntervalMs !== FAST_INTERVAL_MS) {
-        currentIntervalMs = FAST_INTERVAL_MS;
-        restartWithNewInterval();
-        logger.info(`[Scores] Live games detected, switching to fast polling (${FAST_INTERVAL_MS/1000}s)`);
-      }
-    } else {
-      consecutiveNoLiveGames++;
-      if (consecutiveNoLiveGames >= SLOW_DOWN_THRESHOLD && currentIntervalMs !== SLOW_INTERVAL_MS) {
-        currentIntervalMs = SLOW_INTERVAL_MS;
-        restartWithNewInterval();
-        logger.info(`[Scores] No live games, switching to slow polling (${SLOW_INTERVAL_MS/1000}s)`);
-      }
-    }
+    logger.info(`Scores updated: ${totalUpdated} events, ${liveGames} live games (${windowLive} via time-window); asked ESPN ${asked} time(s) (${duration}ms)`);
 
     return {
       success: true,
@@ -292,19 +367,6 @@ async function updateAllScores() {
     };
   } finally {
     isUpdating = false;
-  }
-}
-
-/**
- * Restart the background updates with a new interval
- * Used for adaptive polling
- */
-function restartWithNewInterval() {
-  if (updateInterval) {
-    clearInterval(updateInterval);
-    updateInterval = setInterval(() => {
-      updateAllScores();
-    }, currentIntervalMs);
   }
 }
 

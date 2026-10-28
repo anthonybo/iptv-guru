@@ -107,8 +107,8 @@ async function findChannelsByEpg({
     WITH airing AS (
       SELECT DISTINCT ON (channel_id) channel_id, title, start_time
         FROM epg_airing_now
-       WHERE start_time <= NOW()
-         AND stop_time  >  NOW()
+       WHERE start_time <= (NOW() AT TIME ZONE 'UTC')   -- times are UTC; the session is Phoenix
+         AND stop_time  >  (NOW() AT TIME ZONE 'UTC')
          AND title ~* $1
          AND title ~* $2
        ORDER BY channel_id, start_time DESC

@@ -115,6 +115,15 @@ const TileOSD = ({
           title={stream.sourceType || 'source'}
         />
 
+        {stream.sourceType !== 'youtube' && (
+          <span
+            className="flex-shrink-0 inline-flex items-center px-1 rounded-sm text-[8.5px] font-bold uppercase tracking-wider text-white leading-[14px]"
+            style={{ background: '#e50914' }}
+          >
+            Live
+          </span>
+        )}
+
         {stream.logo && (
           <img
             src={stream.logo}
@@ -133,7 +142,7 @@ const TileOSD = ({
 
         {qualityLabel && (
           <span
-            className="flex-shrink-0 inline-flex items-center px-1 py-px rounded-sm font-mono text-[9px] tracking-[0.06em] text-slate-300 bg-white/[0.05] ring-1 ring-white/10 leading-none tabular-nums"
+            className="flex-shrink-0 inline-flex items-center px-1 py-px rounded-sm text-[9.5px] font-medium text-zinc-300 bg-white/[0.05] ring-1 ring-white/10 leading-none tabular-nums"
             title={quality?.resolution ? `${quality.resolution} (detected)` : undefined}
           >
             {qualityLabel}
@@ -151,7 +160,7 @@ const TileOSD = ({
             listeners — buttons stay clickable. Volume + overflow
             popovers open DOWNWARD into the video area so they don't
             get clipped at the top of the tile. */}
-        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md bg-slate-950/55 backdrop-blur-sm ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
+        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100 transition-opacity duration-200 bg-zinc-950/55 backdrop-blur-sm ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
           <VolumeControl
             isMuted={isMuted}
             volume={volume}

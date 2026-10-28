@@ -106,15 +106,15 @@ const FAVSTRIP_STYLES = `
 @keyframes favstrip-folder-glow {
   0%, 100% {
     box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.55),
-      0 0 0 3px rgba(251, 191, 36, 0.12),
-      0 6px 18px -6px rgba(251, 191, 36, 0.35);
+      0 0 0 1px rgba(255, 255, 255, 0.55),
+      0 0 0 3px rgba(255, 255, 255, 0.12),
+      0 6px 18px -6px rgba(255, 255, 255, 0.35);
   }
   50% {
     box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.85),
-      0 0 0 4px rgba(251, 191, 36, 0.18),
-      0 8px 22px -6px rgba(251, 191, 36, 0.50);
+      0 0 0 1px rgba(255, 255, 255, 0.85),
+      0 0 0 4px rgba(255, 255, 255, 0.18),
+      0 8px 22px -6px rgba(255, 255, 255, 0.50);
   }
 }
 @keyframes favstrip-popover-in {
@@ -122,9 +122,9 @@ const FAVSTRIP_STYLES = `
   to   { opacity: 1; transform: translateY(0)    scaleY(1);    transform-origin: top; }
 }
 @keyframes favstrip-merge-flash {
-  0%   { transform: scale(1);    background-color: rgba(251, 191, 36, 0); }
-  40%  { transform: scale(1.025); background-color: rgba(251, 191, 36, 0.14); }
-  100% { transform: scale(1);    background-color: rgba(251, 191, 36, 0); }
+  0%   { transform: scale(1);    background-color: rgba(255, 255, 255, 0); }
+  40%  { transform: scale(1.025); background-color: rgba(255, 255, 255, 0.14); }
+  100% { transform: scale(1);    background-color: rgba(255, 255, 255, 0); }
 }
 @keyframes favstrip-stripes {
   from { background-position: 0 0; }
@@ -133,8 +133,8 @@ const FAVSTRIP_STYLES = `
 .favstrip-stripes {
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(251, 191, 36, 0.06) 0px,
-    rgba(251, 191, 36, 0.06) 2px,
+    rgba(255, 255, 255, 0.06) 0px,
+    rgba(255, 255, 255, 0.06) 2px,
     transparent 2px,
     transparent 4px
   );
@@ -153,11 +153,11 @@ if (typeof document !== 'undefined' && !document.getElementById('favstrip-styles
 
 const railFor = (type) => {
   switch (type) {
-    case 'xtream':  return 'from-sky-400 to-blue-500';
-    case 'stalker': return 'from-violet-400 to-purple-500';
-    case 'm3u':     return 'from-emerald-400 to-teal-500';
+    case 'xtream':  return 'from-white/20 to-blue-500';
+    case 'stalker': return 'from-white/20 to-purple-500';
+    case 'm3u':     return 'from-white/20 to-white/20';
     case 'youtube': return 'from-rose-400 to-red-500';
-    default:        return 'from-slate-500 to-slate-600';
+    default:        return 'from-zinc-500 to-zinc-600';
   }
 };
 
@@ -872,16 +872,16 @@ const Chip = React.forwardRef(function Chip({
         'transition-[transform,background-color,box-shadow,opacity] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
         // State styles
         isLive
-          ? 'bg-emerald-500/[0.08] ring-1 ring-emerald-500/30 cursor-default'
+          ? 'bg-white/[0.08] ring-1 ring-white/30 cursor-default'
           : isPlaying
-          ? 'bg-amber-500/[0.10] ring-1 ring-amber-400/40 cursor-wait'
+          ? 'bg-white/[0.10] ring-1 ring-white/40 cursor-wait'
           : isRemoving
           ? 'opacity-40 cursor-not-allowed'
-          : 'bg-slate-900/70 ring-1 ring-slate-800/80 hover:ring-amber-500/30 hover:bg-slate-900 hover:-translate-y-px',
+          : 'bg-zinc-900/70 ring-1 ring-zinc-800/80 hover:ring-white/30 hover:bg-zinc-900 hover:-translate-y-px',
         // Drag source: ghosted in place
         isDragSource && 'opacity-30',
         // Drag hovered: amber outline + faint amber wash
-        isDragHovered && '!ring-amber-400/70 !bg-amber-500/[0.12] scale-[1.02]',
+        isDragHovered && '!ring-white/70 !bg-white/[0.12] scale-[1.02]',
         // Dim other chips while a drag is in flight to focus attention
         anyDragging && !isDragSource && !isDragHovered && 'opacity-60'
       ].filter(Boolean).join(' ')}
@@ -892,17 +892,17 @@ const Chip = React.forwardRef(function Chip({
         aria-hidden
         className={`relative w-[2px] flex-shrink-0 self-stretch -ml-1.5 bg-gradient-to-b ${
           isLive
-            ? 'from-emerald-300 to-emerald-500'
+            ? 'from-white/20 to-white/20'
             : isPlaying
-            ? 'from-amber-300 to-amber-500'
+            ? 'from-white/20 to-white/20'
             : isDragHovered
-            ? 'from-amber-300 to-amber-500'
+            ? 'from-white/20 to-white/20'
             : `${railClass} opacity-60 group-hover/chip:opacity-100`
         } transition-opacity duration-150`}
       />
 
       {/* Logo */}
-      <div className="relative flex-shrink-0 w-4 h-4 rounded-sm overflow-hidden bg-slate-800 ring-1 ring-slate-700/60">
+      <div className="relative flex-shrink-0 w-4 h-4 rounded-sm overflow-hidden bg-zinc-800 ring-1 ring-zinc-700/60">
         {fav.logo ? (
           <img
             src={fav.logo}
@@ -912,35 +912,35 @@ const Chip = React.forwardRef(function Chip({
             draggable={false}
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center text-slate-500 font-mono text-[7px] uppercase">
+          <div className="w-full h-full flex items-center justify-center text-zinc-500 text-[7px] uppercase">
             {(fav.name?.[0] || '?').toUpperCase()}
           </div>
         )}
       </div>
 
       {/* Name */}
-      <span className="text-[11px] font-semibold text-slate-100 truncate min-w-0 flex-shrink leading-none">
+      <span className="text-[11px] font-semibold text-zinc-100 truncate min-w-0 flex-shrink leading-none">
         {fav.name}
       </span>
 
       {/* Drag-hover "merge into folder" hint — appears in place of
           the play icon when a drag is hovering this chip. */}
       {isDragHovered ? (
-        <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.14em] text-amber-200 leading-none font-mono">
+        <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.04em] text-zinc-100 leading-none">
           + GRP
         </span>
       ) : isLive ? (
-        <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.12em] text-emerald-200 border border-emerald-500/30 bg-emerald-500/10 leading-none font-mono">
+        <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.04em] text-zinc-100 border border-white/30 bg-white/10 leading-none">
           #{tileSlot}
         </span>
       ) : isPlaying ? (
-        <svg className="flex-shrink-0 w-2.5 h-2.5 animate-spin text-amber-300" fill="none" viewBox="0 0 24 24">
+        <svg className="flex-shrink-0 w-2.5 h-2.5 animate-spin text-zinc-200" fill="none" viewBox="0 0 24 24">
           <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
           <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
         </svg>
       ) : (
         <svg
-          className="flex-shrink-0 w-3 h-3 text-amber-300/70 group-hover/chip:text-amber-200 transition-colors"
+          className="flex-shrink-0 w-3 h-3 text-zinc-200 group-hover/chip:text-zinc-100 transition-colors"
           fill="currentColor" viewBox="0 0 24 24"
           aria-hidden
         >
@@ -955,7 +955,7 @@ const Chip = React.forwardRef(function Chip({
           tabIndex={-1}
           onClick={(e) => { e.stopPropagation(); onRemove?.(); }}
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-0 right-0 opacity-0 group-hover/chip:opacity-100 transition flex items-center justify-center w-3.5 h-3.5 rounded-bl-md bg-slate-950/90 text-slate-500 hover:text-rose-300"
+          className="absolute top-0 right-0 opacity-0 group-hover/chip:opacity-100 transition flex items-center justify-center w-3.5 h-3.5 rounded-bl-md bg-zinc-950/90 text-zinc-500 hover:text-rose-300"
           title="Remove from presets"
         >
           <svg className="w-2 h-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1003,7 +1003,7 @@ const FolderChip = ({
   const uniformSourceType = sourceTypes.size === 1 ? [...sourceTypes][0] : null;
   const railClass = uniformSourceType
     ? railFor(uniformSourceType)
-    : 'from-amber-300 to-amber-500';
+    : 'from-white/20 to-white/20';
 
   // Primary logo: first child's. Folder badge is the count.
   const primaryLogo = members[0]?.logo;
@@ -1061,12 +1061,12 @@ const FolderChip = ({
           These are the visual signal "this is a stack". */}
       <span
         aria-hidden
-        className="absolute inset-0 rounded-md bg-slate-900/40 ring-1 ring-slate-800/70 pointer-events-none"
+        className="absolute inset-0 rounded-md bg-zinc-900/40 ring-1 ring-zinc-800/70 pointer-events-none"
         style={{ transform: 'translate(3px, 1px)', zIndex: 0 }}
       />
       <span
         aria-hidden
-        className="absolute inset-0 rounded-md bg-slate-900/55 ring-1 ring-slate-800/80 pointer-events-none"
+        className="absolute inset-0 rounded-md bg-zinc-900/55 ring-1 ring-zinc-800/80 pointer-events-none"
         style={{ transform: 'translate(1.5px, 0.5px)', zIndex: 0 }}
       />
 
@@ -1076,10 +1076,10 @@ const FolderChip = ({
           'relative h-full flex items-stretch rounded-md overflow-hidden',
           'transition-[transform,background-color,box-shadow,opacity] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
           isDragHovered
-            ? 'bg-amber-500/[0.10] ring-1 ring-amber-400/70 scale-[1.02]'
+            ? 'bg-white/[0.10] ring-1 ring-white/70 scale-[1.02]'
             : isOpen
-            ? 'bg-slate-900 ring-1 ring-amber-400/40 -translate-y-px'
-            : 'bg-slate-900/85 ring-1 ring-slate-800/80 hover:ring-amber-500/30 hover:bg-slate-900 hover:-translate-y-px',
+            ? 'bg-zinc-900 ring-1 ring-white/40 -translate-y-px'
+            : 'bg-zinc-900/85 ring-1 ring-zinc-800/80 hover:ring-white/30 hover:bg-zinc-900 hover:-translate-y-px',
           anyDragging && !isDragHovered && 'opacity-60'
         ].filter(Boolean).join(' ')}
         style={{
@@ -1096,7 +1096,7 @@ const FolderChip = ({
           aria-hidden
           className={`relative w-[2px] flex-shrink-0 self-stretch bg-gradient-to-b ${
             isOpen || isDragHovered
-              ? 'from-amber-300 to-amber-500'
+              ? 'from-white/20 to-white/20'
               : `${railClass} opacity-70 group-hover/folder:opacity-100`
           } transition-opacity duration-150`}
         />
@@ -1109,7 +1109,7 @@ const FolderChip = ({
           className="flex-1 min-w-0 inline-flex items-center gap-1.5 px-1.5 text-left"
         >
           {/* Logo (with a tiny corner notch indicating stack) */}
-          <div className="relative flex-shrink-0 w-4 h-4 rounded-sm overflow-hidden bg-slate-800 ring-1 ring-slate-700/60">
+          <div className="relative flex-shrink-0 w-4 h-4 rounded-sm overflow-hidden bg-zinc-800 ring-1 ring-zinc-700/60">
             {primaryLogo ? (
               <img
                 src={primaryLogo}
@@ -1119,14 +1119,14 @@ const FolderChip = ({
                 draggable={false}
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-slate-500 font-mono text-[7px] uppercase">
+              <div className="w-full h-full flex items-center justify-center text-zinc-500 text-[7px] uppercase">
                 {primaryFallback}
               </div>
             )}
             {/* Stack-corner notch — tiny amber slash on top-right */}
             <span
               aria-hidden
-              className="absolute top-0 right-0 w-[5px] h-[5px] bg-amber-400/80"
+              className="absolute top-0 right-0 w-[5px] h-[5px] bg-white/80"
               style={{ clipPath: 'polygon(100% 0, 100% 100%, 0 0)' }}
             />
           </div>
@@ -1140,7 +1140,7 @@ const FolderChip = ({
             />
           ) : (
             <span
-              className="text-[11px] font-semibold text-slate-100 truncate min-w-0 flex-shrink leading-none"
+              className="text-[11px] font-semibold text-zinc-100 truncate min-w-0 flex-shrink leading-none"
               onDoubleClick={(e) => { e.stopPropagation(); onRequestRename?.(); }}
             >
               {folder.name}
@@ -1149,12 +1149,12 @@ const FolderChip = ({
 
           {/* Drag-hover hint — replaces the count when something can be merged */}
           {isDragHovered ? (
-            <span className="flex-shrink-0 inline-flex items-center px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.16em] text-amber-200 leading-none font-mono">
+            <span className="flex-shrink-0 inline-flex items-center px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.04em] text-zinc-100 leading-none">
               + ADD
             </span>
           ) : (
             <span
-              className="flex-shrink-0 font-mono text-[9.5px] tabular-nums tracking-[0.08em] text-amber-200/85 leading-none"
+              className="flex-shrink-0 text-[9.5px] tabular-nums tracking-[0.08em] text-zinc-100 leading-none"
               title={`${count} channel${count === 1 ? '' : 's'} in this preset`}
             >
               [&nbsp;{String(count).padStart(2, '0')}&nbsp;]
@@ -1171,8 +1171,8 @@ const FolderChip = ({
             'flex-shrink-0 inline-flex items-center justify-center w-5 h-full border-l',
             'transition-colors duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
             isOpen
-              ? 'border-amber-500/30 text-amber-200 bg-amber-500/[0.08]'
-              : 'border-slate-800/80 text-slate-400 hover:text-amber-200 hover:bg-slate-800/60'
+              ? 'border-white/30 text-zinc-100 bg-white/[0.08]'
+              : 'border-zinc-800/80 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
           ].join(' ')}
         >
           <svg
@@ -1225,7 +1225,7 @@ const FolderRenameInput = ({ initial, onCommit, onCancel }) => {
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       maxLength={60}
-      className="min-w-0 flex-1 bg-slate-950/60 ring-1 ring-amber-400/50 rounded-sm px-1 text-[11px] font-semibold text-amber-100 leading-none caret-amber-300 focus:outline-none focus:ring-amber-400 placeholder:text-slate-600"
+      className="min-w-0 flex-1 bg-zinc-950/60 ring-1 ring-white/50 rounded-sm px-1 text-[11px] font-semibold text-zinc-100 leading-none caret-amber-300 focus:outline-none focus:ring-white/20 placeholder:text-zinc-600"
       style={{ fontFamily: 'inherit' }}
     />
   );
@@ -1321,7 +1321,7 @@ const FolderPopover = ({
       ref={popoverRef}
       role="dialog"
       aria-label={`${folder.name} preset folder`}
-      className="fixed z-[2000] w-[360px] rounded-lg bg-slate-950/95 ring-1 ring-amber-500/25 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.7),0_0_0_1px_rgba(15,23,42,0.6)] backdrop-blur-sm overflow-hidden"
+      className="fixed z-[2000] w-[360px] rounded-lg bg-zinc-950/95 ring-1 ring-white/25 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.7),0_0_0_1px_rgba(15,23,42,0.6)] backdrop-blur-sm overflow-hidden"
       style={{
         top: position.top,
         left: position.left,
@@ -1329,9 +1329,9 @@ const FolderPopover = ({
       }}
     >
       {/* Header */}
-      <div className="flex items-center gap-2 px-3 h-9 border-b border-slate-800/80 bg-slate-900/60">
+      <div className="flex items-center gap-2 px-3 h-9 border-b border-zinc-800/80 bg-zinc-900/60">
         {/* Folder marker — small bracketed glyph */}
-        <span className="font-mono text-[9.5px] uppercase tracking-[0.22em] text-amber-300/80">
+        <span className="text-[9.5px] uppercase tracking-[0.04em] text-zinc-200">
           [GRP]
         </span>
         {/* Name (editable) */}
@@ -1345,16 +1345,16 @@ const FolderPopover = ({
           <button
             type="button"
             onClick={() => setRenaming(true)}
-            className="flex-1 min-w-0 truncate text-left text-[12px] font-semibold text-slate-100 hover:text-amber-100 transition-colors"
+            className="flex-1 min-w-0 truncate text-left text-[12px] font-semibold text-zinc-100 hover:text-zinc-100 transition-colors"
             title="Click to rename"
           >
             {folder.name}
           </button>
         )}
         {/* Count */}
-        <span className="font-mono text-[10px] tabular-nums tracking-[0.12em] text-amber-200/85">
+        <span className="text-[10px] tabular-nums tracking-[0.04em] text-zinc-100">
           {String(members.length).padStart(2, '0')}
-          <span className="text-slate-600 ml-1">CH</span>
+          <span className="text-zinc-600 ml-1">CH</span>
         </span>
         {/* Delete */}
         <button
@@ -1363,7 +1363,7 @@ const FolderPopover = ({
             if (members.length > 0 && !window.confirm(`Delete folder "${folder.name}"? Its ${members.length} preset${members.length === 1 ? '' : 's'} will return to the strip.`)) return;
             await onDeleteFolder?.();
           }}
-          className="ml-1 flex-shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 transition"
+          className="ml-1 flex-shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition"
           title="Delete folder (presets keep, ungroup)"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -1374,7 +1374,7 @@ const FolderPopover = ({
         <button
           type="button"
           onClick={onClose}
-          className="flex-shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 transition"
+          className="flex-shrink-0 inline-flex items-center justify-center w-5 h-5 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition"
           title="Close"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2.4} viewBox="0 0 24 24">
@@ -1385,7 +1385,7 @@ const FolderPopover = ({
 
       {/* Body — child list */}
       {members.length === 0 ? (
-        <div className="px-3 py-6 text-center font-mono text-[10px] uppercase tracking-[0.18em] text-slate-600">
+        <div className="px-3 py-6 text-center text-[10px] uppercase tracking-[0.04em] text-zinc-600">
           No channels in this folder
         </div>
       ) : (
@@ -1421,9 +1421,9 @@ const FolderPopover = ({
       )}
 
       {/* Footer hint */}
-      <div className="flex items-center justify-between gap-2 px-3 h-7 border-t border-slate-800/80 bg-slate-900/40 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-600">
+      <div className="flex items-center justify-between gap-2 px-3 h-7 border-t border-zinc-800/80 bg-zinc-900/40 text-[9px] uppercase tracking-[0.04em] text-zinc-600">
         <span>Drag row → rail to remove from folder</span>
-        <span className="tabular-nums text-slate-700">
+        <span className="tabular-nums text-zinc-700">
           Esc · close
         </span>
       </div>
@@ -1452,10 +1452,10 @@ const PopoverRow = ({
           'group/row relative flex items-center gap-2 mx-1 px-2 h-8 rounded-md',
           'transition-[background-color,box-shadow,opacity] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
           isLive
-            ? 'bg-emerald-500/[0.07] ring-1 ring-emerald-500/25'
+            ? 'bg-white/[0.07] ring-1 ring-white/25'
             : isPlaying
-            ? 'bg-amber-500/[0.10] ring-1 ring-amber-400/35'
-            : 'bg-slate-900/40 hover:bg-slate-900/80 ring-1 ring-transparent hover:ring-slate-800',
+            ? 'bg-white/[0.10] ring-1 ring-white/35'
+            : 'bg-zinc-900/40 hover:bg-zinc-900/80 ring-1 ring-transparent hover:ring-zinc-800',
           isDragSource && 'opacity-30'
         ].filter(Boolean).join(' ')}
         draggable={!isLive && !disabled}
@@ -1467,14 +1467,14 @@ const PopoverRow = ({
           aria-hidden
           className={`w-[2px] h-full flex-shrink-0 -ml-2 bg-gradient-to-b ${
             isLive
-              ? 'from-emerald-300 to-emerald-500'
+              ? 'from-white/20 to-white/20'
               : isPlaying
-              ? 'from-amber-300 to-amber-500'
+              ? 'from-white/20 to-white/20'
               : `${railClass} opacity-70 group-hover/row:opacity-100`
           } transition-opacity`}
         />
         {/* Logo */}
-        <div className="relative flex-shrink-0 w-5 h-5 rounded-sm overflow-hidden bg-slate-800 ring-1 ring-slate-700/60">
+        <div className="relative flex-shrink-0 w-5 h-5 rounded-sm overflow-hidden bg-zinc-800 ring-1 ring-zinc-700/60">
           {fav.logo ? (
             <img
               src={fav.logo}
@@ -1484,7 +1484,7 @@ const PopoverRow = ({
               draggable={false}
             />
           ) : (
-            <div className="w-full h-full flex items-center justify-center text-slate-500 font-mono text-[8px] uppercase">
+            <div className="w-full h-full flex items-center justify-center text-zinc-500 text-[8px] uppercase">
               {(fav.name?.[0] || '?').toUpperCase()}
             </div>
           )}
@@ -1497,27 +1497,27 @@ const PopoverRow = ({
           title={isLive ? `Playing in tile ${tileSlot}` : `Play ${fav.name}`}
           className="flex-1 min-w-0 flex flex-col items-start text-left disabled:cursor-default"
         >
-          <span className="text-[11.5px] font-semibold text-slate-100 truncate w-full leading-tight">
+          <span className="text-[11.5px] font-semibold text-zinc-100 truncate w-full leading-tight">
             {fav.name}
           </span>
-          <span className="font-mono text-[8.5px] uppercase tracking-[0.12em] text-slate-500 truncate w-full leading-tight">
+          <span className="text-[8.5px] uppercase tracking-[0.04em] text-zinc-500 truncate w-full leading-tight">
             {subtitle}{host ? ` · ${host}` : ''}
           </span>
         </button>
 
         {/* Live badge or play affordance */}
         {isLive ? (
-          <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.12em] text-emerald-200 border border-emerald-500/30 bg-emerald-500/10 leading-none font-mono">
+          <span className="flex-shrink-0 inline-flex items-center gap-0.5 px-1 py-px rounded text-[8.5px] font-bold uppercase tracking-[0.04em] text-zinc-100 border border-white/30 bg-white/10 leading-none">
             #{tileSlot}
           </span>
         ) : isPlaying ? (
-          <svg className="flex-shrink-0 w-3 h-3 animate-spin text-amber-300" fill="none" viewBox="0 0 24 24">
+          <svg className="flex-shrink-0 w-3 h-3 animate-spin text-zinc-200" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
         ) : (
           <svg
-            className="flex-shrink-0 w-3.5 h-3.5 text-amber-300/70 group-hover/row:text-amber-200 transition-colors"
+            className="flex-shrink-0 w-3.5 h-3.5 text-zinc-200 group-hover/row:text-zinc-100 transition-colors"
             fill="currentColor" viewBox="0 0 24 24"
             aria-hidden
           >
@@ -1531,7 +1531,7 @@ const PopoverRow = ({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onMoveOut?.(); }}
-              className="inline-flex items-center justify-center w-4 h-4 rounded text-slate-500 hover:text-amber-200 hover:bg-amber-500/10"
+              className="inline-flex items-center justify-center w-4 h-4 rounded text-zinc-500 hover:text-zinc-100 hover:bg-white/10"
               title="Move out of folder"
             >
               <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth={2.4} viewBox="0 0 24 24">
@@ -1541,7 +1541,7 @@ const PopoverRow = ({
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onRemove?.(); }}
-              className="inline-flex items-center justify-center w-4 h-4 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/10"
+              className="inline-flex items-center justify-center w-4 h-4 rounded text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10"
               title="Remove preset entirely"
             >
               <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth={2.4} viewBox="0 0 24 24">
@@ -1617,9 +1617,9 @@ const DropSeparator = ({ position, isActive, isHovered, isEdge, onDragEnter, onD
           'absolute top-1 bottom-1 left-1/2 -translate-x-1/2 rounded',
           'transition-[background-color,box-shadow,width] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
           isHovered
-            ? 'w-[2px] bg-amber-300 shadow-[0_0_6px_rgba(251,191,36,0.6)]'
+            ? 'w-[2px] bg-zinc-200'
             : isActive
-            ? 'w-px bg-slate-700/60'
+            ? 'w-px bg-zinc-700/60'
             : 'w-px bg-transparent'
         ].join(' ')}
       />
@@ -1637,7 +1637,7 @@ const ScrollEdge = ({ dir, onClick, anyDragging }) => (
     // can reach the leftmost/rightmost DropSeparator underneath
     // without us absorbing the drop. The button still occupies space
     // visually — we just stop intercepting.
-    className={`absolute top-1/2 -translate-y-1/2 z-10 flex h-6 w-5 items-center justify-center bg-slate-950/90 text-slate-400 ring-1 ring-slate-800 hover:text-amber-200 hover:ring-amber-500/30 transition ${
+    className={`absolute top-1/2 -translate-y-1/2 z-10 flex h-6 w-5 items-center justify-center bg-zinc-950/90 text-zinc-400 ring-1 ring-zinc-800 hover:text-zinc-100 hover:ring-white/30 transition ${
       dir < 0 ? 'left-0 rounded-r-md' : 'right-0 rounded-l-md'
     } ${anyDragging ? 'pointer-events-none opacity-30' : ''}`}
     aria-label={dir < 0 ? 'Scroll presets left' : 'Scroll presets right'}
@@ -1652,11 +1652,11 @@ const ScrollEdge = ({ dir, onClick, anyDragging }) => (
 );
 
 const EmptyHint = () => (
-  <div className="flex items-center gap-2 text-[10px] font-mono uppercase tracking-[0.16em] text-slate-600 px-2">
-    <svg className="w-3 h-3 text-amber-300/50 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
+  <div className="flex items-center gap-2 text-[12px] text-zinc-500 px-2 whitespace-nowrap truncate">
+    <svg className="w-3 h-3 text-zinc-400 flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
       <path d="M12 21s-7.5-4.7-9.6-9.4C1.1 8.4 3.4 5 7 5c2 0 3.8 1.1 5 2.7C13.2 6.1 15 5 17 5c3.6 0 5.9 3.4 4.6 6.6C19.5 16.3 12 21 12 21z" />
     </svg>
-    <span>No presets · tap ♥ on any channel to save · drag presets together to group</span>
+    <span className="truncate">No presets yet. Tap ♥ on any channel to save it here; drag presets together to group them.</span>
   </div>
 );
 

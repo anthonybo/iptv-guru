@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import ListingsStatus from './ListingsStatus';
+import TvPairingDialog from './TvPairingDialog';
 
 /**
  * MultiViewRail — the patchbay-style left dock for the multi-view page.
@@ -29,40 +31,41 @@ const SECTIONS = [
     key: 'find',
     label: 'Find',
     items: [
-      { id: 'search',         kind: 'action', label: 'Search channel',     hint: '/',  icon: ICON_SEARCH() },
-      { id: 'autofill',       kind: 'action', label: 'AutoFill tiles',     icon: ICON_BOLT() },
-      { id: 'picker',         kind: 'action', label: 'Open picker',        hint: '⌘K', icon: ICON_GRID_BOX() }
+      { id: 'search',         kind: 'action', label: 'Search channel', short: "Search",     hint: '/',  icon: ICON_SEARCH() },
+      { id: 'autofill',       kind: 'action', label: 'AutoFill tiles', short: "AutoFill",     icon: ICON_BOLT() },
+      { id: 'picker',         kind: 'action', label: 'Open picker', short: "Picker",        hint: '⌘K', icon: ICON_GRID_BOX() }
     ]
   },
   {
     key: 'discover',
     label: 'Discover',
     items: [
-      { id: 'trending',       kind: 'modal',  label: 'Trending now',       icon: ICON_FLAME() },
-      { id: 'all-games',      kind: 'modal',  label: 'All games today',    icon: ICON_BALL() },
-      { id: 'breaking',       kind: 'modal',  label: 'Breaking events',    icon: ICON_BREAKING() },
-      { id: 'youtube',        kind: 'modal',  label: 'YouTube channel',    icon: ICON_YOUTUBE() },
-      { id: 'coverage',       kind: 'modal',  label: 'Broadcaster coverage', icon: ICON_BROADCAST() },
-      { id: 'social-feed',    kind: 'panel',  label: 'Live chatter (#OPLive)', accent: 'cyan', icon: ICON_CHAT() },
-      { id: 'local-news',     kind: 'action', label: 'Local news',         icon: ICON_NEWS() }
+      { id: 'trending',       kind: 'modal',  label: 'Trending now', short: "Trending",       icon: ICON_FLAME() },
+      { id: 'all-games',      kind: 'modal',  label: 'All games today', short: "Games today",    icon: ICON_BALL() },
+      { id: 'breaking',       kind: 'modal',  label: 'Breaking events', short: "Breaking",    icon: ICON_BREAKING() },
+      { id: 'youtube',        kind: 'modal',  label: 'YouTube channel', short: "YouTube",    icon: ICON_YOUTUBE() },
+      { id: 'coverage',       kind: 'modal',  label: 'Broadcaster coverage', short: "Coverage", icon: ICON_BROADCAST() },
+      { id: 'social-feed',    kind: 'panel',  label: 'Live chatter (#OPLive)', short: "Chatter", accent: 'cyan', icon: ICON_CHAT() },
+      { id: 'local-news',     kind: 'action', label: 'Local news', short: "Local news",         icon: ICON_NEWS() }
     ]
   },
   {
     key: 'saved',
     label: 'Saved',
     items: [
-      { id: 'favorites',      kind: 'panel',  label: 'Favorites',          accent: 'amber', icon: ICON_HEART() },
-      { id: 'blacklist',      kind: 'modal',  label: 'Blacklist',          icon: ICON_BAN() },
-      { id: 'settings',       kind: 'modal',  label: 'Settings',           icon: ICON_GEAR() }
+      { id: 'favorites',      kind: 'panel',  label: 'Favorites', short: "Favorites",          accent: 'amber', icon: ICON_HEART() },
+      { id: 'blacklist',      kind: 'modal',  label: 'Blacklist', short: "Blacklist",          icon: ICON_BAN() },
+      { id: 'settings',       kind: 'modal',  label: 'Settings', short: "Settings",           icon: ICON_GEAR() },
+      { id: 'pair-tv',        kind: 'modal',  label: 'Pair a TV', short: "Pair a TV",         icon: ICON_TV() }
     ]
   },
   {
     key: 'view',
     label: 'View',
     items: [
-      { id: 'layout',         kind: 'panel',  label: 'Layout',             icon: ICON_LAYOUT() },
-      { id: 'theatre',        kind: 'toggle', label: 'Theatre mode',       accent: 'amber', icon: ICON_THEATRE() },
-      { id: 'clear',          kind: 'action', label: 'Clear all',          accent: 'rose',  icon: ICON_TRASH() }
+      { id: 'layout',         kind: 'panel',  label: 'Layout', short: "Layout",             icon: ICON_LAYOUT() },
+      { id: 'theatre',        kind: 'toggle', label: 'Theatre mode', short: "Theatre",       accent: 'amber', icon: ICON_THEATRE() },
+      { id: 'clear',          kind: 'action', label: 'Clear all', short: "Clear all",          accent: 'rose',  icon: ICON_TRASH() }
     ]
   }
 ];
@@ -97,8 +100,12 @@ const MultiViewRail = ({
   favoritesCount = 0,
   searchingNews = false,
   autoFillProgress = null,
-  isSearching = false
+  isSearching = false,
+  // Collapse the rail to an edge tab (useMultiViewChrome).
+  onCollapse
 }) => {
+  const [pairing, setPairing] = useState(false);
+
   const handle = (item) => {
     switch (item.id) {
       case 'search':     return onSearch?.();
@@ -114,6 +121,7 @@ const MultiViewRail = ({
       case 'favorites':  return onTogglePanel?.('favorites');
       case 'blacklist':  return onOpenBlacklist?.();
       case 'settings':   return onOpenSettings?.();
+      case 'pair-tv':    return setPairing(true);
       case 'layout':     return onTogglePanel?.('layout');
       case 'theatre':    return onToggleTheatre?.();
       case 'clear':      return onOpenClearConfirm?.();
@@ -152,35 +160,45 @@ const MultiViewRail = ({
   };
 
   return (
+    <>
+    {pairing && <TvPairingDialog onClose={() => setPairing(false)} />}
     <nav
       aria-label="Multi-view controls"
-      className="relative z-30 flex h-full w-[52px] flex-shrink-0 flex-col border-r border-slate-800/80 bg-slate-950/85 backdrop-blur-sm"
+      className="relative z-30 flex h-full w-[136px] flex-shrink-0 flex-col border-r"
+      style={{ background: '#0e0f12', borderColor: 'rgba(255,255,255,0.08)' }}
     >
-      {/* Inner-edge accent — a 1px cyan hairline along the rail's
-          right edge. Reads as the "active rail" of the patchbay,
-          subtly inviting you to look at this strip. */}
-      <span aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-px bg-gradient-to-b from-transparent via-cyan-500/15 to-transparent" />
-
-      {/* Top engraved cap — tiny "MV" logo as a piece of equipment
-          panel ID. Reinforces that the rail IS instrumentation, not a
-          floating menu. */}
-      <div className="flex items-center justify-center py-2.5 border-b border-slate-800/60">
-        <span className="font-mono text-[9px] font-bold uppercase tracking-[0.2em] text-slate-500">MV</span>
+      {/* Top cap: collapse the rail to an edge tab for more picture. */}
+      <div className="flex items-center justify-end px-1.5 py-1.5 border-b" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+        {onCollapse ? (
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="Hide tools"
+            aria-label="Hide tools"
+            className="inline-flex items-center justify-center w-8 h-7 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.08] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 transition-colors"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6" />
+            </svg>
+          </button>
+        ) : (
+          <span className="text-[9px] font-semibold uppercase tracking-[0.2em] text-zinc-500">MV</span>
+        )}
       </div>
 
       <div className="flex flex-1 flex-col overflow-y-auto py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {SECTIONS.map((section, sIdx) => (
-          <div key={section.key} className={sIdx > 0 ? 'mt-2.5 pt-2.5 border-t border-slate-800/60' : ''}>
+          <div key={section.key} className={sIdx > 0 ? 'mt-2.5 pt-2.5 border-t border-zinc-800/60' : ''}>
             {/* Engraved section label — silkscreen-style mono. Very
                 small, lots of letter-spacing, low contrast — the eye
                 groups but doesn't focus on it. */}
-            <div className="px-1 mb-1.5 text-center">
-              <span className="font-mono text-[8px] font-semibold uppercase tracking-[0.2em] text-slate-600">
+            <div className="px-3 mb-1">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-zinc-500">
                 {section.label}
               </span>
             </div>
 
-            <div className="flex flex-col items-center gap-1">
+            <div className="flex flex-col gap-0.5 px-1.5">
               {section.items.map((item) => (
                 <RailButton
                   key={item.id}
@@ -197,12 +215,15 @@ const MultiViewRail = ({
         ))}
       </div>
 
+      <ListingsStatus />
+
       {/* Bottom engraved cap — ⌘K affordance, doubles as the palette
           opener. Visually anchors the rail. */}
-      <div className="flex items-center justify-center py-2 border-t border-slate-800/60">
+      <div className="flex items-center justify-center py-2 border-t border-zinc-800/60">
         <PaletteButton onClick={onOpenPalette} />
       </div>
     </nav>
+    </>
   );
 };
 
@@ -243,16 +264,16 @@ const RailButton = ({ item, active, busy, disabled, badge, onClick }) => {
   const accent = item.accent || (active ? 'amber' : 'cyan');
 
   const activeBgFor = (a) => ({
-    cyan:    'bg-cyan-500/10  ring-1 ring-cyan-400/30  text-cyan-200',
-    amber:   'bg-amber-500/10 ring-1 ring-amber-400/30 text-amber-200',
+    cyan:    'bg-white/10  ring-1 ring-white/30  text-zinc-100',
+    amber:   'bg-white/10 ring-1 ring-white/30 text-zinc-100',
     rose:    'bg-rose-500/10  ring-1 ring-rose-400/30  text-rose-200'
-  }[a] || 'bg-slate-800/70 text-slate-200 ring-1 ring-slate-700');
+  }[a] || 'bg-zinc-800/70 text-zinc-200 ring-1 ring-zinc-700');
 
   const hoverAccentFor = (a) => ({
-    cyan:  'hover:text-cyan-200 hover:bg-cyan-500/10',
-    amber: 'hover:text-amber-200 hover:bg-amber-500/10',
+    cyan:  'hover:text-zinc-100 hover:bg-white/10',
+    amber: 'hover:text-zinc-100 hover:bg-white/10',
     rose:  'hover:text-rose-200 hover:bg-rose-500/10'
-  }[a] || 'hover:text-slate-100 hover:bg-slate-800/60');
+  }[a] || 'hover:text-zinc-100 hover:bg-zinc-800/60');
 
   return (
     <>
@@ -274,19 +295,19 @@ const RailButton = ({ item, active, busy, disabled, badge, onClick }) => {
         // overlapping tooltips. aria-label gives equivalent a11y
         // without the visual collision.
         aria-label={item.label + (item.hint ? ` (${item.hint})` : '')}
-        className={`relative flex h-9 w-9 items-center justify-center rounded-md transition ${
+        className={`relative flex h-8 w-full items-center gap-2.5 px-2 rounded-md text-left transition ${
           disabled
-            ? 'text-slate-700 cursor-not-allowed opacity-50'
+            ? 'text-zinc-700 cursor-not-allowed opacity-50'
             : active
               ? `${activeBgFor(accent)} shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)]`
-              : `text-slate-400 ${hoverAccentFor(accent)}`
+              : `text-zinc-400 ${hoverAccentFor(accent)}`
         }`}
       >
         {/* Inner-edge amber accent — only shown for active panels. A
             thin vertical bar on the rail's RIGHT side of the icon,
             pointing toward the open panel like a "this one is on" LED. */}
         {active && item.kind === 'panel' && (
-          <span aria-hidden className="pointer-events-none absolute right-[-7px] top-1.5 bottom-1.5 w-[2px] rounded-full bg-amber-300 shadow-[0_0_6px_rgba(251,191,36,0.55)]" />
+          <span aria-hidden className="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-zinc-100" />
         )}
 
         {/* Busy spinner overlay — replaces the icon while busy. */}
@@ -296,19 +317,21 @@ const RailButton = ({ item, active, busy, disabled, badge, onClick }) => {
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
         ) : (
-          <span className="block">{item.icon}</span>
+          <span className="block flex-shrink-0">{item.icon}</span>
         )}
+        <span className="flex-1 min-w-0 truncate text-[12.5px] font-medium">{item.short || item.label}</span>
 
         {/* Count badge — small mono pill on the icon's top-right. Used
             for blacklist count and favorites count. */}
         {badge != null && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 inline-flex items-center justify-center rounded-full bg-slate-950 ring-1 ring-amber-400/40 text-amber-200 font-mono text-[9px] tabular-nums font-bold leading-none">
+          <span className="flex-shrink-0 min-w-[18px] h-4 px-1 inline-flex items-center justify-center rounded-full bg-white/[0.08] text-zinc-200 text-[10px] tabular-nums font-semibold leading-none">
             {badge > 99 ? '99+' : badge}
           </span>
         )}
       </button>
 
-      <RailTooltip rect={rect} label={item.label} hint={item.hint} />
+      {/* The rail shows the short name; the tooltip only adds what it leaves out. */}
+      <RailTooltip rect={(item.short && item.short !== item.label) || item.hint ? rect : null} label={item.label} hint={item.hint} />
     </>
   );
 };
@@ -328,9 +351,9 @@ const PaletteButton = ({ onClick }) => {
         onFocus={open}
         onBlur={close}
         aria-label="Command palette (⌘K)"
-        className="relative flex h-8 w-8 items-center justify-center rounded-md text-slate-500 hover:text-cyan-200 hover:bg-cyan-500/10 transition"
+        className="relative flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-white/10 transition"
       >
-        <span className="font-mono text-[9px] font-bold tracking-tight">⌘K</span>
+        <span className="text-[9px] font-bold tracking-tight">⌘K</span>
       </button>
       <RailTooltip rect={rect} label="Command palette" hint="⌘K" />
     </>
@@ -351,10 +374,10 @@ const RailTooltip = ({ rect, label, hint }) => {
       className="pointer-events-none fixed z-[9998] -translate-y-1/2"
       style={{ left, top }}
     >
-      <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-md border border-cyan-500/25 bg-slate-900/95 px-2 py-1 shadow-lg shadow-black/40 backdrop-blur-md">
-        <span className="text-[11px] font-medium text-slate-100">{label}</span>
+      <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-md border border-white/25 bg-zinc-900/95 px-2 py-1 shadow-lg shadow-black/40 backdrop-blur-md">
+        <span className="text-[11px] font-medium text-zinc-100">{label}</span>
         {hint && (
-          <kbd className="font-mono text-[9px] text-cyan-300/80 bg-slate-950/80 px-1 py-px rounded border border-slate-800">
+          <kbd className="text-[9px] text-zinc-200 bg-zinc-950/80 px-1 py-px rounded border border-zinc-800">
             {hint}
           </kbd>
         )}
@@ -467,6 +490,15 @@ function ICON_BAN() {
     </svg>
   );
 }
+function ICON_TV() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">
+      <rect x="3" y="5" width="18" height="12" rx="2" />
+      <path strokeLinecap="round" d="M8 20h8" />
+    </svg>
+  );
+}
+
 function ICON_GEAR() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="w-4 h-4">

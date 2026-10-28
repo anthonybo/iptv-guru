@@ -484,7 +484,9 @@ export function useStreamFinder({ streams, autoFillSettings, setShowSettingsModa
         if (broadcasters.length > 0) {
           console.log(`${tag} ESPN broadcasters were: ${broadcasters.join(', ')}`);
         }
-        showToast(failMsg, 'error');
+        // opts.quiet: the caller has more steps to try and reports the
+        // final outcome itself (the Lineup shelf's Play pipeline).
+        if (!opts.quiet) showToast(failMsg, 'error');
         return { success: false, tested: terminal?.tested, message: failMsg };
       }
     } catch (error) {

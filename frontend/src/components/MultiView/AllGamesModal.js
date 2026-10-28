@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { ensureFontsLoaded, FONT_DISPLAY, FONT_BODY, FONT_MONO } from './slateFonts';
+import {
+  getToken,
+  statusKindOf,
+  formatLocalTime,
+  localDateString,
+  teamMonogram,
+  teamHue,
+  reduceSearchProgress,
+  formatClock,
+  remainingEstimate
+} from './slateData';
 
 /**
  * All-Games-Today modal.
@@ -26,51 +37,6 @@ const STATUS_PALETTE = {
   scheduled: 'bg-slate-800     text-slate-300   border-slate-600',
   final:     'bg-slate-800/60  text-slate-500   border-slate-700'
 };
-
-function statusKindOf(event) {
-  if (event.is_live) return 'live';
-  const sType = String(event.status_type || '').toUpperCase();
-  const gStat = String(event.game_status || '').toUpperCase();
-  // Soccer reports a finished match as STATUS_FULL_TIME / "Full Time" (and
-  // after-extra-time / penalties), NOT STATUS_FINAL — so the old FINAL-only
-  // check mislabeled a finished World Cup game as "scheduled". Treat all of
-  // those terminal states as final.
-  if (
-    sType.includes('FINAL') || sType.includes('FULL_TIME') || sType.includes('PLAY_COMPLETE') || sType.includes('POST') ||
-    ['FULL TIME', 'FT', 'FINAL', 'COMPLETED'].includes(gStat) || gStat.includes('AET')
-  ) return 'final';
-  return 'scheduled';
-}
-
-function formatLocalTime(iso) {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleTimeString([], {
-      hour: 'numeric',
-      minute: '2-digit'
-    });
-  } catch {
-    return '—';
-  }
-}
-
-function getToken() {
-  return (
-    localStorage.getItem('auth_token') ||
-    sessionStorage.getItem('token') ||
-    localStorage.getItem('token')
-  );
-}
-
-// Local-date YYYY-MM-DD anchor so the backend filters on the user's
-// calendar day, not the server's. toISOString() would shift by the
-// timezone offset; build the string from the Date object's local parts.
-function localDateString(d = new Date()) {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
 
 // ── Sport visual identity ────────────────────────────────────────────
 // Each sport gets a distinctive brand color (pulled from real league
@@ -239,29 +205,6 @@ const STATUS_THEME = {
 // the channel-row monograms — gives the eye a fixed shape/color to
 // anchor on while scanning, without us having to pull team logos from
 // ESPN's CDN (which needs team IDs we don't currently store).
-function teamMonogram(name) {
-  if (!name) return '??';
-  // Words to ignore when picking initials — sport leagues sprinkle
-  // these everywhere and they're never the distinguishing token.
-  const STOP = /^(the|of|fc|cf|sc|ac|cd|de|los|las|le|la|el|al|at|vs)$/i;
-  const words = String(name)
-    .replace(/[^\w\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length > 0 && !STOP.test(w));
-  if (words.length === 0) return name.slice(0, 2).toUpperCase();
-  if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
-  return words.map((w) => w[0]).join('').slice(0, 3).toUpperCase();
-}
-
-function teamHue(name) {
-  if (!name) return 200;
-  // Cheap hash → hue. Same input always yields same color so the
-  // user's Texas Rangers tile is stable across renders/sessions.
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
-  return Math.abs(h) % 360;
-}
-
 function TeamTile({ name }) {
   const initials = teamMonogram(name);
   const hue = teamHue(name);
@@ -286,62 +229,6 @@ function TeamTile({ name }) {
       {initials}
     </span>
   );
-}
-
-// ─── Play-search progress ─────────────────────────────────────────────
-// search-channel streams NDJSON progress lines; fold each into one state
-// object for the panel under the row. Order: 'start' (budget), the TV-guide
-// pre-pass (lines with note 'epg-first'), then per batch 'querying' →
-// 'fetched' → 'probing' (names about to be tested) → 'tested'.
-function reduceSearchProgress(p, msg) {
-  const now = Date.now();
-  const epg = msg.note === 'epg-first';
-  switch (msg.phase) {
-    case 'start':
-      return { ...p, maxBatches: msg.maxBatches, epgFirst: Boolean(msg.epgFirst), step: msg.epgFirst ? 'guide' : 'find' };
-    case 'querying':
-      if (epg) return { ...p, step: 'guide' };
-      return {
-        ...p,
-        step: 'find',
-        batch: msg.batch || p.batch,
-        firstBatchAt: p.firstBatchAt || now,
-        tested: msg.tested ?? p.tested,
-        probing: null,
-        position: 0,
-        batchTotal: 0
-      };
-    case 'fetched':
-      return epg ? { ...p, step: 'guide' } : { ...p, step: 'test', batch: msg.batch || p.batch };
-    case 'probing':
-      return {
-        ...p,
-        step: epg ? 'guide' : 'test',
-        batch: epg ? p.batch : (msg.batch || p.batch),
-        probing: (msg.names || []).map((n) => String(n).trim()).filter(Boolean),
-        position: msg.position || 0,
-        batchTotal: epg ? p.batchTotal : (msg.total || 0),
-        tested: msg.tested ?? p.tested
-      };
-    case 'tested':
-      return { ...p, tested: msg.tested ?? p.tested };
-    default:
-      return p;
-  }
-}
-
-const formatClock = (ms) => {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-};
-
-// Upper bound on time left: average time per completed batch times the
-// batches still allowed. A ceiling, not a forecast — the search stops at the
-// first working stream — so it reads "≤".
-function remainingEstimate(p, now) {
-  if (!p.maxBatches || !p.firstBatchAt || p.batch < 2) return null;
-  const completed = p.batch - 1;
-  return ((now - p.firstBatchAt) / completed) * Math.max(0, p.maxBatches - completed);
 }
 
 const PROGRESS_INK = {
