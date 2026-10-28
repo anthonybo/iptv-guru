@@ -318,3 +318,107 @@ fixed for channels. It grows with EPG sources.
 Lesson either way: on this machine **`Buffers: shared hit` does not mean fast**.
 Check `top -o mem` CMPRS for postgres before reading a plan, and compare pages
 touched, not wall time, across runs.
+
+## Copying refreshed event listings to every account on a provider
+
+**Area:** `backend/services/eventListingsRefresher.js`, `postgresService.replaceChannelGroups`
+
+**What was changed:** Accounts on one provider host share one catalog (46 of
+the user's accounts are on polarbear.mov), so the refresher fetched a host's
+event categories once and wrote the rows to *every* account on that host. It
+looked free: one provider fetch instead of 46.
+
+**What actually happened:** The fetch is cheap; the writes are not. Each copy
+inserts into `iptv_channels_search` and its trigram and tsvector GIN indexes,
+plus the per-source partition. The first host's copy loop hit the 120 s
+statement timeout and failed the whole provider.
+
+**What was measured (2026-10-21):** 228-2,546 rows per account took 3-12 s
+normally and 36-83 s while other queries were reading from disk. Capping at 4
+accounts per provider (`EVENT_REFRESH_ACCOUNTS_PER_HOST`) brought a full
+cycle to 4 providers / 14 accounts in 329 s. Four games with backups needs a
+few connections per provider, not all of them.
+
+## "NCAAM" / "NCAAW" as basketball markers
+
+**Area:** `backend/utils/teamMatcher.js` `SPORT_KEYWORDS`, the other-sport
+rejection in `eventChannelMismatch`
+
+**What was changed:** To reject "NCAAF45: Georgia State at Kennesaw State"
+(college football) for a college soccer game, "ncaaf" was added as a
+football marker, and "ncaam"/"ncaaw" as basketball markers alongside it.
+
+**What actually happened:** Providers write "NCAAM Soccer: Georgia State vs
+Old Dominion @ Oct 21 :ESPN+ 22" — NCAAM means men's college, any sport. The
+correct channel for the same game scored -9,370. Only "ncaaf", "ncaab",
+"cbb", "cfb" are sport-specific; "ncaam"/"ncaaw" were removed.
+
+**What was measured:** matchChannel on today's real names: -9,370 / -9,620 /
+-9,870 with the markers, 750 / 500 / 250 without; the Oct 17 slot stays
+rejected (-9,750). Test: `teamMatcher.eventChannel.test.js`.
+
+## Guru Home and the TV app
+
+Fire TV dead ends (Home-button flash, screensaver exit, ESPN date ranges) moved with
+the code to `~/projects/iptv-guru-tv/MISTAKES.md`.
+
+## ESPN scoreboard asked for a date range (`dates=A-B`)
+
+**Area:** `backend/services/liveScoresService.js`
+
+**What was changed:** asking each league for `?dates=<yesterday>-<tomorrow>`, so an
+undated scoreboard jumping to the next matchday could not drop tonight's games
+(Liga MX sat at "Halftime, live" for an hour after full time).
+
+**What actually happened:** ESPN returns no events for a range, for any sport, so only
+tennis and golf (undated) kept updating. Measured: `?dates=20261021` 5 events,
+`?dates=20261021-20261023` 0 (gzipped; use `curl --compressed`).
+
+**What fixed it:** hot leagues are asked once per date of their games on now
+(`hotLeagueDates`); tournaments keep the undated feed.
+
+## EPG sync worker in full macOS background mode (`taskpolicy -b`)
+
+**Changed (2026-10-27):** the new background EPG sync (`backend/workers/epgSync.js`)
+put itself and its two Postgres backends in Darwin background mode
+(`taskpolicy -b -p <pid>`), the strongest "don't disturb the user" setting.
+
+**Why it looked right:** background mode gives the lowest CPU priority and throttles
+disk I/O, which is exactly "doesn't lag my computer".
+
+**What happened:** it also throttles network. On a busy laptop the first download
+(epg.pw, 20 MB, which curl fetched in 13 s) sat at 2.7 MB for minutes with the
+worker at 0.6 s of CPU in state R. launchd's `ProcessType Background` applies the
+same policy, so it is not used either.
+
+**Also misread, same session:** load average climbed from 29 to 480 while the worker
+ran, which looked like the worker's fault. Stopping the worker changed nothing.
+The load came from a design agent launching headless Chrome every ~20 s right after
+Chrome updated to 156 (each launch set off trustd/XProtect/Spotlight scans), plus an
+orphaned `count(*)` over a 3M-row partition that kept running in Postgres after its
+shell was killed. Measure before blaming: stop the suspect and watch load.
+
+**What works:** the worker re-runs itself under `taskpolicy -c utility -d throttle`
+at nice 15, and its backends get `renice 15` plus `taskpolicy -t 4 -l 4`. Downloads
+are capped at 4 MB/s in code. Measured with that: 10–60% of one core, laptop load
+back to 10–13 while it parsed the 2 GB EPG Share file.
+
+## Replacing a source's EPG channels with DELETE + INSERT
+
+**Changed (2026-10-27):** the sync worker's swap deleted every `epg_channels` row of
+the source and re-inserted the new list, inside the transaction that replaces its
+programmes.
+
+**Why it looked right:** the programmes were already deleted, so the cascade from
+`epg_programs_channel_id_fkey` had nothing to remove.
+
+**What happened:** the FK still checks every remaining partition for each deleted
+channel. EPG Share has 28k channels and there were 207 partitions; the DELETE ran
+33 minutes (wait event DataFileRead) before it was cancelled. The old in-process
+importer had the same shape, which is part of why a full refresh took 1h41m.
+
+**What works:** upsert channels (`ON CONFLICT (id, source_id) DO UPDATE`) and delete
+only ids that left the file. Fewer partitions (dropping dead ones) also shrinks the
+per-row FK cost. After a swap that removes many rows, `VACUUM (ANALYZE)` the
+partition: before it, a 13k-row guide read of a partition with 3M dead rows took
+15–30 s (40 ms after, warm).
