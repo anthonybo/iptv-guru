@@ -138,39 +138,20 @@ router.get('/refresh-status', (req, res) => {
  * Parse EPG from URL or file
  */
 router.post('/parse', async (req, res) => {
+  // "Refresh EPG" now starts the background sync worker (workers/epgSync.js):
+  // it downloads only changed files and keeps only the channels something
+  // refers to, at low priority, outside this process.
   try {
-    const { url, force = false } = req.body;
-
-    // Check if already running
-    const status = epgSourceService.getEpgRefreshStatus();
-    if (status.isRunning) {
-      return res.status(409).json({
-        error: 'EPG refresh already in progress',
-        status: status,
-        timestamp: new Date().toISOString()
-      });
-    }
-
-    // Start parsing in the background
+    const { pid } = require('../services/epgSyncService').startSync({ force: !!req.body?.force });
     res.json({
-      status: 'EPG parsing started',
-      source: url || 'all sources',
+      status: 'EPG sync started',
+      source: 'all sources',
+      pid,
       timestamp: new Date().toISOString()
     });
-
-    // Run the EPG parser
-    const options = {
-      force,
-      source: url
-    };
-
-    epgSourceService.runEpgParser(options).then(result => {
-      logger.info(`EPG parse completed: ${result.success}`);
-    }).catch(error => {
-      logger.error(`EPG parse error: ${error.message}`);
-    });
   } catch (error) {
-    logger.error(`Error parsing EPG: ${error.message}`);
+    logger.error(`EPG sync start error: ${error.message}`);
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -191,6 +172,13 @@ router.get('/matched-channels', async (req, res) => {
       return res.status(401).json({ error: 'Authentication required' });
     }
 
+    // Two steps, never a join of epg_matches to the partitioned iptv_channels:
+    // that join had no source to prune on, so it probed all ~216 partitions
+    // for every match (8,000 index lookups for 38 matches, 30s timeouts under
+    // disk contention), and because channel_id repeats across accounts it also
+    // returned other accounts' channels (32 rows for 4 live matches).
+    // 1) Resolve each match on iptv_channels_search, keyed (source_id,
+    //    channel_id): the match's own source, else one of this user's.
     const result = await postgresService.query(`
       SELECT
         m.id as match_id,
@@ -198,8 +186,6 @@ router.get('/matched-channels', async (req, res) => {
         c.name as iptv_channel_name,
         m.epg_channel_id,
         CASE WHEN m.use_dummy_epg THEN 1 ELSE 0 END as use_dummy_epg,
-        CASE WHEN c.enable_live_prefix THEN 1 ELSE 0 END as enable_live_prefix,
-        c.id as iptv_channel_table_id,
         c.source_id,
         c.name,
         c.logo_url as logo,
@@ -207,11 +193,33 @@ router.get('/matched-channels', async (req, res) => {
         c.group_title,
         s.name as source_name
       FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
+      JOIN LATERAL (
+        SELECT * FROM iptv_channels_search cs
+         WHERE cs.channel_id = m.iptv_channel_id
+           AND cs.source_id = ANY(COALESCE(ARRAY[m.iptv_source_id],
+                 ARRAY(SELECT id FROM iptv_sources WHERE user_id = $1)))
+         LIMIT 1
+      ) c ON true
       JOIN iptv_sources s ON c.source_id = s.id
       WHERE m.user_id = $1
       ORDER BY c.name
     `, [userId]);
+
+    // 2) The two columns only iptv_channels has, for exactly those rows. The
+    //    source ids are values here, so the planner opens only their partitions.
+    if (result.rows.length > 0) {
+      const extra = await postgresService.query(`
+        SELECT id, channel_id, source_id, enable_live_prefix
+          FROM iptv_channels
+         WHERE source_id = ANY($1::int[]) AND channel_id = ANY($2::text[])
+      `, [[...new Set(result.rows.map((r) => r.source_id))], [...new Set(result.rows.map((r) => r.iptv_channel_id))]]);
+      const byKey = new Map(extra.rows.map((r) => [`${r.source_id}|${r.channel_id}`, r]));
+      for (const row of result.rows) {
+        const c = byKey.get(`${row.source_id}|${row.iptv_channel_id}`);
+        row.iptv_channel_table_id = c ? c.id : null;
+        row.enable_live_prefix = c && c.enable_live_prefix ? 1 : 0;
+      }
+    }
 
     const channels = result.rows;
 
@@ -564,49 +572,21 @@ router.get('/published-channels-with-programs', async (req, res) => {
       });
     }
 
-    // Get matched channels from PostgreSQL (for channel metadata)
-    const channelsResult = await postgresService.query(`
-      SELECT DISTINCT
-        c.channel_id as id,
-        c.name as iptv_channel_name,
-        c.logo_url as logo,
-        c.stream_url as url,
-        c.group_title,
-        c.enable_live_prefix,
-        m.epg_channel_id,
-        m.use_dummy_epg,
-        s.auto_detect_live
-      FROM iptv_channels c
-      JOIN epg_matches m ON c.channel_id = m.iptv_channel_id
-      JOIN iptv_sources s ON c.source_id = s.id
-      WHERE m.user_id = $1
-      ORDER BY c.name
-    `, [userId]);
-
-    const matchedChannels = channelsResult.rows;
-
-    // Get LIVE EPG data for channels with real EPG
-    const epgResult = await postgresService.query(`
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        c.name as channel_name,
-        c.logo_url,
-        p.title,
-        p.description,
-        p.start_time,
-        p.stop_time,
-        p.categories
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      JOIN epg_programs p ON m.epg_channel_id = p.channel_id
-      WHERE m.user_id = $1
-      AND m.use_dummy_epg = false
-      AND p.stop_time >= NOW() - INTERVAL '12 hours'
-      ORDER BY m.iptv_channel_id, p.start_time
-    `, [userId]);
-
-    let epgData = epgResult.rows || [];
+    // Matched channels, one per match from its own account, and their programs
+    // from the last 12 hours on (see epgMatchService.getMatchedChannelRows).
+    const matchRows = await epgMatchService.getMatchedChannelRows(userId);
+    const matchedChannels = matchRows.map((ch) => ({
+      id: ch.iptv_channel_id,
+      iptv_channel_name: ch.name,
+      logo: ch.logo_url,
+      url: ch.stream_url,
+      group_title: ch.group_title,
+      enable_live_prefix: ch.enable_live_prefix,
+      epg_channel_id: ch.epg_channel_id,
+      use_dummy_epg: ch.use_dummy_epg,
+      auto_detect_live: ch.auto_detect_live
+    }));
+    let epgData = await epgMatchService.getRecentProgramsForMatches(matchRows);
 
     logger.debug(`Published channels query returned ${epgData.length} programs for user ${userId}`);
 
@@ -1036,7 +1016,7 @@ router.post('/:sessionId/match', async (req, res) => {
     // Save match to database for persistence
     try {
       const userId = req.user?.id;
-      await epgMatchService.saveMatch(sessionId, userId, m3uChannel.id, epgChannel.id, useDummyEpg);
+      await epgMatchService.saveMatch(sessionId, userId, m3uChannel.id, epgChannel.id, useDummyEpg, m3uChannel.sourceId);
     } catch (dbError) {
       logger.error(`Failed to save match to database: ${dbError.message}`);
     }

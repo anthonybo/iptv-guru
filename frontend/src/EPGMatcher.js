@@ -720,7 +720,8 @@ const EPGMatcher = ({ sessionId, selectedChannel, onEpgMatch, matchedChannels = 
             name: selectedChannel.name || '',
             logo: selectedChannel.logo || selectedChannel.tvgLogo || null,
             url: selectedChannel.url || '',
-            group: selectedChannel.groupTitle || selectedChannel.group || ''
+            group: selectedChannel.groupTitle || selectedChannel.group || '',
+            sourceId: selectedChannel.sourceId || null
         };
 
         console.log('Creating dummy match:', { dummyEpgChannel, m3uChannel });

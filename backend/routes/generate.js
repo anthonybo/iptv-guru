@@ -12,6 +12,27 @@ const { generateCredentials } = require('../utils/storageUtils');
 const { UPLOADS_DIR } = require('../config/constants');
 const { authMiddleware } = require('../middleware/authMiddleware');
 const postgresService = require('../services/postgresService');
+const epgMatchService = require('../services/epgMatchService');
+
+// A user's matched channels in the shape the playlist builders use: one row per
+// match, from the match's own account (see epgMatchService.getMatchedChannelRows).
+const matchedChannelsFor = async (userId) => (await epgMatchService.getMatchedChannelRows(userId)).map((ch) => ({
+  iptv_channel_id: ch.iptv_channel_id,
+  epg_channel_id: ch.epg_channel_id,
+  use_dummy_epg: ch.use_dummy_epg ? 1 : 0,
+  name: ch.name,
+  logo: ch.logo_url,
+  url: ch.stream_url,
+  group_title: ch.group_title,
+  enable_live_prefix: ch.enable_live_prefix ? 1 : 0,
+  source_id: ch.source_id,
+  source_name: ch.src_name,
+  source_url: ch.src_url,
+  source_username: ch.src_username,
+  source_password: ch.src_password,
+  source_type: ch.src_type,
+  auto_detect_live: ch.auto_detect_live ? 1 : 0
+}));
 const liveEventsService = require('../services/liveEventsService');
 const publishedEpgService = require('../services/publishedEpgService');
 const { generateXmltvFromDatabase } = require('../utils/xmltvGenerator');
@@ -212,31 +233,7 @@ router.post('/', async (req, res) => {
     logger.info(`Generating XTREAM credentials for user ${userId}`);
 
     // Get all matched channels for this user from PostgreSQL
-    const result = await postgresService.query(`
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        CASE WHEN m.use_dummy_epg THEN 1 ELSE 0 END as use_dummy_epg,
-        c.name,
-        c.logo_url as logo,
-        c.stream_url as url,
-        c.group_title,
-        CASE WHEN c.enable_live_prefix THEN 1 ELSE 0 END as enable_live_prefix,
-        s.id as source_id,
-        s.name as source_name,
-        s.url as source_url,
-        s.username as source_username,
-        s.password as source_password,
-        s.type as source_type,
-        CASE WHEN s.auto_detect_live THEN 1 ELSE 0 END as auto_detect_live
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      JOIN iptv_sources s ON c.source_id = s.id
-      WHERE m.user_id = $1
-      ORDER BY c.name
-    `, [userId]);
-
-    const matchedChannels = result.rows;
+    const matchedChannels = await matchedChannelsFor(userId);
 
     if (!matchedChannels || matchedChannels.length === 0) {
       logger.warn(`No matched channels found for user ${userId}`);
@@ -605,31 +602,7 @@ router.post('/update-all', async (req, res) => {
     logger.info(`Found ${existingCredentials.length} credentials to update for user ${userId}`);
 
     // Get all matched channels for this user from PostgreSQL
-    const result2 = await postgresService.query(`
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        CASE WHEN m.use_dummy_epg THEN 1 ELSE 0 END as use_dummy_epg,
-        c.name,
-        c.logo_url as logo,
-        c.stream_url as url,
-        c.group_title,
-        CASE WHEN c.enable_live_prefix THEN 1 ELSE 0 END as enable_live_prefix,
-        s.id as source_id,
-        s.name as source_name,
-        s.url as source_url,
-        s.username as source_username,
-        s.password as source_password,
-        s.type as source_type,
-        CASE WHEN s.auto_detect_live THEN 1 ELSE 0 END as auto_detect_live
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      JOIN iptv_sources s ON c.source_id = s.id
-      WHERE m.user_id = $1
-      ORDER BY c.name
-    `, [userId]);
-
-    const matchedChannels = result2.rows;
+    const matchedChannels = await matchedChannelsFor(userId);
 
     if (!matchedChannels || matchedChannels.length === 0) {
       logger.warn(`No matched channels found for user ${userId}`);

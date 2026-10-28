@@ -15,6 +15,7 @@ const postgresService = require('../services/postgresService');
 const metricsService = require('../services/metricsService');
 const publishedEpgService = require('../services/publishedEpgService');
 const { generateXmltvFromDatabase } = require('../utils/xmltvGenerator');
+const { getMatchedChannelRows, getRecentProgramsForMatches, liveCategoryNames } = require('../services/epgMatchService');
 
 // Connection pooling agents for efficient HTTP/HTTPS requests
 // This prevents opening too many concurrent connections and reuses existing ones
@@ -88,20 +89,8 @@ router.get('/player_api.php', async (req, res) => {
   // Handle different actions
   if (action === 'get_live_categories') {
     // Return categories for the channels
-    const db = await iptvDatabaseService.connect();
-
-    const categories = await new Promise((resolve, reject) => {
-      db.all(`
-        SELECT DISTINCT c.group_title
-        FROM epg_matches m
-        JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-        WHERE m.user_id = ?
-        ORDER BY c.group_title
-      `, [credential.user_id], (err, rows) => {
-        if (err) reject(err);
-        else resolve(rows);
-      });
-    });
+    const categories = liveCategoryNames(await getMatchedChannelRows(credential.user_id))
+      .map((group_title) => ({ group_title }));
 
     // Format categories for XTREAM API
     const formattedCategories = categories.map((cat, index) => ({
@@ -123,66 +112,32 @@ router.get('/player_api.php', async (req, res) => {
   if (action === 'get_live_streams') {
     // Return channel list from PostgreSQL
     const categoryId = req.query.category_id;
-
-    let query = `
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        c.name,
-        c.logo_url as logo,
-        c.group_title
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      WHERE m.user_id = $1
-    `;
-
-    const params = [credential.user_id];
-
-    // Filter by category if specified and not "All"
-    if (categoryId && categoryId !== '0') {
-      query += ` AND c.group_title = (
-        SELECT DISTINCT group_title FROM iptv_channels
-        JOIN epg_matches ON iptv_channels.channel_id = epg_matches.iptv_channel_id
-        WHERE epg_matches.user_id = $2
-        ORDER BY group_title
-        LIMIT 1 OFFSET $3
-      )`;
-      params.push(credential.user_id, parseInt(categoryId) - 1);
-    }
-
-    query += ' ORDER BY c.name';
-
-    const result = await postgresService.query(query, params);
-    const channels = result.rows;
-
-    // Get unique category mapping for category IDs
-    const categoryMap = new Map();
-    let catIndex = 1;
-
-    channels.forEach(ch => {
-      const catName = ch.group_title || 'Uncategorized';
-      if (!categoryMap.has(catName)) {
-        categoryMap.set(catName, String(catIndex++));
-      }
-    });
+    // stream_id is the channel's position in the full list, filtered or not:
+    // the live-stream endpoint maps it back through the same list. Category
+    // ids are positions in the same sorted list get_live_categories returns.
+    const rows = await getMatchedChannelRows(credential.user_id);
+    const categoryIds = new Map(liveCategoryNames(rows).map((name, i) => [name, String(i + 1)]));
+    const wanted = categoryId && categoryId !== '0'
+      ? [...categoryIds].find(([, id]) => id === String(categoryId))
+      : null;
 
     // Format channels for XTREAM API
-    const formattedChannels = channels.map((ch, index) => ({
+    const formattedChannels = rows.map((ch, index) => ({
       num: index + 1,
       name: ch.name,
       stream_type: "live",
       stream_id: index + 1,
-      stream_icon: ch.logo || '',
+      stream_icon: ch.logo_url || '',
       epg_channel_id: ch.epg_channel_id || '',
       added: credential.created_at,
-      category_id: categoryMap.get(ch.group_title || 'Uncategorized') || '1',
+      category_id: categoryIds.get(ch.group_title || null) || '1',
       custom_sid: "",
       tv_archive: 0,
       direct_source: "",
       tv_archive_duration: 0,
       // Store the actual channel ID for streaming
       channel_id: ch.iptv_channel_id
-    }));
+    })).filter((ch, index) => !wanted || (rows[index].group_title || null) === wanted[0]);
 
     return res.json(formattedChannels);
   }
@@ -191,52 +146,17 @@ router.get('/player_api.php', async (req, res) => {
     // Return EPG data for channels
     const { stream_id, limit } = req.query;
     logger.debug(`EPG request: action=${action}, stream_id=${stream_id || 'all'}, limit=${limit || 100}`);
-    const db = await iptvDatabaseService.connect();
-
-    // Get the channel(s) to fetch EPG for
+    // Get the channel(s) to fetch EPG for (stream_id: position in the playlist)
+    const rows = await getMatchedChannelRows(credential.user_id);
     let channels = [];
 
     if (stream_id) {
-      // Get specific channel by stream_id
-      const allChannels = await new Promise((resolve, reject) => {
-        db.all(`
-          SELECT
-            m.epg_channel_id,
-            c.name
-          FROM epg_matches m
-          JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-          WHERE m.user_id = ?
-          ORDER BY c.name
-        `, [credential.user_id], (err, rows) => {
-          if (err) reject(err);
-          else resolve(rows);
-        });
-      });
-
-      const channel = allChannels[parseInt(stream_id) - 1];
+      const channel = rows[parseInt(stream_id) - 1];
       if (channel && channel.epg_channel_id) {
         channels = [channel];
       }
     } else {
-      // Get all channels with EPG
-      channels = await new Promise((resolve, reject) => {
-        db.all(`
-          SELECT
-            m.epg_channel_id,
-            c.name
-          FROM epg_matches m
-          JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-          WHERE m.user_id = ? AND m.epg_channel_id IS NOT NULL
-          ORDER BY c.name
-        `, [credential.user_id], (err, rows) => {
-          if (err) reject(err);
-          else resolve(rows);
-        });
-      });
-    }
-
-    if (channels.length === 0) {
-      return res.json({ epg_listings: [] });
+      channels = rows.filter((ch) => ch.epg_channel_id);
     }
 
     // EPG data now comes from Postgres (epg_programs), not the legacy
@@ -422,22 +342,8 @@ router.get('/xmltv.php', async (req, res) => {
   // Generate XMLTV from database (replaces static file)
   try {
     // Get matched channels with dummy EPG flags and live prefix settings
-    const channelsResult = await postgresService.query(`
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        m.use_dummy_epg,
-        c.name as channel_name,
-        c.logo_url,
-        c.enable_live_prefix,
-        s.auto_detect_live
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      JOIN iptv_sources s ON c.source_id = s.id
-      WHERE m.user_id = $1
-    `, [credential.user_id]);
-
-    const matchedChannels = channelsResult.rows || [];
+    const matchedChannels = (await getMatchedChannelRows(credential.user_id))
+      .map((ch) => ({ ...ch, channel_name: ch.name }));
 
     // Load live events for LIVE prefix detection
     const liveEventsService = require('../services/liveEventsService');
@@ -468,27 +374,8 @@ router.get('/xmltv.php', async (req, res) => {
     };
 
     // Get LIVE EPG data for channels with real EPG
-    const realEpgResult = await postgresService.query(`
-      SELECT
-        m.iptv_channel_id,
-        m.epg_channel_id,
-        c.name as channel_name,
-        c.logo_url,
-        p.title,
-        p.description,
-        p.start_time,
-        p.stop_time,
-        p.categories
-      FROM epg_matches m
-      JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-      JOIN epg_programs p ON m.epg_channel_id = p.channel_id
-      WHERE m.user_id = $1
-      AND m.use_dummy_epg = false
-      AND p.stop_time >= NOW() - INTERVAL '12 hours'
-      ORDER BY m.iptv_channel_id, p.start_time
-    `, [credential.user_id]);
-
-    let epgData = realEpgResult.rows || [];
+    // Programs for the channels with real EPG, from the last 12 hours on.
+    let epgData = await getRecentProgramsForMatches(matchedChannels);
 
     // Generate dummy EPG for channels with use_dummy_epg=true
     const dummyChannels = matchedChannels.filter(ch => ch.use_dummy_epg === true);
@@ -590,30 +477,17 @@ router.get('/live/:username/:password/:streamFile', async (req, res) => {
 
     logger.info(`XTREAM live stream request for stream ID ${streamId} with username ${username}`);
 
-    // Get the channel list to map stream_id to actual channel_id
-    const db = await iptvDatabaseService.connect();
-
-    const channels = await new Promise((resolve, reject) => {
-      db.all(`
-        SELECT
-          m.iptv_channel_id,
-          c.name,
-          c.logo_url as logo,
-          c.stream_url as url,
-          c.source_username,
-          c.source_password,
-          c.source_mac,
-          c.source_type
-        FROM epg_matches m
-        JOIN iptv_channels c ON m.iptv_channel_id = c.channel_id
-        JOIN iptv_sources s ON c.source_id = s.id
-        WHERE m.user_id = ?
-        ORDER BY c.name
-      `, [credential.user_id], (err, rows) => {
-        if (err) reject(err);
-        else resolve(rows);
-      });
-    });
+    // stream_id is a position in the playlist (getMatchedChannelRows order)
+    const channels = (await getMatchedChannelRows(credential.user_id)).map((ch) => ({
+      iptv_channel_id: ch.iptv_channel_id,
+      name: ch.name,
+      logo: ch.logo_url,
+      url: ch.stream_url,
+      source_username: ch.source_username,
+      source_password: ch.source_password,
+      source_mac: ch.source_mac,
+      source_type: ch.source_type
+    }));
 
     // Stream IDs are 1-indexed, array is 0-indexed
     const channel = channels[streamId - 1];
