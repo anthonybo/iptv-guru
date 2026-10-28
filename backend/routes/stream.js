@@ -1147,9 +1147,14 @@ function createFfmpegStreamConnection(streamUrl, streamKey, channel, res, req, l
         }
     });
 
-    // Capture stderr for diagnostics. Log warnings/errors but don't act on
-    // them — ffmpeg's exit code is the source of truth.
+    // Capture stderr for diagnostics. ffmpeg's exit code is the source of
+    // truth, with one exception: before the first byte, an answer that will
+    // not change on retry (the host doesn't exist, the provider refuses the
+    // account or doesn't have the channel) ends the stream at once. With
+    // -reconnect_on_http_error 4xx, ffmpeg otherwise spends ~13 s retrying a
+    // 404 or a 458, and the player sits on "Connecting…" before failing over.
     let stderrBuf = '';
+    const FATAL_BEFORE_DATA = /Failed to resolve hostname|HTTP error (40[0-7]|409|41\d|4[3-9]\d)\b/;
     ffmpegProc.stderr.on('data', (data) => {
         const text = data.toString();
         stderrBuf = (stderrBuf + text).slice(-4096);
@@ -1159,6 +1164,11 @@ function createFfmpegStreamConnection(streamUrl, streamKey, channel, res, req, l
             if (!trimmed) return;
             if (/error|fatal|invalid|failed/i.test(trimmed)) {
                 logger.warn(`[FFMPEG ${streamKey}] ${trimmed}`);
+            }
+            if (!firstChunkReceived && !isDestroyed && FATAL_BEFORE_DATA.test(trimmed)) {
+                logger.warn(`[FFMPEG ${streamKey}] Source won't play (${trimmed.replace(/^\[[^\]]*\]\s*/, '')}) — ending now so the player moves to another feed`);
+                recordSourceFailure(streamUrl, channel?.source_username, new Error(trimmed));
+                cleanup('source_refused');
             }
         });
     });
