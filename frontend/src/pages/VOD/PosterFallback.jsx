@@ -14,7 +14,7 @@ import React from 'react';
  * Criterion Collection title cards / Library of Congress catalog
  * entries.
  *
- * Used by both the grid (VodBrowse) and the single-item detail
+ * Used by both the poster rows and grid (home/TitleRow) and the single-item detail
  * page (VodDetail) so the missing-artwork aesthetic is consistent
  * across the app.
  */

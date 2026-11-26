@@ -26,6 +26,17 @@
   50%      { transform: scaleY(1); }
 }
 
+/* Movies & TV billboard (pages/VOD/home/Billboard.jsx): the backdrop eases in when the featured title changes. */
+@keyframes vodfade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* Movies & TV loading shapes: a light sweeping across (pages/VOD/home/Skeletons.jsx). */
+@keyframes vodshimmer {
+  to { transform: translateX(100%); }
+}
+
 /* Activity pop (components/Toast.jsx): rises a few pixels into place. */
 @keyframes popIn {
   from { opacity: 0; transform: translateY(6px); }

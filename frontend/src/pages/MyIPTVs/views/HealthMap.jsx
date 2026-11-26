@@ -13,15 +13,19 @@ export const MEASURES = [
   { key: 'channels', label: 'Channels', of: (s) => s.channel_count || 0 },
   { key: 'hd', label: 'HD channels', stat: 'hdChannels' },
   { key: 'uhd', label: '4K channels', stat: 'uhdChannels' },
-  { key: 'movies', label: 'Movies', stat: 'movies' },
-  { key: 'series', label: 'TV shows', stat: 'series' },
-  { key: 'vod', label: 'Movies + TV', stat: ['movies', 'series'] },
-  { key: 'uhdVod', label: '4K movies + TV', stat: ['uhdMovies', 'uhdSeries'] },
+  // vod: which flag says the count is known (stats from routes/sourceStats.js)
+  { key: 'movies', label: 'Movies', stat: 'movies', vod: 'moviesCounted' },
+  { key: 'series', label: 'TV shows', stat: 'series', vod: 'seriesCounted' },
+  { key: 'vod', label: 'Movies + TV', stat: ['movies', 'series'], vod: 'vodCounted' },
+  { key: 'uhdVod', label: '4K movies + TV', stat: ['uhdMovies', 'uhdSeries'], vod: 'vodCounted' },
   { key: 'smart', label: 'Smart', smart: true },
 ];
 const ABOUT = {
   smart: 'Sized by the best Top accounts score among its accounts: plays, picture, start time, connections, time left, USA channels and location. Only accounts that played in a test this week have a score.',
   hd: 'Channels with HD, FHD or 1080 in the name.',
+  movies: 'Movies each account offers. Counted from the provider in the background, one account a minute; not working accounts are skipped.',
+  series: 'TV shows each account offers. Counted from the provider in the background, one account a minute; not working accounts are skipped.',
+  vod: 'Movies plus TV shows. Counted from the provider in the background, one account a minute; not working accounts are skipped.',
   uhd: 'Channels with 4K, UHD or 2160p in the name or category.',
   uhdVod: 'Movies and shows with 4K, UHD or 2160p in the title or category.',
 };
@@ -65,13 +69,15 @@ export default function HealthMap({ groups, refreshStatus, testResults, renderSe
   const [measure, setMeasure] = useState(() => { try { return localStorage.getItem('myiptv:map-measure:v1') || 'accounts'; } catch { return 'accounts'; } });
   const m = MEASURES.find((x) => x.key === measure) || MEASURES[0];
   const needsStats = !m.of;
-  const { byId: stats, pending } = useSourceStats(true);
+  const { byId: stats, pending, vodPending } = useSourceStats(true);
   const [selectedKey, setSelectedKey] = useState(null);
 
   const tiles = useMemo(() => {
     const list = groups.map((g) => {
       const counts = g.sources.reduce((c, s) => { const h = getAccountHealth(s, refreshStatus[s.id], testResults[s.id]); c[h] = (c[h] || 0) + 1; return c; }, {});
-      return { g, counts, value: valueOf(m, g, stats) };
+      // Movies and shows are counted in the background; until one of its accounts is, a 0 means "not counted yet".
+      const uncounted = !!m.vod && !!stats && !g.sources.some((s) => stats[s.id]?.[m.vod]);
+      return { g, counts, uncounted, value: valueOf(m, g, stats) };
     }).sort((a, b) => b.value - a.value || b.g.sources.length - a.g.sources.length);
     const max = list[0]?.value || 0;
     return list.map((t, i) => ({ ...t, span: m.smart ? spanByRank(i, t.value) : spanOf(t.value, max) }));
@@ -108,9 +114,14 @@ export default function HealthMap({ groups, refreshStatus, testResults, renderSe
           {!stats ? 'Loading counts…' : `Still counting ${pending} of ${Object.keys(stats).length} accounts in the background; tiles grow as they're counted.`}
         </p>
       )}
+      {m.vod && stats && pending === 0 && vodPending > 0 && (
+        <p className="text-xs text-slate-400">
+          Movies and shows are still being counted for {vodPending} working account{vodPending === 1 ? '' : 's'}, about one a minute in the background (it pauses while you test, add or refresh). A tile marked “not counted” isn't empty.
+        </p>
+      )}
 
       <div className="grid auto-rows-[56px] grid-flow-dense grid-cols-4 gap-1 sm:grid-cols-8 lg:grid-cols-12">
-        {tiles.map(({ g, counts, value, span }) => {
+        {tiles.map(({ g, counts, value, span, uncounted }) => {
           const n = g.sources.length;
           const on = selected?.key === g.key;
           return (
@@ -119,13 +130,13 @@ export default function HealthMap({ groups, refreshStatus, testResults, renderSe
               type="button"
               onClick={() => setSelectedKey(on ? null : g.key)}
               aria-pressed={on}
-              title={`${g.domain}: ${n} account${n === 1 ? '' : 's'}, ${counts.ok || 0} working${m.key !== 'accounts' ? ` · ${m.label}: ${m.smart ? (value ? `best ${value}` : 'none verified') : value.toLocaleString()}` : ''}`}
+              title={`${g.domain}: ${n} account${n === 1 ? '' : 's'}, ${counts.ok || 0} working${m.key !== 'accounts' ? ` · ${m.label}: ${m.smart ? (value ? `best ${value}` : 'none verified') : uncounted ? 'not counted yet' : value.toLocaleString()}` : ''}`}
               style={{ gridColumn: `span ${span[0]}`, gridRow: `span ${span[1]}` }}
               className={`relative flex min-w-0 flex-col justify-between overflow-hidden rounded-md px-2.5 py-2 text-left ring-inset transition-[box-shadow,filter] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${tintOf(counts, n)} ${on ? 'ring-2 ring-cyan-300' : 'ring-1 ring-white/5'} ${!value && m.key !== 'accounts' ? 'opacity-60' : ''}`}
             >
               <b className="truncate text-[12px] font-semibold text-white [text-shadow:0_1px_2px_rgba(0,0,0,.5)]">{g.domain}</b>
               <span className="font-mono text-[11px] font-bold text-white/85">
-                {m.key === 'accounts' ? n : m.smart ? (value ? `best ${value}` : '—') : short(value)}
+                {m.key === 'accounts' ? n : m.smart ? (value ? `best ${value}` : '—') : uncounted ? <span className="font-sans font-medium text-white/60">not counted</span> : short(value)}
               </span>
               <span className="absolute inset-x-0 bottom-0 flex h-1" aria-hidden="true">
                 {['ok', 'warn', 'unknown', 'loading', 'error'].map((k) => (counts[k] ? <i key={k} style={{ width: `${(counts[k] / n) * 100}%` }} className={k === 'ok' ? 'bg-emerald-300' : k === 'error' ? 'bg-rose-400' : k === 'warn' ? 'bg-amber-300' : 'bg-slate-400'} /> : null))}

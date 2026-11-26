@@ -72,6 +72,26 @@ describe('My IPTV Sources views', () => {
     expect(screen.getByText('card for mixed.tv')).toBeTruthy();
   });
 
+  it('movies: a server none of whose accounts are counted yet says so instead of showing 0', async () => {
+    stats.get.mockResolvedValue({ stats: [
+      // 1: shows stored, movies not (a failed movie download): its 0 movies is not a real 0
+      { id: 1, counted: true, movies: 0, series: 900, moviesCounted: false, seriesCounted: true, vodCounted: false },
+      { id: 2, counted: true, movies: 0, moviesCounted: false, seriesCounted: false, vodCounted: false },
+      { id: 3, counted: true, movies: 0, moviesCounted: false, seriesCounted: false, vodCounted: false },
+      { id: 4, counted: true, movies: 0, moviesCounted: null, seriesCounted: null, vodCounted: null }, // not working: never counted, not "waiting"
+      { id: 5, counted: true, movies: 12000, moviesCounted: true, seriesCounted: true, vodCounted: true },
+      { id: 6, counted: true, movies: 0, moviesCounted: false, seriesCounted: false, vodCounted: false },
+    ] });
+    render(<HealthMap groups={GROUPS} refreshStatus={{}} testResults={{}} renderSelected={() => null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Movies' }));
+    const tile = (name) => screen.getByRole('button', { name: new RegExp(`^${name.replace('.', '\\.')}`) });
+    await waitFor(() => expect(within(tile('big.tv')).getByText('not counted')).toBeTruthy());
+    expect(within(tile('mixed.tv')).getByText('12k')).toBeTruthy(); // one counted account is enough
+    expect(screen.getByText(/still being counted for 4 working accounts/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'TV shows' }));
+    await waitFor(() => expect(within(tile('big.tv')).getByText('900')).toBeTruthy()); // its shows are known
+  });
+
   it('split: picks the first server, filters by name or login, and "Need you" keeps only servers with failures', () => {
     render(<ServerSplit groups={GROUPS} refreshStatus={{}} testResults={{}} renderSelected={(g) => <div>card for {g.domain}</div>} />);
     expect(screen.getByText('card for big.tv')).toBeTruthy();

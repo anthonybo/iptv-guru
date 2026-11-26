@@ -1,4 +1,18 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+
+// Pages have addresses (2026-11-25): /movies, /guide, /multiview, … so a refresh
+// keeps the page and Back/Forward move between pages. The first path segment is
+// the page; pages may own the rest (Movies & TV: /movies/title/m:12).
+export const PAGES = ['myiptvs', 'epg', 'channels', 'guide', 'liveevents', 'player', 'multiview', 'movies', 'series', 'dashboard', 'editor', 'publish'];
+const pageFromPath = () => {
+  const seg = window.location.pathname.split('/')[1];
+  return PAGES.includes(seg) ? seg : null;
+};
+// The live channel being watched, so a refresh on /player keeps playing it.
+const WATCH_KEY = 'iptvguru:watch-channel';
+const readWatchChannel = () => {
+  try { return pageFromPath() === 'player' ? JSON.parse(sessionStorage.getItem(WATCH_KEY) || 'null') : null; } catch { return null; }
+};
 
 const AppContext = createContext(null);
 
@@ -13,7 +27,13 @@ export function AppProvider({ children }) {
   const [categories, setCategories] = useState([]);
   const [hiddenCategories, setHiddenCategories] = useState([]);
   const [selectedCategory, setSelectedCategory] = useState(null);
-  const [selectedChannel, setSelectedChannel] = useState(null);
+  const [selectedChannel, setSelectedChannel] = useState(readWatchChannel);
+  useEffect(() => {
+    try {
+      if (selectedChannel) sessionStorage.setItem(WATCH_KEY, JSON.stringify(selectedChannel));
+      else sessionStorage.removeItem(WATCH_KEY); // nothing playing: a refresh shouldn't bring the last one back
+    } catch { /* too big or private mode: a refresh just won't restore it */ }
+  }, [selectedChannel]);
   const [selectedSourceFilter, setSelectedSourceFilter] = useState(null);
 
   // EPG state
@@ -26,7 +46,21 @@ export function AppProvider({ children }) {
   const [loadingSources, setLoadingSources] = useState(false);
 
   // UI state
-  const [activeTab, setActiveTab] = useState('myiptvs');
+  const [activeTab, setActiveTabState] = useState(() => pageFromPath() || 'myiptvs');
+  // Changing page writes its address (a new history entry); the page's own sub-address starts over.
+  const setActiveTab = useCallback((tab) => {
+    setActiveTabState(tab);
+    // Only real pages get an address: 'configure' (useAppChannels) isn't one, and App.js sends it on to My IPTVs.
+    if (PAGES.includes(tab) && pageFromPath() !== tab) window.history.pushState({ page: tab }, '', `/${tab}`);
+  }, []);
+  // Back / Forward between pages.
+  useEffect(() => {
+    if (!pageFromPath() && window.location.pathname === '/') window.history.replaceState({ page: activeTab }, '', `/${activeTab}${window.location.search}`);
+    const onPop = () => { const p = pageFromPath(); if (p) setActiveTabState(p); };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [showSidebar, setShowSidebar] = useState(true);
   const [status, setStatus] = useState('');
   const [statusType, setStatusType] = useState('info');

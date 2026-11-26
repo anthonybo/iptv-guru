@@ -529,4 +529,37 @@ happening to fall the right way, not a fix.
 
 **What worked:** `SET LOCAL enable_bitmapscan = off` for that statement. A GIN
 index can only be used through a bitmap scan, so the trigram index drops out
-whatever the estimates say. Test passes; source 973's check takes 1.8 s on live.
+whatever the estimates say. Source 973's check takes 1.8 s on live, plan on the
+primary key (user_id, name).
+
+**Correction, same day: no test guards this fix.** "the names step skips names
+it already has" later failed WITH the fix (2,024 reads): on the test database's
+never-analysed 2,000-row partition (guessed at 1 row) Postgres used the primary
+key for user_id only and filtered names, a different bad plan. With both tables
+ANALYZEd (now done in the test, as live tables are) it passes, but it also
+passes with the fix removed. So the test checks the normal case only; the fix's
+evidence is the live plan and timing above. Reproducing the trigram plan in a
+test needs stale statistics that make the trigram index look cheaper, not found yet.
+
+## Search "best match" ranking that only the backend ever used (2026-11-25, fixed 2026-11-26)
+
+**Area:** `backend/routes/vod/catalogQuery.js` (relevance sort), `frontend/src/services/vodService.js`
+
+**What was changed:** Exact title first ("Batman", "The Batman"), then titles that start
+with the search, then the most carried. It became the server's default sort whenever a search
+is given, and the grid's sort menu shows "Best match" while searching. A backend test
+(`vodHome.test.js`, "an exact title wins a search") passed, and it was reported as done.
+
+**What actually happened:** It never reached the page. `vodService.getMovies` and
+`getSeriesList` sent `sort: opts.sort || 'recent'`, so every search without a chosen sort
+asked for newest first. The menu said "Best match" because it computed its own default.
+Searching "batman" showed "Batman: The Doom That Came to Gotham" first, and "Batman" (1989)
+sat in the second row.
+
+**What was measured:** In the browser, the grid order was newest-first. `catalogPage('movie', 2,
+{ search: 'batman' })` called directly returned The Batman, then Batman, so the server was right
+and the request was wrong. The fix was `sort: opts.sort || undefined`
+(`vodService.sort.test.js` fails without it).
+
+**Lesson:** a ranking change isn't done until the page's own request is checked. Read the
+parameters the frontend actually sends, not the backend's default.

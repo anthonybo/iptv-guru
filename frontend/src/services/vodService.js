@@ -37,9 +37,17 @@ async function getMovies(opts = {}) {
       sourceId: opts.sourceId || undefined,
       categoryId: opts.categoryId || undefined,
       genre: opts.genre || undefined,
+      service: opts.service || undefined,
+      collection: opts.collection || undefined,
+      yearFrom: opts.yearFrom || undefined,
+      yearTo: opts.yearTo || undefined,
+      // Only titles that play unless asked for everything (backend routes/vod/catalogQuery.js).
+      all: opts.all ? '1' : undefined,
       cursor: opts.cursor || undefined,
       pageSize: opts.pageSize || 30,
-      sort: opts.sort || 'recent'
+      // None chosen: the server picks (best match while searching, else newest). Sending 'recent'
+      // here hid the exact-title ranking from every search (2026-11-26).
+      sort: opts.sort || undefined
     },
     // AbortSignal so superseding fetches cancel in-flight requests.
     // Same rationale as getSeriesList.
@@ -70,9 +78,17 @@ async function getSeriesList(opts = {}) {
       sourceId: opts.sourceId || undefined,
       categoryId: opts.categoryId || undefined,
       genre: opts.genre || undefined,
+      service: opts.service || undefined,
+      collection: opts.collection || undefined,
+      yearFrom: opts.yearFrom || undefined,
+      yearTo: opts.yearTo || undefined,
+      // Only titles that play unless asked for everything (backend routes/vod/catalogQuery.js).
+      all: opts.all ? '1' : undefined,
       cursor: opts.cursor || undefined,
       pageSize: opts.pageSize || 30,
-      sort: opts.sort || 'recent'
+      // None chosen: the server picks (best match while searching, else newest). Sending 'recent'
+      // here hid the exact-title ranking from every search (2026-11-26).
+      sort: opts.sort || undefined
     },
     // Caller can pass an AbortSignal to cancel an in-flight request
     // when a newer one supersedes it. Without this, a slow TV-series
@@ -200,7 +216,46 @@ async function buildPlaybackUrl(kind, streamId, container, pickPlaybackTier, opt
   return { url, tier, reason: decision.reason, probe };
 }
 
+// Free connection slots on accounts (2026-11-26): { [sourceId]: { active, max, state } }.
+async function getSlots(sourceIds) {
+  if (!sourceIds.length) return {};
+  const r = await apiClient.get('/vod/slots', { params: { ids: sourceIds.join(',') } });
+  return r.data.slots || {};
+}
+
+// Movies & TV home (2026-11-25): rows, Continue Watching, My List.
+async function getHome(kind = 'all', { signal } = {}) {
+  const r = await apiClient.get('/vod/home', { params: { kind }, signal });
+  return r.data;
+}
+async function getProgress(itemId) {
+  const r = await apiClient.get(`/vod/progress/${encodeURIComponent(itemId)}`);
+  return r.data.progress;
+}
+async function saveProgress(body) {
+  const r = await apiClient.post('/vod/progress', body);
+  return r.data;
+}
+async function clearProgress(itemId) {
+  await apiClient.delete(`/vod/progress/${encodeURIComponent(itemId)}`);
+}
+async function getList() {
+  const r = await apiClient.get('/vod/list');
+  return r.data.list;
+}
+async function setListed(itemId, listed) {
+  if (listed) await apiClient.put(`/vod/list/${encodeURIComponent(itemId)}`);
+  else await apiClient.delete(`/vod/list/${encodeURIComponent(itemId)}`);
+}
+
 export default {
+  getSlots,
+  getHome,
+  getProgress,
+  saveProgress,
+  clearProgress,
+  getList,
+  setListed,
   getCategories,
   getGenres,
   getMovies,

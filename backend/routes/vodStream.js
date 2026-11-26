@@ -43,6 +43,9 @@ const VOD_USER_AGENT =
 // endpoints; Chrome UA sometimes hits anti-bot rules. Stalker proxy
 // (when added) will need its own MAG250 UA + Cookie.
 
+// 10 s: the player switches early on its own; this frees a dead provider connection fast.
+const UPSTREAM_IDLE_MS = Number(process.env.VOD_UPSTREAM_IDLE_MS) || 10 * 1000;
+
 const RANGE_HEADERS = ['range', 'if-range', 'if-none-match', 'if-modified-since'];
 const PASSTHROUGH_RESPONSE_HEADERS = [
   'content-type',
@@ -97,13 +100,31 @@ async function streamUrlThrough(req, res, upstreamUrl) {
     res.setHeader('accept-ranges', 'bytes');
   }
 
+  // A provider that stops sending but keeps the connection open froze playback with no
+  // error (2026-11-25, lordstreams). Silence while the browser is still asking for data
+  // (our side isn't backed up) for UPSTREAM_IDLE_MS ends the response, so the player sees
+  // an error and moves to the next copy. Backpressure (the browser has enough buffered
+  // and stops reading) is not silence: then writableNeedDrain is true and nothing counts.
+  let lastData = Date.now();
+  upstream.body.on('data', () => { lastData = Date.now(); });
+  const idle = setInterval(() => {
+    if (res.writableNeedDrain) { lastData = Date.now(); return; }
+    if (Date.now() - lastData < UPSTREAM_IDLE_MS) return;
+    logger.warn(`[VOD proxy] upstream sent nothing for ${UPSTREAM_IDLE_MS / 1000}s; ending the response so the player can switch copies`);
+    clearInterval(idle);
+    try { upstream.body.destroy(); } catch (_e) { /* noop */ }
+    try { res.destroy(); } catch (_e) { /* noop */ }
+  }, 2000);
+
   // Clean up upstream if client disconnects mid-stream.
   const cleanup = () => {
+    clearInterval(idle);
     try { upstream.body.destroy(); } catch (_e) { /* noop */ }
   };
   req.on('close', cleanup);
   req.on('aborted', cleanup);
   res.on('close', cleanup);
+  upstream.body.on('end', () => clearInterval(idle));
 
   upstream.body.pipe(res);
 }
@@ -430,3 +451,4 @@ router.get('/episode/:episodeStreamId', requireAuth, async (req, res) => {
 });
 
 module.exports = router;
+module.exports._streamUrlThrough = streamUrlThrough; // tests (test/vodProxyIdle.test.js)

@@ -8,6 +8,7 @@
  * timed out). A background tick refreshes the account whose stats are
  * missing or older than its last successful refresh, then a week-old one.
  * Database only, but it still yields to the user's own work (foregroundWork).
+ * Accounts without a stored catalog get movie and show counts from vodCounts.js.
  */
 const pg = require('./postgresService');
 const logger = require('../utils/logger');
@@ -43,9 +44,14 @@ async function computeFor(sourceId) {
         `INSERT INTO source_content_stats (source_id, channels, hd_channels, uhd_channels, movies, series, uhd_movies, uhd_series, computed_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
          ON CONFLICT (source_id) DO UPDATE SET channels = EXCLUDED.channels, hd_channels = EXCLUDED.hd_channels,
-            uhd_channels = EXCLUDED.uhd_channels, movies = EXCLUDED.movies, series = EXCLUDED.series,
-            uhd_movies = EXCLUDED.uhd_movies, uhd_series = EXCLUDED.uhd_series, computed_at = now()`,
-        [id, ch.channels, ch.hd, ch.uhd, m.n, s.n, m.uhd, s.uhd]
+            uhd_channels = EXCLUDED.uhd_channels, computed_at = now(),
+            -- Per kind: none stored but vodCounts.js counted them from the provider -> keep that count, not a 0.
+            -- (Some accounts have their shows stored but not their movies, e.g. after a failed movie download.)
+            movies     = CASE WHEN $9  AND source_content_stats.vod_counted_at IS NOT NULL THEN source_content_stats.movies     ELSE EXCLUDED.movies END,
+            uhd_movies = CASE WHEN $9  AND source_content_stats.vod_counted_at IS NOT NULL THEN source_content_stats.uhd_movies ELSE EXCLUDED.uhd_movies END,
+            series     = CASE WHEN $10 AND source_content_stats.vod_counted_at IS NOT NULL THEN source_content_stats.series     ELSE EXCLUDED.series END,
+            uhd_series = CASE WHEN $10 AND source_content_stats.vod_counted_at IS NOT NULL THEN source_content_stats.uhd_series ELSE EXCLUDED.uhd_series END`,
+        [id, ch.channels, ch.hd, ch.uhd, m.n, s.n, m.uhd, s.uhd, m.n === 0, s.n === 0]
     );
 }
 
@@ -95,7 +101,11 @@ function start() {
 /** Every account of the user's, with its counts (zeros until counted). */
 async function forUser(userId) {
     const r = await pg.query(
-        `SELECT s.id, c.channels, c.hd_channels, c.uhd_channels, c.movies, c.series, c.uhd_movies, c.uhd_series, c.computed_at
+        `SELECT s.id, s.type, s.last_refresh_status, c.channels, c.hd_channels, c.uhd_channels, c.movies, c.series, c.uhd_movies, c.uhd_series, c.computed_at,
+                -- Each kind is known when some of it is stored, or vodCounts.js counted it (a 0 then is real).
+                (c.movies > 0 OR (c.vod_counted_at IS NOT NULL AND c.vod_count_error IS NULL)) AS movies_known,
+                (c.series > 0 OR (c.vod_counted_at IS NOT NULL AND c.vod_count_error IS NULL)) AS series_known,
+                c.vod_count_error
            FROM iptv_sources s LEFT JOIN source_content_stats c ON c.source_id = s.id
           WHERE s.user_id = $1`, [userId]);
     return r.rows;
