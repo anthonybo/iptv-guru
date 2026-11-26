@@ -114,6 +114,26 @@ const userSourcesScope = `
  * Backed by the GIN index on the genres column so the per-genre
  * COUNT is fast even at scale.
  */
+// The browse catalogs' rebuild state, for the sidebar's Catalog indicator.
+router.get('/catalog/status', requireAuth, async (req, res) => {
+  try {
+    res.json({ catalogs: await vodCatalog.getStatus(req.user.id) });
+  } catch (err) {
+    logger.error(`[vod] catalog status: ${err.message}`);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Stop a running catalog rebuild (it rolls back; the catalog stays as it was).
+router.post('/catalog/:kind/cancel', requireAuth, async (req, res) => {
+  try {
+    res.json(await vodCatalog.cancelBuild(req.user.id, req.params.kind));
+  } catch (err) {
+    logger.error(`[vod] catalog cancel: ${err.message}`);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/genres', requireAuth, async (req, res) => {
   try {
     const userId = req.user.id;

@@ -41,6 +41,8 @@ export const useChannels = (sessionId, sourceId = null) => {
   // available" even though the categories fetch was still pending.
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [error, setError] = useState(null);
+  // Bumped by retry() to run both fetches again after a failure.
+  const [attempt, setAttempt] = useState(0);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   // Per-page row count. Previously 1000, which meant the initial
@@ -91,7 +93,7 @@ export const useChannels = (sessionId, sourceId = null) => {
           return;
         }
         console.error('Error fetching categories:', err);
-        if (isSubscribed) setError(err.message);
+        if (isSubscribed) setError(err.response?.data?.message || err.message);
       } finally {
         if (isSubscribed) setCategoriesLoading(false);
       }
@@ -102,7 +104,7 @@ export const useChannels = (sessionId, sourceId = null) => {
       isSubscribed = false;
       abortController.abort();
     };
-  }, [sessionId, sourceId]);
+  }, [sessionId, sourceId, attempt]);
 
   // Save search term to sessionStorage whenever it changes
   useEffect(() => {
@@ -145,6 +147,7 @@ export const useChannels = (sessionId, sourceId = null) => {
 
     const fetchChannels = async () => {
       setLoading(true);
+      setError(null);
 
       try {
         // Build URL with category filter if selected
@@ -208,7 +211,9 @@ export const useChannels = (sessionId, sourceId = null) => {
 
         console.error('Error fetching channels:', err);
         if (isSubscribed) {
-          setError(err.message);
+          setError(err.response?.data?.message || err.message);
+          // Stop the load-more footer from asking again on every scroll.
+          setHasMore(false);
         }
       } finally {
         if (isSubscribed) {
@@ -224,7 +229,7 @@ export const useChannels = (sessionId, sourceId = null) => {
       isSubscribed = false;
       abortController.abort();
     };
-  }, [sessionId, page, selectedCategories, sourceId, debouncedSearchTerm]);
+  }, [sessionId, page, selectedCategories, sourceId, debouncedSearchTerm, attempt]);
 
   // Filter channels based on selected categories (search is handled on backend)
   const filteredChannels = useMemo(() => {
@@ -295,6 +300,7 @@ export const useChannels = (sessionId, sourceId = null) => {
     loading,
     categoriesLoading,
     error,
+    retry: () => { setError(null); setHasMore(true); setAttempt((n) => n + 1); },
     hasMore,
     setSearchTerm,
     toggleCategory,

@@ -284,9 +284,95 @@ describe('parseBulkSources — account cards (Telegram style)', () => {
     expect(r.entries).toEqual([xtream('http://xt.tv:8080', 'bob', 'secret')]);
   });
 
+  it('reads labels written with look-alike letters from other alphabets', () => {
+    // ᴩ is a Greek small-capital rho, ѕ Cyrillic dze, р Cyrillic er, ᵁˢᴱᴿ superscripts.
+    const r = clean(parseBulkSources(
+      '├● 👑 ᵁˢᴱᴿ : Pxhtmm833\n├● 🔐 ᴩᴀѕѕ : Pxhtmm833\n├● 🌐 ѕеrvеr : http://cards.example:80'));
+    expect(r.entries).toEqual([xtream('http://cards.example', 'Pxhtmm833', 'Pxhtmm833')]);
+    expect(r.errors).toEqual([]);
+    const greek = clean(parseBulkSources('ᴜꜱᴇʀ : a1\nΡΑЅЅ : p1\nꜱᴇʀᴠᴇʀ : http://x.tv:8080'));
+    expect(greek.entries).toEqual([xtream('http://x.tv:8080', 'a1', 'p1')]);
+  });
+
+  it('never folds the value: a password keeps its own characters', () => {
+    const r = clean(parseBulkSources('SERVER: http://x.tv\nᴜꜱᴇʀ : bob\nᴘᴀꜱꜱ : пароль1ᴘ'));
+    expect(r.entries).toEqual([xtream('http://x.tv', 'bob', 'пароль1ᴘ')]);
+  });
+
+  it('reads cards with arrows between label and value, and "link" as the server', () => {
+    // As pasted 2026-10-29: small-capital labels, emoji, "➝" separators.
+    const card = [
+      '📟 link ➝ http://alpha.example:80', '🌐 Uꜱᴇʀ ➝ Ccjcdp6', '🔒 Pᴀꜱꜱ ➝ Gwvtat8', '',
+      '📟 link → http://bravo.example:80', '🌐 USER -> Dayuy8', '🔒 PASS => Qxtyu896', '',
+      '📟 link ➜ http://charlie.example:80', '🌐 Uꜱᴇʀ ➝ Ehewvrs265', '🔒 Pᴀꜱꜱ ➝ Ehewvrs265',
+    ].join('\n');
+    const { entries, errors } = parseBulkSources(card);
+    expect(errors).toEqual([]);
+    expect(entries.map((e) => [e.server, e.username, e.password])).toEqual([
+      ['http://alpha.example', 'Ccjcdp6', 'Gwvtat8'],
+      ['http://bravo.example', 'Dayuy8', 'Qxtyu896'],
+      ['http://charlie.example', 'Ehewvrs265', 'Ehewvrs265'],
+    ]);
+  });
+
+  it('leaves an arrow inside a value alone', () => {
+    const { entries } = parseBulkSources('Server: http://a.example.com:8080\nUser: bob\nPass: x->y');
+    expect(entries[0].password).toBe('x->y');
+  });
+
   it('still errors when no card names a server', () => {
     const r = clean(parseBulkSources('ᴜꜱᴇʀ : bob\nᴘᴀꜱꜱ : secret'));
     expect(r.entries).toEqual([]);
     expect(r.errors).toHaveLength(1);
+  });
+});
+
+describe('parseBulkSources — one server, a list of user:pass lines', () => {
+  it('binds bare user:pass lines to the Default server field', () => {
+    const r = clean(parseBulkSources(
+      'cvr472482842747:58259d27r769\nnxz8738974587722:847v7238n3gd',
+      { defaultPortal: 'http://delta.example:8080' },
+    ));
+    expect(r.entries).toEqual([
+      xtream('http://delta.example:8080', 'cvr472482842747', '58259d27r769'),
+      xtream('http://delta.example:8080', 'nxz8738974587722', '847v7238n3gd'),
+    ]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('accepts user@pass too, and a server URL on its own line above the list', () => {
+    const r = clean(parseBulkSources('http://srv.tv:8080\nalice@hunter2\nbob:sw0rd'));
+    expect(r.entries).toEqual([
+      xtream('http://srv.tv:8080', 'alice', 'hunter2'),
+      xtream('http://srv.tv:8080', 'bob', 'sw0rd'),
+    ]);
+  });
+
+  it('keeps an email username on a user:pass line', () => {
+    const r = clean(parseBulkSources('me@mail.com:secret', { defaultPortal: 'http://srv.tv' }));
+    expect(r.entries).toEqual([xtream('http://srv.tv', 'me@mail.com', 'secret')]);
+  });
+
+  it('reports an account with " @ " pasted into it instead of skipping it silently', () => {
+    const r = clean(parseBulkSources(
+      'pro166178172   @ 0660:pxmk7474b7t9\nrce8684557566567:pxmk7474b7t9',
+      { defaultPortal: 'http://delta.example:8080' },
+    ));
+    expect(r.entries).toEqual([xtream('http://delta.example:8080', 'rce8684557566567', 'pxmk7474b7t9')]);
+    expect(r.errors).toEqual([{ line: 1, reason: expect.stringMatching(/" @ " pasted into the middle/) }]);
+  });
+
+  it('does not take card metadata or a host:port for an account', () => {
+    const r = clean(parseBulkSources(
+      'Status:Active\nMax:2\nExp:2027-01-01\nTelegram:@sellerbot\nsrv.tv:8080\nalice:hunter2',
+      { defaultPortal: 'http://srv.tv:8080' },
+    ));
+    expect(r.entries).toEqual([xtream('http://srv.tv:8080', 'alice', 'hunter2')]);
+  });
+
+  it('says where to put the server when a list of accounts has none', () => {
+    const r = clean(parseBulkSources('alice:hunter2'));
+    expect(r.entries).toEqual([]);
+    expect(r.errors).toEqual([{ line: 1, reason: expect.stringMatching(/Default server field/) }]);
   });
 });

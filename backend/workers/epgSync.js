@@ -43,6 +43,7 @@ const copyFrom = require('pg-copy-streams').from;
 const xmltv = require('./xmltvStream');
 const guideLinks = require('./guideLinks');
 const guidePrograms = require('./guidePrograms');
+const saveYield = require('./saveYield');
 
 const args = new Set(process.argv.slice(2));
 const TRIGGER = args.has('--schedule') ? 'schedule' : 'manual';
@@ -204,7 +205,7 @@ const pgArray = (list) => `{${list.map(c => `"${c.replace(/\\/g, '\\\\').replace
  * Stream the kept programmes into a temp table, then replace the source's rows
  * in one short transaction.
  */
-async function load(db, src, file, channels, want, onProgress) {
+async function load(db, src, file, channels, want, onProgress, yieldToSaves = () => null) {
   await db.query(
     `INSERT INTO epg_sources (id, name, url) VALUES ($1, $2, $3)
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, url = EXCLUDED.url`, [src.id, src.name, src.url]);
@@ -234,7 +235,10 @@ async function load(db, src, file, channels, want, onProgress) {
         ].map(esc).join('\t');
         ok = copy.write(`${line}\n`);
       }
-      return ok ? null : new Promise(r => copy.once('drain', r));
+      // Pause the parse while an account is being saved (see saveYield).
+      const paused = yieldToSaves();
+      if (ok && !paused) return null;
+      return Promise.all([ok ? null : new Promise(r => copy.once('drain', r)), paused]);
     }
   });
   copy.end();
@@ -328,15 +332,47 @@ async function main() {
   const timer = setInterval(beat, 3000);
   if (TRIGGER === 'manual') { notify('Updating the TV guide…'); announced = true; }
 
+  // A user adding or refreshing accounts goes first: each heavy step waits
+  // while a channel save is running in the web server, and a programme load
+  // pauses between batches (workers/saveYield.js).
+  const yieldOpts = (step) => ({
+    onPause: () => { run.step = `Waiting for an account to finish saving (${step})`; }
+  });
+  const giveWay = async (step) => {
+    const before = run.step;
+    const ms = await saveYield.waitWhileSaving(meta, yieldOpts(step));
+    if (ms > 1000) { log(`${step}: waited ${Math.round(ms / 1000)}s for account saves`); run.step = before; }
+  };
+
   // Guide links first: they decide which channels' programmes are kept below.
   // (They read the channel lists from the previous load, so a newly linked
   // channel's programmes arrive on the next run, from the cached file.)
-  run.step = 'Linking guide channels to your feeds';
+  const linking = 'Linking guide channels to your feeds';
+  run.step = linking;
   try {
     const users = (await db.query('SELECT DISTINCT user_id FROM iptv_sources WHERE user_id IS NOT NULL')).rows;
     for (const { user_id: u } of users) {
+      await giveWay('guide links');
       const t = Date.now();
-      const r = await guideLinks.buildLinks(db, u);
+      // The rebuild reads every feed the user has, a part at a time, and
+      // stops between parts while an account is saved or queued for the
+      // channel search (saveYield.channelGate).
+      const gate = saveYield.channelGate(meta, u, {
+        onPause: (why) => {
+          run.step = why === 'queue' ? 'Waiting for new accounts to reach channel search (guide links)'
+            : 'Waiting for an account to finish saving (guide links)';
+        },
+        onResume: () => { run.step = linking; },
+        onGiveUp: (why, ms) => log(`guide links for user ${u}: stopped waiting for ${why === 'queue' ? 'the channel search queue' : 'account saves'} after ${Math.round(ms / 1000)}s, reading anyway`)
+      });
+      const r = await guideLinks.buildLinksIfChanged(db, u, { force: FORCE, gate });
+      if (r.skipped) { log(`guide links for user ${u}: unchanged, not rebuilt`); continue; }
+      const secs = (ms) => Math.round(ms / 1000);
+      const { saves, queue, redo } = r.paused;
+      if (secs(saves + queue) > 0) {
+        log(`guide links for user ${u}: paused ${secs(saves + queue)}s for account saves` +
+          `${secs(queue) ? ` (${secs(queue)}s of it for the channel search queue)` : ''}${redo ? '; rebuilding again next sync' : ''}`);
+      }
       log(`guide links for user ${u}: ${r.channels} channels (${r.tvg} by tvg-id, ${r.callsign} by call letters, ${r.name} by name) from ${r.candidates} feeds in ${Math.round((Date.now() - t) / 1000)}s`);
     }
   } catch (err) {
@@ -374,8 +410,15 @@ async function main() {
       if (fresh) { outcomes.push(outcome); continue; }
 
       if (!announced) { notify('Updating the TV guide…'); announced = true; }
+      await giveWay(s.name);
       run.step = `Loading ${s.name}`;
-      const res = await load(db, s, dl.file, channels, want, (f) => part(0.3 + f * 0.7));
+      const yieldNow = saveYield.yielder(meta, {
+        onPause: () => { run.step = `Waiting for an account to finish saving (${s.name})`; }
+      });
+      const res = await load(db, s, dl.file, channels, want, (f) => { part(0.3 + f * 0.7); }, () => {
+        const p = yieldNow();
+        return p && p.then((ms) => { run.step = `Loading ${s.name}`; if (ms > 1000) log(`${s.name}: paused ${Math.round(ms / 1000)}s for account saves`); });
+      });
       await db.query(
         `UPDATE epg_source_state SET loaded_at = NOW(), wanted_hash = $2, channels = $3, programs = $4, last_error = NULL, error_at = NULL WHERE url = $1`,
         [s.url, wantHash, res.channels, res.programs]);
@@ -396,6 +439,7 @@ async function main() {
   const failed = outcomes.filter(o => o.status === 'failed');
   // The guide's own small copy of listings (epg_guide_programs).
   if (loaded.length || guideStale) {
+    await giveWay('guide listings');
     run.step = 'Updating the guide';
     await beat();
     try {

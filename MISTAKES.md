@@ -422,3 +422,111 @@ only ids that left the file. Fewer partitions (dropping dead ones) also shrinks 
 per-row FK cost. After a swap that removes many rows, `VACUUM (ANALYZE)` the
 partition: before it, a 13k-row guide read of a partition with 3M dead rows took
 15–30 s (40 ms after, warm).
+
+## Making the incremental VOD catalog rebuild faster than ~70 s (not solved)
+
+**Area:** `backend/services/vodCatalogService.js` (`buildRefreshSql(kind, { keyed: true })`)
+
+Incremental rebuilds (migration 068: `source_ids` + name-key index) replaced full ones on
+2026-10-29: measured 70 s (movies, 4,115 titles of source 303) and 64 s (series) against
+713 s / 578 s full. Four attempts to get the movie lookup to seconds, all measured:
+
+1. **`ANALYZE movie_streams`** so the new expression index had statistics. The planner
+   still read all 527k unenriched rows (Bitmap Heap Scan, recheck `movie_id IS NULL`). Its
+   estimate is ~2,600 rows per name key; the real number is ~3 (max 35, measured over all
+   unenriched rows), so 3.5k keys looked bigger than the table. ANALYZE itself took 467 s.
+2. **`SET LOCAL enable_seqscan = off`**: plan switched to the bitmap scan above; still >300 s.
+3. **Split into `UNION ALL` of the id half and the name half**: id half used its index, name
+   half still the bitmap scan; 82 s.
+4. **One `LATERAL` index lookup per key**: plan correct (nested loop, name-key index), but
+   >240 s on the real keys — and 168 keys alone >60 s while ONE key took 151 ms.
+
+**What actually limited every measurement:** the disk. At the same time a simple count over
+`movie_streams` took 276 s and the "= ANY" form that measured 70 s earlier also hit 240 s.
+Other work was saturating it (see the next entry). The form kept is "= ANY" (the one with
+a real-world measurement). **Measure again with the disk quiet before trying a fifth form.**
+
+**Update (research, then measured):** the ~2,600 estimate was Postgres 15 ignoring the
+statistics of a PARTIAL expression index (selfuncs.c) and using the default 0.5%:
+0.005 x 527k = 2,636. `CREATE STATISTICS ... ON (md5(lower(trim(provider_name))))`
+(migration 070) + ANALYZE took the estimate to 1 row/key and the plan to a BitmapOr of
+both indexes (cost 900k -> 28k). Wall time did NOT follow: 177 s, because the ~13k rows
+sit on ~13k scattered heap pages (random reads, no prefetch on PG15/macOS). During that
+run the disk did 127 MB/s while Postgres read 0 MB/s: macOS swap (5.6 of 6 GB used) owned
+the disk. Timings taken while the laptop swaps are not comparable with each other.
+
+## Disabling an EPG source emptied the web guide two days later (fixed 2026-10-30)
+
+**What was changed:** "EPG Share 01 - All Sources" (a 48-minute parse) was disabled in
+`config/epg_sources.json` in favour of the smaller US Locals / US Cable / US Sports files,
+which carry the same `.us2` / `.us_locals1` channel ids. It looked safe: same channels,
+less work, and the sync ran fine.
+
+**What actually happened:** `workers/guideLinks.js` read channel ids from every source in
+`epg_channels`, including the disabled one (its channel list is never deleted), and kept
+the first source it saw per id. All 1,859 guide channels stayed linked to All Sources,
+which was no longer downloaded. When its last listings ran out (2026-10-29 21:00) the
+sync logged `guide listings: 0 for 1859 channels` and the web guide went empty, while
+US Cable had 52,777 fresh listings for the same ids. (The launchd job had also dropped
+out on Oct 28, which hid it: no sync ran to log the zero.)
+
+**Fix:** guide links only consider enabled sources (`enabledSourceIds`, the sync's own
+rule). **Check after changing EPG sources:** the sync log line `guide listings: N` must
+not be 0, and `SELECT epg_source_id, count(*) FROM epg_guide_channels GROUP BY 1`
+must only name enabled sources.
+
+## Capping concurrency per provider host to avoid rate limits (bulk-add Check accounts)
+
+**Area:** `backend/services/accountCheckService.js`, `frontend/src/hooks/useAccountCheck.js`
+
+**What was changed:** Check accounts was built to be "light". It limited each
+provider host to 2 account lookups and 1 channel-list download in flight, with 6
+requests in flight from the browser. The idea was that a long list of accounts on
+one panel would then never trip its rate limit.
+
+**What actually happened:** A list of 834 accounts on one panel got the user's IP
+blocked within about 40 s. The cap limited how many requests were open at once,
+not how many went out per second. Lookups take about 200 ms each, so the cap
+still allowed about 10 requests a second.
+
+**What was measured (2026-11-03):**
+- From 21:55:30 to 21:56:00, 321 lookups succeeded, plus channel-list downloads.
+- From 21:56:10 on, the panel answered nginx `502 Bad Gateway` to every request
+  from this IP, including `GET /`.
+- check-host.net nodes in Brazil, Iran and New York got `302` for the same URL at
+  the same time, so it was a block on this IP, not an outage.
+
+**Replaced by:**
+- One request at a time per host, at least `ACCOUNT_CHECK_HOST_GAP_MS` (1 s)
+  apart, across lookups, list downloads and stream tests.
+- A 10-minute cooldown after 3 refusals in a row; accounts on that host show
+  "Not checked".
+- At most 2 channel-list downloads per host per run.
+
+Whether 1 s is slow enough for every panel is not known; the gap is configurable.
+
+## Channel-name insert stalls: giving the owner as a value alone (2026-11-25)
+
+**Area:** `backend/services/postgresService.js` `addChannelNames`, `iptv_channel_names`
+
+**The problem:** the insert that adds an account's names to `iptv_channel_names`
+sometimes ran 4-5 minutes (up to 17 min in older logs) instead of under a second,
+and it holds the one save slot, so bulk adds waited 210 s each behind it. Postgres
+was checking each name through `idx_iptv_channel_names_name_trgm` (trigram GIN)
+instead of the primary key, picked because a stale partition estimate guessed
+2,158 distinct names for 48,458.
+
+**What was changed first:** pass the owner's `user_id` as a parameter instead of
+joining `iptv_sources`, so the primary key (user_id, name) could match on both
+columns. On the live data the plan switched to the primary key: 13 s instead of
+4+ minutes for source 973.
+
+**What actually happened:** `test/channelSave.test.js` ("the names step skips
+names it already has") failed with it: 2,024 table-page reads for 1,990 known
+names, against a pass on the old query. On the small test table Postgres chose
+the trigram index again, owner given or not. The live result was the estimate
+happening to fall the right way, not a fix.
+
+**What worked:** `SET LOCAL enable_bitmapscan = off` for that statement. A GIN
+index can only be used through a bitmap scan, so the trigram index drops out
+whatever the estimates say. Test passes; source 973's check takes 1.8 s on live.

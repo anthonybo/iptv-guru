@@ -196,6 +196,10 @@ module.exports = {
         
     },
 
+    markSourceSaveFailed: async (sourceId, message) => {
+        return db.markSourceSaveFailed ? db.markSourceSaveFailed(sourceId, message) : undefined;
+    },
+
     associateSourceWithSession: async (sessionId, sourceId) => {
         // PostgreSQL doesn't need this - sources already have session_id column
         return Promise.resolve();
@@ -203,28 +207,23 @@ module.exports = {
     },
 
     getCategoriesForSession: async (sessionId, sourceId, userId) => {
-        // Get unique categories from channels with counts
-        let query = `
-            SELECT c.category as name, c.category as id, COUNT(*) as "channelCount"
-            FROM iptv_channels c
-            JOIN iptv_sources s ON c.source_id = s.id
-            WHERE (s.session_id = $1 OR s.user_id = $2)
-              AND c.category IS NOT NULL
-              AND c.category != ''
-        `;
+        // Per-account counts kept by channelSearchSync (migration 075). Counting
+        // iptv_channels itself read every channel of every account: 3M rows,
+        // 125 s on 2026-11-23, so the Channels page's category list never loaded.
         const params = [sessionId, userId];
-
-        // Filter by source if provided
+        let query = `
+            SELECT sc.category AS name, sc.category AS id, SUM(sc.channel_count)::int AS "channelCount"
+            FROM iptv_source_categories sc
+            JOIN iptv_sources s ON s.id = sc.source_id
+            WHERE (s.session_id = $1 OR s.user_id = $2)
+        `;
         if (sourceId) {
             params.push(sourceId);
             query += ` AND s.id = $${params.length}`;
         }
-
-        query += ` GROUP BY c.category ORDER BY c.category`;
-
+        query += ` GROUP BY sc.category ORDER BY sc.category`;
         const result = await db.pool.query(query, params);
         return result.rows;
-        
     },
 
     updateChannelEpgMapping: async (sessionId, channelId, epgChannelId) => {

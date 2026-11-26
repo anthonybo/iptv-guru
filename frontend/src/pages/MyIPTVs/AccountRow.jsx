@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import EditCredentialsModal from './EditCredentialsModal';
 import {
   ACCOUNT_GRID_TEMPLATE,
@@ -140,6 +141,9 @@ const AccountRow = ({
   onDelete,
   onViewChannels,
   onRefreshAccountInfo,
+  // (source, mode) → a server-side refresh of just this account:
+  // mode is all | channels | movies | series.
+  onRefreshSource,
   onEditCredentials,
   onTestStreams,
   onShowDiagnostics,
@@ -149,6 +153,35 @@ const AccountRow = ({
   const [nickname, setNickname] = useState(source.nickname || source.name || '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // The refresh menu renders in a portal (the card clips its overflow), at the
+  // button's position; it opens upwards when there's no room below.
+  const [refreshMenuAt, setRefreshMenuAt] = useState(null); // { top|bottom, right } | null
+  const refreshMenuOpen = refreshMenuAt !== null;
+  const refreshButtonRef = React.useRef(null);
+  const refreshMenuRef = React.useRef(null);
+  const toggleRefreshMenu = () => {
+    if (refreshMenuOpen) return setRefreshMenuAt(null);
+    const r = refreshButtonRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const right = Math.max(8, window.innerWidth - r.right);
+    setRefreshMenuAt(window.innerHeight - r.bottom < 240 ? { bottom: window.innerHeight - r.top + 4, right } : { top: r.bottom + 4, right });
+  };
+  useEffect(() => {
+    if (!refreshMenuOpen) return undefined;
+    const close = (e) => {
+      if (!refreshMenuRef.current?.contains(e.target) && !refreshButtonRef.current?.contains(e.target)) setRefreshMenuAt(null);
+    };
+    const esc = (e) => { if (e.key === 'Escape') setRefreshMenuAt(null); };
+    const gone = () => setRefreshMenuAt(null);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    window.addEventListener('scroll', gone, true);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+      window.removeEventListener('scroll', gone, true);
+    };
+  }, [refreshMenuOpen]);
   const [isTesting, setIsTesting] = useState(false);
   // Locks the Delete button while the request is in flight. Without
   // this, the parent's notification toast was the only feedback and
@@ -557,7 +590,7 @@ const AccountRow = ({
   const rowClickable = !isEditingNickname;
 
   return (
-    <div className={`group/row relative
+    <div data-source-id={source.id} className={`group/row relative
       before:absolute before:left-0 before:top-0 before:bottom-0 before:w-0.5 ${accentRail}
       ${expanded ? 'bg-slate-900/40' : 'hover:bg-slate-900/30'} transition-colors`}
     >
@@ -755,15 +788,40 @@ const AccountRow = ({
           </button>
 
           <div className={`flex items-center gap-0.5 ${
-            isRefreshActive || isTesting
+            isRefreshActive || isTesting || refreshMenuOpen
               ? 'opacity-100'
               : 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100'
           } transition-opacity`}>
             {(source.type === 'xtream' || source.type === 'stalker') && (
               <>
-                <ActionButton onClick={handleRefresh} disabled={isRefreshing || isTesting} spinning={isRefreshing} title="Refresh">
-                  {icons.refresh}
-                </ActionButton>
+                <span ref={refreshButtonRef} className="inline-flex">
+                  <ActionButton
+                    onClick={() => (onRefreshSource ? toggleRefreshMenu() : handleRefresh())}
+                    disabled={isRefreshActive || isTesting}
+                    spinning={isRefreshActive}
+                    title={onRefreshSource ? 'Refresh this account…' : 'Refresh'}
+                  >
+                    {icons.refresh}
+                  </ActionButton>
+                  {refreshMenuOpen && createPortal(
+                    <div role="menu" aria-label="Refresh this account" ref={refreshMenuRef}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ position: 'fixed', ...refreshMenuAt }}
+                      className="z-[70] w-52 rounded-md bg-slate-900 py-1 shadow-2xl ring-1 ring-slate-700">
+                      <div className="px-3 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">Refresh this account</div>
+                      {[['all', 'Everything', 'Channels, then movies and TV series'], ['channels', 'Channels', 'Live channels and account info'],
+                        ['movies', 'Movies', 'Movie catalog only'], ['series', 'TV Series', 'TV series catalog only']].map(([mode, label, hint]) => (
+                        <button key={mode} type="button" role="menuitem" title={hint}
+                          onClick={() => { setRefreshMenuAt(null); onRefreshSource(source, mode); }}
+                          className="block w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800 focus:bg-slate-800 focus:outline-none">
+                          {label}
+                          <span className="block text-[10.5px] text-slate-500">{hint}</span>
+                        </button>
+                      ))}
+                    </div>,
+                    document.body
+                  )}
+                </span>
                 {onTestStreams && (
                   <ActionButton onClick={handleTest} disabled={isRefreshing || isTesting} spinning={isTesting} title="Test streams" accent="emerald">
                     {icons.test}

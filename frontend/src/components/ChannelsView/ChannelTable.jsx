@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ChannelTableRow from './ChannelTableRow';
 
 /**
@@ -95,16 +95,17 @@ const ChannelTable = ({
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState('asc');
 
-  const toggleChannel = (channel) => {
-    const newSelected = new Set(selectedChannels);
+  // Stable (functional update), so memoized rows skip re-rendering when the
+  // page re-renders for something else, such as each keystroke in search.
+  const toggleChannel = useCallback((channel) => {
     const key = `${channel.sourceId}-${channel.id}`;
-    if (newSelected.has(key)) {
-      newSelected.delete(key);
-    } else {
-      newSelected.add(key);
-    }
-    setSelectedChannels(newSelected);
-  };
+    setSelectedChannels((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
 
   const toggleAll = () => {
     if (selectedChannels.size === channels.length) {

@@ -193,7 +193,7 @@ async function updateStatus(iptvSourceId, fields) {
  * Returns { success, reason?, channelCount?, programCount? }.
  */
 async function ingestBundledEpgForSource(iptvSourceId, options = {}) {
-  const { force = false, onProgress = null } = options;
+  const { force = false, onProgress = null, skipIfFreshMs = 0 } = options;
 
   const sourceRes = await pool.query(
     'SELECT * FROM iptv_sources WHERE id = $1',
@@ -204,6 +204,15 @@ async function ingestBundledEpgForSource(iptvSourceId, options = {}) {
     return { success: false, reason: 'no_source' };
   }
   const source = sourceRes.rows[0];
+
+  // An account refresh re-parsed the provider's whole XMLTV every time (1,181
+  // channels / 35k programmes: 140 s of parsing and inserts, 2026-10-29). Listings
+  // don't need that more than every few hours, so the refresh path asks to skip
+  // a fresh one. Explicit EPG refreshes don't pass this and always run.
+  if (!force && skipIfFreshMs > 0 && source.bundled_epg_status === 'ok' && source.bundled_epg_last_refreshed &&
+      Date.now() - new Date(source.bundled_epg_last_refreshed).getTime() < skipIfFreshMs) {
+    return { success: false, reason: 'fresh', channelCount: source.bundled_epg_channel_count, programCount: source.bundled_epg_program_count };
+  }
 
   // Discovery (use cached URL unless force=true)
   let url = source.bundled_epg_url;

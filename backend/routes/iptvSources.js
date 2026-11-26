@@ -9,11 +9,9 @@ const bundledEpgService = require('../services/bundledEpgService');
 const { classifySourceHealth } = require('../utils/sourceHealth');
 const tmdbEnrichmentService = require('../services/tmdbEnrichmentService');
 const dns = require('dns').promises;
-const { execFile } = require('child_process');
-const { promisify } = require('util');
 
-// Promisify execFile for stream testing
-const execFileAsync = promisify(execFile);
+const streamTest = require('../services/streamTest');
+const { checkProbeTooling } = streamTest;
 
 // ── ffprobe availability ────────────────────────────────────────────────────
 // A local tooling failure must never be reported as a provider failure. A
@@ -26,40 +24,6 @@ const execFileAsync = promisify(execFile);
 // So: probe the prober once, cache it, and refuse to run the test at all if the
 // binary cannot start. "We can't test right now" is a far better answer than
 // "all your providers are down".
-let probeToolingCache = null; // { ok, error, checkedAt }
-const PROBE_TOOLING_TTL_MS = 60 * 1000;
-
-const isToolingFailure = (err) => {
-    const text = `${err?.message || ''} ${err?.stderr || ''}`;
-    return (
-        err?.code === 'ENOENT' ||                    // binary missing
-        err?.signal === 'SIGABRT' ||                 // crashed on launch
-        /dyld|Library not loaded|image not found|Symbol not found/i.test(text)
-    );
-};
-
-async function checkProbeTooling() {
-    const now = Date.now();
-    if (probeToolingCache && (now - probeToolingCache.checkedAt) < PROBE_TOOLING_TTL_MS) {
-        return probeToolingCache;
-    }
-    try {
-        await execFileAsync('ffprobe', ['-version'], { timeout: 5000, maxBuffer: 256 * 1024 });
-        probeToolingCache = { ok: true, error: null, checkedAt: now };
-    } catch (err) {
-        const detail = ((err.stderr || err.message || '').split('\n')[0] || '').slice(0, 200);
-        probeToolingCache = {
-            ok: false,
-            error: err.code === 'ENOENT'
-                ? 'ffprobe is not installed or not on PATH.'
-                : `ffprobe is installed but cannot run: ${detail}`,
-            checkedAt: now
-        };
-        logger.error(`[StreamTest] ffprobe unusable — stream testing disabled: ${probeToolingCache.error}`);
-    }
-    return probeToolingCache;
-}
-
 /**
  * Lookup server location from IP address using free ip-api.com service
  * @param {string} url - The server URL
@@ -409,65 +373,19 @@ async function updateRefreshStatusError(sourceId, errorMessage, refreshStartTime
 }
 
 /**
- * POST /api/iptv/sources/:sourceId/refresh-account-info
- * Re-fetch channels and account information from Xtream API or Stalker portal
+ * Re-fetch one source's channels and account information (Xtream API or
+ * Stalker portal) and save them. Shared by the refresh-account-info route and
+ * the server-side refresh job (services/sourceRefreshJobs.js), so a refresh
+ * behaves the same whichever started it. Returns { status, body }: the HTTP
+ * status and JSON the route sends.
+ *
+ * skipVod: don't start the VOD ingest (the job runs it itself, awaited).
+ * isCancelled: checked between channel-save batches.
  */
-router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, res) => {
-    const sourceId = parseInt(req.params.sourceId);
+async function refreshAccount(userId, sourceId, { skipVod = false, isCancelled = () => false } = {}) {
     const refreshStartTime = Date.now();
-
-    // Track client disconnects so a Cancel button on the frontend can
-    // short-circuit work that's still queued. We can't interrupt an
-    // in-flight `INSERT` mid-statement from here (Postgres owns that),
-    // but we CAN skip subsequent batches by checking the flag and
-    // bailing early. We listen on multiple sources because Vite's
-    // dev proxy isn't reliable about propagating the close — req
-    // 'close' alone wasn't firing in practice, so we layer res
-    // 'close', req 'aborted', and a polling fallback on req.destroyed
-    // / res.destroyed in case the events don't fire at all.
-    let clientGone = false;
-    const markClientGone = (source) => {
-        if (clientGone) return;
-        clientGone = true;
-        logger.info(`[REFRESH] Source ${sourceId}: client disconnect detected via ${source} — will short-circuit remaining work`);
-    };
-    req.on('close',   () => markClientGone('req.close'));
-    req.on('aborted', () => markClientGone('req.aborted'));
-    res.on('close',   () => markClientGone('res.close'));
-    // Polling fallback — fires every 500ms while the request is in
-    // flight and checks if either end of the socket has been
-    // destroyed. Required because http-proxy-middleware (what Vite
-    // uses) doesn't always propagate the client's TCP close as a
-    // synthetic 'close' event on the proxied request, but the
-    // underlying socket DOES get destroyed.
-    //
-    // 2026-05-27: removed `req.destroyed` from this check. It was
-    // firing as TRUE within the first poll interval on otherwise-
-    // healthy connections — observed flagging "client disconnect"
-    // within the same second a refresh STARTED, even when the user
-    // hadn't touched the page. Root cause looks like a Node/Express
-    // detail where req.destroyed flips early for piped requests
-    // that haven't yet emitted 'aborted'. The result was a refresh
-    // that completed the fetch but then short-circuited the save
-    // and silently never sent a response — frontend waited 5
-    // minutes for its own timeout. The explicit req.close /
-    // req.aborted / res.close listeners are reliable enough on
-    // their own; we only poll on the response side now where the
-    // signal is "Express has already finished writing" — which is
-    // never true while a refresh is in flight.
-    const closeWatcher = setInterval(() => {
-        if (clientGone) return;
-        if (res.destroyed || res.writableEnded) {
-            markClientGone(res.destroyed ? 'res.destroyed' : 'res.writableEnded');
-        }
-    }, 500);
-    const stopCloseWatcher = () => clearInterval(closeWatcher);
-    res.on('finish', stopCloseWatcher);
-    res.on('close',  stopCloseWatcher);
-
+    const reply = (status, body) => ({ status, body });
     try {
-        const userId = req.user.id;
-
         // Get source details from database
         const sources = await iptvDatabaseService.getUserIPTVSources(userId);
         const source = sources.find(s => s.id === sourceId);
@@ -479,7 +397,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
 
         if (!source) {
             // Source not found - can't update DB status since we don't know if it exists
-            return res.status(404).json({
+            return reply(404, {
                 success: false,
                 error: 'Source not found'
             });
@@ -503,7 +421,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
                 const errorMsg = 'Xtream source missing required credentials';
                 logger.warn(`[REFRESH] Source ${sourceId}: ${errorMsg}`);
                 await updateRefreshStatusError(sourceId, errorMsg, refreshStartTime);
-                return res.status(400).json({
+                return reply(400, {
                     success: false,
                     error: errorMsg
                 });
@@ -515,7 +433,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
                 const errorMsg = 'Stalker source missing required credentials (URL or MAC address)';
                 logger.warn(`[REFRESH] Source ${sourceId}: ${errorMsg}`);
                 await updateRefreshStatusError(sourceId, errorMsg, refreshStartTime);
-                return res.status(400).json({
+                return reply(400, {
                     success: false,
                     error: errorMsg
                 });
@@ -528,7 +446,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
             const errorMsg = `Unsupported source type: ${source.type}. Can only refresh Xtream or Stalker sources`;
             logger.warn(`[REFRESH] Source ${sourceId}: ${errorMsg}`);
             await updateRefreshStatusError(sourceId, errorMsg, refreshStartTime);
-            return res.status(400).json({
+            return reply(400, {
                 success: false,
                 error: errorMsg
             });
@@ -683,7 +601,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
                 `[REFRESH] Source ${sourceId}: marked rate_limited, kept ${channelsResult.channels.length} cached channels`
             );
 
-            return res.json({
+            return reply(200, {
                 success: true,
                 rateLimited: true,
                 message: 'Provider is rate-limiting; using cached channels. Try refreshing again in a few minutes.',
@@ -755,7 +673,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         // finish the save anyway. The frontend reads the result by
         // polling getUserSources() after the click — that path is
         // resilient to a dropped socket.
-        if (clientGone) {
+        if (isCancelled()) {
             logger.warn(
                 `[REFRESH] Source ${sourceId}: client disconnected during refresh — saveChannels will short-circuit between batches`
             );
@@ -781,7 +699,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         const saveResult = await iptvDatabaseService.saveChannels(
             sourceId,
             dbChannels,
-            { isCancelled: () => clientGone },
+            { isCancelled },
         );
         if (saveResult && saveResult.cancelled) {
             logger.info(`[REFRESH] Source ${sourceId}: cancelled mid-saveChannels after ${saveResult.saved}/${dbChannels.length}`);
@@ -790,18 +708,13 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
             // (was making the user wait ~5 minutes per cancelled
             // refresh). If the socket really is gone, this write
             // no-ops harmlessly.
-            if (!res.writableEnded && !res.headersSent) {
-                try {
-                    res.status(499).json({
-                        success: false,
-                        cancelled: true,
-                        savedCount: saveResult.saved,
-                        totalCount: dbChannels.length,
-                        message: 'Refresh cancelled — partial save discarded by transaction rollback.'
-                    });
-                } catch (_) { /* socket really is gone */ }
-            }
-            return;
+            return reply(499, {
+                success: false,
+                cancelled: true,
+                savedCount: saveResult.saved,
+                totalCount: dbChannels.length,
+                message: 'Refresh cancelled — partial save discarded by transaction rollback.'
+            });
         }
         logger.debug(
             `[REFRESH] Source ${sourceId}: saved ${dbChannels.length} channels in ${Date.now() - saveStartedAt}ms`
@@ -851,7 +764,6 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         // retained for backward compat but now functionally identical
         // to no-skipVod (both background the VOD ingest); the only
         // difference is the response's `vodInProgress` flag below.
-        const skipVod = req.query.skipVod === '1' || req.query.skipVod === 'true';
         let vodInProgress = false;
         if (!channelsResult?.staleFallback && (source.type === 'xtream' || source.type === 'stalker')) {
             if (skipVod) {
@@ -884,28 +796,20 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         logger.info(
             `[REFRESH] Source ${sourceId}: channels saved — ${dbChannels.length} channels, ${categories.length} categories` +
             (vodInProgress ? ' · VOD ingest running in background' : '') +
-            (clientGone ? ' (client had disconnected; DB updated regardless)' : '')
+            (isCancelled() ? ' (client had disconnected; DB updated regardless)' : '')
         );
-        if (!res.writableEnded) {
-            try {
-                res.json({
-                    success: true,
-                    message: vodInProgress
-                        ? 'Channels refreshed · VOD updating in the background'
-                        : 'Channels and account information refreshed successfully',
-                    channelCount: dbChannels.length,
-                    categoryCount: categories.length,
-                    accountInfo,
-                    source: refreshedSource,
-                    vod: null,
-                    vodInProgress
-                });
-            } catch (e) {
-                // Socket gone — frontend is polling getUserSources()
-                // and will see the result. Don't crash on EPIPE.
-                logger.debug(`[REFRESH] Source ${sourceId}: response send failed (socket closed): ${e.message}`);
-            }
-        }
+        const result = reply(200, {
+            success: true,
+            message: vodInProgress
+                ? 'Channels refreshed · VOD updating in the background'
+                : 'Channels and account information refreshed successfully',
+            channelCount: dbChannels.length,
+            categoryCount: categories.length,
+            accountInfo,
+            source: refreshedSource,
+            vod: null,
+            vodInProgress
+        });
 
         // ─── Bundled-EPG ingest (post-035) ────────────────────────
         // Fire-and-forget AFTER the response is sent. The user
@@ -930,7 +834,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         if (source.type === 'xtream' || source.type === 'm3u') {
             // Don't await — promise runs in the background.
             bundledEpgService
-                .ingestBundledEpgForSource(sourceId, { force: false })
+                .ingestBundledEpgForSource(sourceId, { force: false, skipIfFreshMs: 6 * 60 * 60 * 1000 })
                 .then((r) => {
                     if (r && r.success) {
                         logger.info(
@@ -947,6 +851,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
                     logger.warn(`[REFRESH] Source ${sourceId}: bundled-EPG ingest threw: ${err.message}`);
                 });
         }
+        return result;
     } catch (error) {
         // An upstream provider failing (timeout, ECONNREFUSED, HTTP 5xx,
         // HTTP 451 legal block) is the third party's problem, not a server
@@ -986,7 +891,7 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
                 logger.warn(`Failed to write rate_limited status: ${updateErr.message}`);
             }
 
-            return res.json({
+            return reply(200, {
                 success: true,
                 rateLimited: true,
                 message: 'Provider is currently rate-limiting us (Cloudflare). Existing channels are unchanged. Try again in a few minutes.',
@@ -997,10 +902,77 @@ router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, 
         // Other errors: real failure, bump the counter.
         await updateRefreshStatusError(sourceId, error.message, refreshStartTime);
 
-        res.status(500).json({
+        return reply(500, {
             success: false,
             error: 'Failed to refresh source data: ' + error.message
         });
+    }
+}
+
+/**
+ * POST /api/iptv/sources/:sourceId/refresh-account-info
+ * Re-fetch channels and account information from Xtream API or Stalker portal
+ */
+router.post('/sources/:sourceId/refresh-account-info', requireAuth, async (req, res) => {
+    const sourceId = parseInt(req.params.sourceId);
+
+    // Track client disconnects so a Cancel button on the frontend can
+    // short-circuit work that's still queued. We can't interrupt an
+    // in-flight `INSERT` mid-statement from here (Postgres owns that),
+    // but we CAN skip subsequent batches by checking the flag and
+    // bailing early. We listen on multiple sources because Vite's
+    // dev proxy isn't reliable about propagating the close — req
+    // 'close' alone wasn't firing in practice, so we layer res
+    // 'close', req 'aborted', and a polling fallback on req.destroyed
+    // / res.destroyed in case the events don't fire at all.
+    let clientGone = false;
+    const markClientGone = (source) => {
+        if (clientGone) return;
+        clientGone = true;
+        logger.info(`[REFRESH] Source ${sourceId}: client disconnect detected via ${source} — will short-circuit remaining work`);
+    };
+    req.on('close',   () => markClientGone('req.close'));
+    req.on('aborted', () => markClientGone('req.aborted'));
+    res.on('close',   () => markClientGone('res.close'));
+    // Polling fallback — fires every 500ms while the request is in
+    // flight and checks if either end of the socket has been
+    // destroyed. Required because http-proxy-middleware (what Vite
+    // uses) doesn't always propagate the client's TCP close as a
+    // synthetic 'close' event on the proxied request, but the
+    // underlying socket DOES get destroyed.
+    //
+    // 2026-05-27: removed `req.destroyed` from this check. It was
+    // firing as TRUE within the first poll interval on otherwise-
+    // healthy connections — observed flagging "client disconnect"
+    // within the same second a refresh STARTED, even when the user
+    // hadn't touched the page. Root cause looks like a Node/Express
+    // detail where req.destroyed flips early for piped requests
+    // that haven't yet emitted 'aborted'. The result was a refresh
+    // that completed the fetch but then short-circuited the save
+    // and silently never sent a response — frontend waited 5
+    // minutes for its own timeout. The explicit req.close /
+    // req.aborted / res.close listeners are reliable enough on
+    // their own; we only poll on the response side now where the
+    // signal is "Express has already finished writing" — which is
+    // never true while a refresh is in flight.
+    const closeWatcher = setInterval(() => {
+        if (clientGone) return;
+        if (res.destroyed || res.writableEnded) {
+            markClientGone(res.destroyed ? 'res.destroyed' : 'res.writableEnded');
+        }
+    }, 500);
+    const stopCloseWatcher = () => clearInterval(closeWatcher);
+    res.on('finish', stopCloseWatcher);
+    res.on('close',  stopCloseWatcher);
+
+    const skipVod = req.query.skipVod === '1' || req.query.skipVod === 'true';
+    const r = await refreshAccount(req.user.id, sourceId, { skipVod, isCancelled: () => clientGone });
+    // The socket may be gone (Vite/StrictMode disconnects): the DB is updated
+    // either way, and the page reads the result from getUserSources().
+    if (!res.writableEnded && !res.headersSent) {
+        try { res.status(r.status).json(r.body); } catch (e) {
+            logger.debug(`[REFRESH] Source ${sourceId}: response send failed (socket closed): ${e.message}`);
+        }
     }
 });
 
@@ -1396,365 +1368,29 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
             }
         }
 
-        // Smart channel selection: prioritize US channels
-        const usPatterns = [
-            /\bUS\b/i, /\bUSA\b/i, /\bUnited States\b/i, /\bAmerica\b/i,
-            /\bCBS\b/i, /\bNBC\b/i, /\bABC\b/i, /\bFOX\b/i, /\bESPN\b/i,
-            /\bCNN\b/i, /\bHBO\b/i, /\bShowtime\b/i, /\bNFL\b/i, /\bNBA\b/i,
-            /\bMLB\b/i, /\bNHL\b/i, /\bHD\b/i, /\bFHD\b/i
-        ];
-
-        // Score channels by likelihood of being US/working
-        const scoredChannels = channels.map(ch => {
-            let score = 0;
-            const name = ch.name || '';
-            const group = ch.group_title || '';
-            const combined = `${name} ${group}`;
-
-            for (const pattern of usPatterns) {
-                if (pattern.test(combined)) {
-                    score += 10;
-                }
-            }
-
-            // Prefer channels with HD in name (usually more reliable)
-            if (/HD|FHD|4K/i.test(name)) {
-                score += 5;
-            }
-
-            // Penalize channels that look like they might be regional/foreign
-            if (/\b(UK|CA|MX|AR|BR|DE|FR|IT|ES|PT|RU|IN|PK)\b/i.test(combined)) {
-                score -= 5;
-            }
-
-            return { ...ch, score };
-        });
-
-        // Sort by score descending, then shuffle within score tiers for variety
-        scoredChannels.sort((a, b) => b.score - a.score);
-
-        // Spread the sample across provider categories before ranking bites.
-        //
-        // The score adds +10 per matching pattern, so a channel like
-        // "NFL - Bengals (HD)" scores NFL(+10) + HD(+10) + HD bonus(+5) = 25
-        // and sweeps the top of the list. On a provider carrying a full slate
-        // of team feeds, every one of the top 20 was an NFL channel and all 5
-        // picks came from that single category — so when the account did not
-        // include that premium tier, all 5 returned 403 and a source whose
-        // general channels worked fine was reported as completely failing.
-        //
-        // Taking at most one channel per group first guarantees the verdict
-        // reflects the source, not its most restricted category. Duplicates
-        // are only reused to top the sample up when a source has fewer
-        // distinct groups than TEST_SAMPLE_SIZE.
-        const TEST_SAMPLE_SIZE = 5;
-
-        // Channels that cannot answer "is this account working". Sampling them
-        // makes the verdict swing run to run on things that say nothing about
-        // the account's health:
-        //   * one-off event feeds ("Corea vs Japon", "EVENTOS DE DIA >> 1") are
-        //     dead outside their match window BY DESIGN — one such pick was the
-        //     only failure in an otherwise healthy 5-channel sample.
-        //   * adult / webcam tiers are frequently a separate purchase, so a 403
-        //     there means "not in the package", not "broken".
-        // On one 2,927-channel source these were 299 event-shaped names, 183
-        // adult channels and 215 in day-event categories — roughly a fifth of
-        // the catalogue, all of it noise for this question.
-        const EVENT_NAME_RE = /(\s+(?:vs\.?|v)\s+|\bppv\b|\bevent(?:o|os)?\b|\b\d{1,2}[/-]\d{1,2}\b)/i;
-        const EXCLUDED_GROUP_RE = /(adult|xxx|porn|webcam|evento|event\s*of|ppv)/i;
-        const isRepresentative = (ch) => (
-            !EXCLUDED_GROUP_RE.test(ch.group_title || '') && !EVENT_NAME_RE.test(ch.name || '')
-        );
-
-        // Fall back to the full list if the exclusions would leave too little
-        // to sample — a provider that is genuinely all-events still deserves
-        // whatever verdict its own channels give.
-        const representativeChannels = scoredChannels.filter(isRepresentative);
-        const sampleSource = representativeChannels.length >= TEST_SAMPLE_SIZE
-            ? representativeChannels
-            : scoredChannels;
-
-        const byGroup = new Map();
-        for (const ch of sampleSource) {
-            const key = (ch.group_title || '').trim().toLowerCase() || '__ungrouped__';
-            if (!byGroup.has(key)) byGroup.set(key, []);
-            byGroup.get(key).push(ch);
-        }
-
-        // Deterministic selection. This used to pick 5 at random from the top
-        // 20, which made the result unrepeatable: four consecutive runs
-        // against one unchanged account returned 2/5, 4/5, 4/5 and 1/5. Five
-        // samples cannot estimate a pass rate — that spread is inherent to the
-        // sample size, not something to tune away — so the number is only
-        // useful if it is COMPARABLE. A stable pick means a change in the
-        // score reflects a change in the account, which is the entire point of
-        // re-testing one.
-        //
-        // Ordering: score first (the channels most likely to represent the
-        // account), then channel_id as a stable tie-break so the same source
-        // always yields the same five probes.
-        const representatives = [...byGroup.values()].map((list) => list[0]);
-        representatives.sort((a, b) => (
-            b.score - a.score || String(a.channel_id).localeCompare(String(b.channel_id))
-        ));
-        const channelsToTest = representatives.slice(0, Math.min(TEST_SAMPLE_SIZE, representatives.length));
-
-        // Fewer distinct groups than the sample size — backfill from the
-        // overall ranking so small sources still get a full test.
-        if (channelsToTest.length < TEST_SAMPLE_SIZE) {
-            const chosen = new Set(channelsToTest.map((c) => c.channel_id));
-            for (const ch of sampleSource) {
-                if (channelsToTest.length >= TEST_SAMPLE_SIZE) break;
-                if (!chosen.has(ch.channel_id)) {
-                    chosen.add(ch.channel_id);
-                    channelsToTest.push(ch);
-                }
-            }
-        }
+        const channelsToTest = streamTest.pickTestChannels(channels);
 
         logger.info(`Testing ${channelsToTest.length} streams for source ${sourceId} (${source.name})`);
 
         // Test each channel
         for (const testChannel of channelsToTest) {
             streamDiagnostics.tested++;
-            const result = {
-                // Identity — exposed so the frontend can play the
-                // channel back through the resilient proxy for visual
-                // verification. ffprobe says the stream is reachable;
-                // a human eye is the only thing that can tell if the
-                // upstream is returning an "account expired" splash
-                // frame instead of real content.
-                channelId: testChannel.channel_id,
-                sourceId: parseInt(sourceId),
-                channelName: testChannel.name,
-                category: testChannel.group_title || 'Unknown',
-                status: 'unknown',
-                error: null,
-                errorType: null,
-                resolution: null,
-                responseTime: null
-            };
-
-            const startTime = Date.now();
-
-            try {
-                let streamUrl = testChannel.stream_url;
-                let ffprobeHeaders = null;
-
-                // Prefer the stored stream_url — it carries the provider's
-                // real numeric stream_id (e.g. .../53602.ts) and is exactly
-                // what the playback path uses. Only rebuild a URL when it's
-                // missing.
-                //
-                // The previous code rebuilt for EVERY xtream channel from
-                // channel_id, assuming channel_id == "xtream_<streamId>".
-                // But some providers' M3Us give name-based channel_ids
-                // (e.g. "AMC.us", "AMCPlus.us"), so the rebuild produced
-                // .../AMC.us.ts → the provider returned 403 "Stream not
-                // found" and the test reported 0/5 even though every
-                // channel played fine. Using the stored URL fixes that.
-                if (!streamUrl && testChannel.source_type === 'xtream'
-                    && testChannel.source_url && testChannel.source_username && testChannel.source_password) {
-                    // Fallback only: channel_id is expected to be
-                    // "xtream_<streamId>" in this path.
-                    const channelNum = testChannel.channel_id.replace(/^xtream_/, '');
-                    const baseUrl = testChannel.source_url.replace(/\/+$/, '');
-                    streamUrl = `${baseUrl}/live/${testChannel.source_username}/${testChannel.source_password}/${channelNum}.ts`;
-                }
-
-                // Handle Stalker portal - need to get fresh token
-                if (testChannel.source_type === 'stalker' && streamUrl && streamUrl.includes('portal.php') && streamUrl.includes('action=create_link')) {
-                    try {
-                        const axios = require('axios');
-                        const stalkerHeaders = {
-                            'User-Agent': 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3',
-                            'X-User-Agent': 'Model: MAG250; Link: WiFi'
-                        };
-                        if (testChannel.source_mac) {
-                            stalkerHeaders['Cookie'] = `mac=${testChannel.source_mac}; stb_lang=en; timezone=America/New_York`;
-                        }
-
-                        const createLinkResponse = await axios.get(streamUrl, {
-                            headers: stalkerHeaders,
-                            timeout: 5000
-                        });
-
-                        if (createLinkResponse.data?.js?.cmd) {
-                            const freshCmd = createLinkResponse.data.js.cmd;
-                            // Extract fresh play_token from response
-                            const freshTokenMatch = freshCmd.match(/play_token=([^&\s"]+)/);
-                            const freshToken = freshTokenMatch ? freshTokenMatch[1] : null;
-
-                            // Extract stream ID from ORIGINAL URL
-                            const originalCmdMatch = streamUrl.match(/cmd=([^&]+)/);
-                            if (originalCmdMatch && freshToken) {
-                                const originalCmd = decodeURIComponent(originalCmdMatch[1]);
-                                const originalStreamMatch = originalCmd.match(/stream=(\d+)/);
-                                const originalStreamId = originalStreamMatch ? originalStreamMatch[1] : null;
-
-                                if (originalStreamId) {
-                                    const baseUrlMatch = freshCmd.match(/http[s]?:\/\/[^\/]+/);
-                                    const macParam = testChannel.source_mac ? `mac=${testChannel.source_mac}` : '';
-                                    if (baseUrlMatch) {
-                                        streamUrl = `${baseUrlMatch[0]}/play/live.php?${macParam}&stream=${originalStreamId}&extension=ts&play_token=${freshToken}`;
-                                        ffprobeHeaders = `Cookie: mac=${testChannel.source_mac}; stb_lang=en\r\nUser-Agent: Mozilla/5.0 (QtEmbedded; U; Linux; C)`;
-                                    }
-                                }
-                            }
-
-                            // Fallback: try to extract URL directly from response
-                            if (!streamUrl || streamUrl.includes('portal.php')) {
-                                const match = freshCmd.match(/http[s]?:\/\/[^\s"]+/);
-                                if (match && !match[0].includes('stream=&')) {
-                                    streamUrl = match[0];
-                                    ffprobeHeaders = `Cookie: mac=${testChannel.source_mac}; stb_lang=en\r\nUser-Agent: Mozilla/5.0 (QtEmbedded; U; Linux; C)`;
-                                }
-                            }
-                        }
-                    } catch (stalkerError) {
-                        result.status = 'failed';
-                        result.error = `Stalker auth failed: ${stalkerError.message}`;
-                        result.errorType = 'connection';
-                        streamDiagnostics.errorBreakdown.connection++;
-                        streamDiagnostics.failed++;
-                        streamDiagnostics.results.push(result);
-                        continue;
-                    }
-                }
-
-                if (!streamUrl) {
-                    result.status = 'failed';
-                    result.error = 'No stream URL available';
-                    result.errorType = 'other';
-                    streamDiagnostics.errorBreakdown.other++;
-                    streamDiagnostics.failed++;
-                    streamDiagnostics.results.push(result);
-                    continue;
-                }
-
-                // URL omitted — for xtream it embeds username/password in the path.
-                logger.debug(`Testing stream: ${testChannel.name} (${testChannel.source_type})`);
-
-                // Use ffprobe to validate stream (matching liveEvents.js args)
-                const FFPROBE_TIMEOUT = 5000;
-                const ffprobeArgs = [
-                    '-v', 'error',
-                    '-select_streams', 'v:0',
-                    '-show_entries', 'stream=width,height,codec_name',
-                    '-of', 'json',
-                    '-timeout', String(FFPROBE_TIMEOUT * 1000)
-                ];
-
-                // Send the SAME player User-Agent the playback path uses
-                // (routes/stream.js). Many Xtream providers gate `.ts`
-                // requests by UA and reject ffprobe's default "Lavf/…"
-                // with HTTP 403 — which made the test report 0/5 for
-                // sources whose channels actually play fine. Mirroring
-                // the playback UA removes that false negative. Stalker
-                // keeps its existing -headers blob (MAG UA + cookie),
-                // built above, so only set -user_agent for non-stalker.
-                if (testChannel.source_type !== 'stalker') {
-                    ffprobeArgs.push(
-                        '-user_agent',
-                        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.110 Safari/537.36'
-                    );
-                }
-
-                if (ffprobeHeaders) {
-                    ffprobeArgs.push('-headers', ffprobeHeaders);
-                }
-                ffprobeArgs.push(streamUrl);
-
-                const { stdout } = await execFileAsync('ffprobe', ffprobeArgs, {
-                    timeout: FFPROBE_TIMEOUT + 2000,
-                    maxBuffer: 1024 * 1024
-                });
-
-                result.responseTime = Date.now() - startTime;
-                const probeData = JSON.parse(stdout);
-                const videoStream = probeData.streams?.[0];
-
-                if (videoStream) {
-                    result.status = 'passed';
-                    result.resolution = videoStream.height ? `${videoStream.height}p` : 'unknown';
-                    streamDiagnostics.passed++;
-                    logger.debug(`Stream test PASSED: ${testChannel.name} (${result.resolution})`);
-                } else {
-                    result.status = 'failed';
-                    result.error = 'No video stream found';
-                    result.errorType = 'noVideo';
-                    streamDiagnostics.errorBreakdown.noVideo++;
-                    streamDiagnostics.failed++;
-                }
-            } catch (streamError) {
-                result.responseTime = Date.now() - startTime;
-                result.status = 'failed';
-                // Classify from stderr and the real exit signals — NOT from
-                // streamError.message, which begins "Command failed: ffprobe -v
-                // error ... -timeout 10000000 ...". That echoed command line
-                // contains the literal word "timeout", so the timeout branch
-                // below matched EVERY failure, whatever actually went wrong.
-                const rawMsg = streamError.message || String(streamError);
-                const stderrText = streamError.stderr || '';
-                // Drop the "Command failed: <argv>" preamble before matching.
-                const errorMsg = `${stderrText} ${rawMsg.replace(/^Command failed:[^\n]*/i, '')}`.trim();
-                result.error = (stderrText.split('\n')[0] || rawMsg.split('\n')[0] || '').substring(0, 200);
-
-                if (isToolingFailure(streamError)) {
-                    // Our problem, not the provider's. Surface it as such and
-                    // stop — recording this as a stream failure would slander a
-                    // healthy source.
-                    probeToolingCache = { ok: false, error: result.error, checkedAt: Date.now() };
-                    const toolingErr = new Error(result.error || 'ffprobe could not run');
-                    toolingErr.isToolingFailure = true;
-                    throw toolingErr;
-                }
-
-                if (errorMsg.includes('401') || errorMsg.includes('Unauthorized')) {
-                    result.errorType = 'auth';
-                    result.error = 'HTTP 401 Unauthorized';
-                    streamDiagnostics.errorBreakdown.auth++;
-                } else if (errorMsg.includes('403') || errorMsg.includes('Forbidden')) {
-                    result.errorType = 'auth';
-                    result.error = 'HTTP 403 Forbidden';
-                    streamDiagnostics.errorBreakdown.auth++;
-                } else if (errorMsg.includes('404') || errorMsg.includes('Not Found')) {
-                    result.errorType = 'notFound';
-                    result.error = 'HTTP 404 Not Found';
-                    streamDiagnostics.errorBreakdown.notFound++;
-                } else if (errorMsg.includes('444') || errorMsg.includes('not one of 40{0,1,3,4}')) {
-                    // nginx 444 = connection closed with no response. IPTV
-                    // providers use it to reject stream requests they don't
-                    // like (IP not whitelisted / anti-leech / geo-block) even
-                    // when player_api auth succeeds. ffprobe otherwise
-                    // surfaces this as a "timed out", which misleads — it's a
-                    // provider-side rejection, not a network timeout. Checked
-                    // BEFORE the timeout branch for that reason. Note: actual
-                    // playback gets the same 444, so this is a true failure,
-                    // just correctly attributed.
-                    result.errorType = 'blocked';
-                    result.error = 'Provider rejected stream (HTTP 444 — IP block / anti-leech)';
-                    streamDiagnostics.errorBreakdown.blocked = (streamDiagnostics.errorBreakdown.blocked || 0) + 1;
-                } else if (streamError.killed || errorMsg.includes('timed out') || errorMsg.includes('ETIMEDOUT')) {
-                    // streamError.killed is the authoritative signal: execFile
-                    // hit its own timeout and killed the process.
-                    result.errorType = 'timeout';
-                    result.error = 'Connection timed out';
-                    streamDiagnostics.errorBreakdown.timeout++;
-                } else if (errorMsg.includes('ECONNREFUSED') || errorMsg.includes('ECONNRESET') || errorMsg.includes('ENOTFOUND')) {
-                    result.errorType = 'connection';
-                    result.error = 'Connection failed';
-                    streamDiagnostics.errorBreakdown.connection++;
-                } else {
-                    result.errorType = 'other';
-                    streamDiagnostics.errorBreakdown.other++;
-                }
-
+            const result = await streamTest.testChannel(testChannel, { sourceId: parseInt(sourceId) });
+            if (result.status === 'passed') {
+                streamDiagnostics.passed++;
+            } else {
                 streamDiagnostics.failed++;
-                logger.debug(`Stream test FAILED: ${testChannel.name} - ${result.error}`);
+                streamDiagnostics.errorBreakdown[result.errorType] = (streamDiagnostics.errorBreakdown[result.errorType] || 0) + 1;
             }
-
             streamDiagnostics.results.push(result);
+        }
+
+        // One 4K channel too, when the account lists any: it only says whether 4K
+        // plays here (best picture), so it stays out of tested/passed.
+        const uhdChannel = streamTest.pickUhdChannel(channels, channelsToTest);
+        if (uhdChannel) {
+            const uhd = await streamTest.testChannel(uhdChannel, { sourceId: parseInt(sourceId) });
+            streamDiagnostics.results.push({ ...uhd, uhd: true });
         }
 
         // Determine overall status
@@ -1800,6 +1436,15 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
 
         logger.info(`Stream test complete for source ${sourceId}: ${streamDiagnostics.passed}/${streamDiagnostics.tested} passed (${streamDiagnostics.overallStatus})`);
 
+        // Kept on the server so Top accounts can rank on it (it used to live only in the browser).
+        try {
+            await require('../services/topAccountsService').recordStreamTest(sourceId, {
+                results: streamDiagnostics.results, passed: streamDiagnostics.passed, tested: streamDiagnostics.tested, origin: 'test',
+            });
+        } catch (e) {
+            logger.warn(`[StreamTest] could not keep source ${sourceId}'s result: ${e.message}`);
+        }
+
         res.json({
             success: true,
             diagnostics: streamDiagnostics
@@ -1824,3 +1469,4 @@ router.post('/sources/:sourceId/test-streams', requireAuth, async (req, res) => 
 });
 
 module.exports = router;
+module.exports.refreshAccount = refreshAccount;

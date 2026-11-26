@@ -89,8 +89,15 @@ router.get('/:sessionId', authMiddleware, async (req, res) => {
         });
       }
     } catch (dbError) {
+      // Answer with the real failure. Falling through to the in-memory
+      // session store turned a statement timeout into "404 Session not
+      // found", and the app then cleared a session that was fine.
       logger.warn(`Error fetching from IPTV database: ${dbError.message}`);
-      // Fall through to in-memory storage
+      return res.status(503).json({
+        error: 'Channels could not be loaded',
+        message: dbError.code === '57014' ? 'The database took too long to answer. Try again.' : dbError.message,
+        code: 'CHANNELS_DB_ERROR'
+      });
     }
 
     // Fallback to in-memory session storage
@@ -229,7 +236,11 @@ router.get('/:sessionId/categories', authMiddleware, async (req, res) => {
       }
     } catch (dbError) {
       logger.warn(`Error fetching categories from IPTV database: ${dbError.message}`);
-      // Fall through to in-memory storage
+      return res.status(503).json({
+        error: 'Categories could not be loaded',
+        message: dbError.code === '57014' ? 'The database took too long to answer. Try again.' : dbError.message,
+        code: 'CATEGORIES_DB_ERROR'
+      });
     }
 
     // Fallback to in-memory session storage

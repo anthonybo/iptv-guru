@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { showToast } from '../../components/Toast';
 import { addToMultiview, removeFromMultiview, updateMutedState } from '../../utils/multiviewManager';
 
@@ -59,8 +59,13 @@ export function useChannelPicker({
   // modal reads this to label the active-query chip and detect
   // "input has diverged → invite re-search" state.
   const [currentQuery, setCurrentQuery] = useState(null);
+  // Bumped by every open/close. A lookup only applies its result if no newer
+  // one started meanwhile: a typo's fast "0 results" used to land while the
+  // corrected search was still running and show "No rows" under its title.
+  const requestSeq = useRef(0);
 
   const close = useCallback(() => {
+    requestSeq.current += 1;
     setIsOpen(false);
     // Defer state reset by a frame so the close animation (if any)
     // doesn't see the candidates flicker.
@@ -136,6 +141,7 @@ export function useChannelPicker({
    * generic empty Results state. No fetch, no toast.
    */
   const openEmpty = useCallback(() => {
+    requestSeq.current += 1;
     setMode('add');
     setSwapTarget(null);
     setCurrentChannelId(null);
@@ -184,7 +190,9 @@ export function useChannelPicker({
     const excludeChannels = streams
       .filter((s) => s.id)
       .map((s) => ({ sourceId: s.sourceId, channelId: s.id }));
+    const seq = ++requestSeq.current;
     const result = await fetchCandidates(q, { excludeChannels });
+    if (seq !== requestSeq.current) return;
 
     if (!result.ok) {
       setError(result.error);
@@ -244,7 +252,9 @@ export function useChannelPicker({
       .filter((s) => s.id && !(s.id === stream.id && s.sourceId === stream.sourceId))
       .map((s) => ({ sourceId: s.sourceId, channelId: s.id }));
 
+    const seq = ++requestSeq.current;
     const result = await fetchCandidates(q, { excludeChannels });
+    if (seq !== requestSeq.current) return;
 
     if (!result.ok) {
       setError(result.error);

@@ -24,7 +24,12 @@ const logger = require('../config/logger');
 // that's the explicit refresh fired when a source finishes ingesting
 // (vodIngestService), which is the only time the underlying rows change
 // in bulk. 6h keeps periodic rebuilds rare while staying current enough.
-const STALE_MS = 6 * 60 * 60 * 1000;
+// A full rebuild when the catalog is older than this (it picks up what incremental
+// rebuilds can't see: TMDB enrichment, accounts expiring or being rate-limited).
+// Changes from refreshes are applied as they happen, so this is a weekly safety net.
+// Daily was too often: on this laptop a full rebuild reads for ~8 minutes, and it
+// started on the first browse of the day, i.e. while the user was using the app.
+const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Prevent two concurrent rebuilds of the same (user, kind) — the second
 // would just redo the work and fight for the connection. This Set is only
@@ -206,15 +211,23 @@ const PLAYABLE_SOURCE_SQL = `(
   AND COALESCE(s.last_refresh_status, '') <> 'rate_limited'
   AND COALESCE(s.failure_count, 0) < 3`;
 
-function buildRefreshSql(kind) {
+// dedup_key collapses provider-copies of the same title: enriched rows group by
+// canonical id, unenriched by normalized provider name. (movie_id is set only
+// when the canonical row exists — the FK is ON DELETE SET NULL — so 'm:' keys are
+// exactly the rows with an id and 'pn:' keys exactly the rows without.)
+function dedupKeySql(k, alias = 'ms') {
+  return `COALESCE('m:' || ${alias}.${k.canonId}::text, 'pn:' || md5(lower(trim(${alias}.provider_name))))`;
+}
+
+/**
+ * The catalog INSERT. Full: every title. Keyed: only the titles whose dedup_key is in
+ * $4, read through the indexes on the canonical id ($2) and the name key ($3) —
+ * every account's copies of those titles, so counts and posters stay whole.
+ */
+function buildRefreshSql(kind, { keyed = false } = {}) {
   const k = KINDS[kind];
-  // dedup_key collapses provider-copies of the same title: enriched rows
-  // group by canonical id, unenriched by normalized provider name.
   const dedupKey = `COALESCE('m:' || c.id::text, 'pn:' || md5(lower(trim(ms.provider_name))))`;
-  return `
-    INSERT INTO ${k.catalog}
-      (user_id, dedup_key, ${k.idCol}, rep_stream_id,
-       title, year, poster_url, rating, enriched, genres, source_count, max_added_at)
+  const select = `
     SELECT
       $1 AS user_id,
       ${dedupKey} AS dedup_key,
@@ -227,22 +240,67 @@ function buildRefreshSql(kind) {
       bool_or(c.id IS NOT NULL) AS enriched,
       normalize_genres(COALESCE(MAX(c.genres), '{}'::text[])) AS genres,
       COUNT(*)::int AS source_count,
-      MAX(${k.addedAtCol}) AS max_added_at
+      MAX(${k.addedAtCol}) AS max_added_at,
+      ARRAY_AGG(DISTINCT ms.source_id) AS source_ids
     FROM ${k.rawTable} ms
     JOIN iptv_sources s ON s.id = ms.source_id AND s.user_id = $1
       AND ${PLAYABLE_SOURCE_SQL}
     LEFT JOIN ${k.canonTable} c ON c.id = ms.${k.canonId}
-    GROUP BY ${dedupKey}
+    ${keyed
+      // Measured (2026-10-29, source 303, 4,115 titles): this form 70 s; split into two
+      // UNION ALL index lookups or one LATERAL lookup per key, slower or >240 s.
+      ? `WHERE ms.${k.canonId} = ANY($2::bigint[])
+         OR (ms.${k.canonId} IS NULL AND md5(lower(trim(ms.provider_name))) = ANY($3::text[]))`
+      : ''}
+    GROUP BY ${dedupKey}`;
+  return `
+    INSERT INTO ${k.catalog}
+      (user_id, dedup_key, ${k.idCol}, rep_stream_id,
+       title, year, poster_url, rating, enriched, genres, source_count, max_added_at, source_ids)
+    ${keyed ? `SELECT * FROM (${select}) g WHERE g.dedup_key = ANY($4::text[])` : select}
   `;
 }
+
+/**
+ * The titles a change to [sourceIds] can touch: the ones those accounts were in
+ * (catalog.source_ids) and the ones they are in now (their raw rows).
+ */
+async function affectedKeys(client, userId, kind, sourceIds) {
+  const k = KINDS[kind];
+  const r = await client.query(
+    `SELECT dedup_key FROM ${k.catalog} WHERE user_id = $1 AND source_ids && $2::int[]
+     UNION
+     SELECT DISTINCT ${dedupKeySql(k)} FROM ${k.rawTable} ms WHERE ms.source_id = ANY($2::int[])`,
+    [userId, sourceIds]
+  );
+  return r.rows.map((x) => x.dedup_key);
+}
+
+/** An incremental rebuild touching more than this share of the catalog is done in full instead. */
+const INCREMENTAL_MAX_SHARE = 0.4;
 
 /**
  * Rebuild one user's catalog for `kind` ('movie'|'series') transactionally.
  * Resolves to the row count written. Concurrent calls for the same
  * (user, kind) are coalesced (the later call returns null).
  */
-async function refresh(userId, kind) {
+/** One heavy job at a time (postgresService.withHeavyWork); resolves like refreshNow. */
+async function refresh(userId, kind, opts = {}) {
+  const r = await postgresService.withHeavyWork(`catalog ${kind}`, async () => {
+    // A rebuild asked for because the catalog looked stale may have waited a long
+    // time for the heavy lock; another one may have done the work meanwhile.
+    if (opts.ifStale && !(await isStale(userId, kind))) {
+      logger.info(`[vodCatalog] ${userId}:${kind} rebuilt while this one waited — skipping`);
+      return null;
+    }
+    return refreshNow(userId, kind, opts);
+  });
+  return r.skipped ? null : r.result;
+}
+
+async function refreshNow(userId, kind, opts = {}) {
   if (!KINDS[kind]) throw new Error(`Unknown catalog kind: ${kind}`);
+  const sourceIds = Array.isArray(opts.sourceIds) ? [...new Set(opts.sourceIds.map(Number).filter(Boolean))] : null;
   const lock = `${userId}:${kind}`;
   if (inFlight.has(lock)) {
     logger.info(`[vodCatalog] refresh ${lock} already in flight — skipping`);
@@ -330,10 +388,11 @@ async function refresh(userId, kind) {
     // i.e. nobody could see a rebuild was in progress for the entire time
     // it mattered, so ensureFresh kept firing more of them.
     await client.query(
-      `INSERT INTO vod_catalog_meta (user_id, kind, status, last_attempt_at, last_heartbeat)
-            VALUES ($1, $2, 'building', NOW(), NOW())
+      `INSERT INTO vod_catalog_meta (user_id, kind, status, last_attempt_at, last_heartbeat, builder_pid, building_mode)
+            VALUES ($1, $2, 'building', NOW(), NOW(), pg_backend_pid(), NULL)
        ON CONFLICT (user_id, kind)
-       DO UPDATE SET status = 'building', last_attempt_at = NOW(), last_heartbeat = NOW()`,
+       DO UPDATE SET status = 'building', last_attempt_at = NOW(), last_heartbeat = NOW(),
+                     builder_pid = pg_backend_pid(), building_mode = NULL`,
       [userId, kind]
     );
     // Seeded above, then refreshed on a timer for as long as this process
@@ -352,8 +411,43 @@ async function refresh(userId, kind) {
     // expensive rebuild is wasted while its locks block everything else.
     // This makes Postgres reap that abandoned transaction itself.
     await client.query('SET LOCAL idle_in_transaction_session_timeout = 60000');
-    await client.query(`DELETE FROM ${k.catalog} WHERE user_id = $1`, [userId]);
-    const res = await client.query(buildRefreshSql(kind), [userId]);
+    // Incremental when the changed accounts are known and the catalog has been built
+    // with source_ids: only their titles are recomputed (seconds instead of minutes).
+    let mode = 'full';
+    let keys = null;
+    let rowCount;
+    // Time per step, logged with the result: where a slow rebuild spends it.
+    const steps = [];
+    let ts = Date.now();
+    const step = (name) => { const n = Date.now(); steps.push(`${name}=${n - ts}ms`); ts = n; };
+    if (sourceIds && sourceIds.length) {
+      const m = (await client.query(
+        'SELECT incremental_ready, row_count FROM vod_catalog_meta WHERE user_id = $1 AND kind = $2', [userId, kind])).rows[0];
+      if (m && m.incremental_ready) {
+        keys = await affectedKeys(client, userId, kind, sourceIds);
+        step('keys');
+        if (keys.length <= Math.max(1000, (m.row_count || 0) * INCREMENTAL_MAX_SHARE)) {
+          mode = 'incremental';
+          postgresService.query(`UPDATE vod_catalog_meta SET building_mode = 'incremental' WHERE user_id = $1 AND kind = $2`, [userId, kind]).catch(() => {});
+          const del = await client.query(`DELETE FROM ${k.catalog} WHERE user_id = $1 AND dedup_key = ANY($2::text[])`, [userId, keys]);
+          step('delete');
+          const ids = keys.filter((x) => x.startsWith('m:')).map((x) => x.slice(2));
+          const hashes = keys.filter((x) => x.startsWith('pn:')).map((x) => x.slice(3));
+          const ins = await client.query(buildRefreshSql(kind, { keyed: true }), [userId, ids, hashes, keys]);
+          step('insert');
+          rowCount = (m.row_count || 0) - del.rowCount + ins.rowCount;
+        }
+      }
+    }
+    if (mode === 'full') {
+      // Shown in the sidebar while it runs (its own connection: this transaction's writes are invisible until COMMIT).
+      postgresService.query(`UPDATE vod_catalog_meta SET building_mode = 'full' WHERE user_id = $1 AND kind = $2`, [userId, kind]).catch(() => {});
+      await client.query(`DELETE FROM ${k.catalog} WHERE user_id = $1`, [userId]);
+      step('delete');
+      rowCount = (await client.query(buildRefreshSql(kind), [userId])).rowCount;
+      step('insert');
+    }
+    const res = { rowCount };
     // Precompute the genre-count list now (catalog rows are hot in this
     // txn) so /genres is a trivial meta read rather than a cold full
     // unnest+GROUP BY on the browse path.
@@ -365,15 +459,24 @@ async function refresh(userId, kind) {
         ORDER BY count DESC, g.genre ASC`,
       [userId]
     );
+    step('genres');
     await client.query(
       `UPDATE vod_catalog_meta
           SET refreshed_at = NOW(), row_count = $3, status = 'ok', genres_json = $4,
-              last_attempt_at = NOW(), last_error = NULL
+              last_attempt_at = NOW(), last_error = NULL, incremental_ready = TRUE,
+              building_mode = NULL, builder_pid = NULL, last_mode = $5, last_duration_ms = $6,
+              last_full_ms = CASE WHEN $5 = 'full' THEN $6 ELSE last_full_ms END,
+              last_incremental_ms = CASE WHEN $5 = 'incremental' THEN $6 ELSE last_incremental_ms END,
+              full_refreshed_at = CASE WHEN $5 = 'full' THEN NOW() ELSE full_refreshed_at END
         WHERE user_id = $1 AND kind = $2`,
-      [userId, kind, res.rowCount, JSON.stringify(g.rows)]
+      [userId, kind, res.rowCount, JSON.stringify(g.rows), mode, Date.now() - t0]
     );
+    step('meta');
     await client.query('COMMIT');
-    logger.info(`[vodCatalog] rebuilt ${kind} catalog for user ${userId}: ${res.rowCount} rows in ${Date.now() - t0}ms`);
+    step('commit');
+    logger.info(`[vodCatalog] rebuilt ${kind} catalog for user ${userId} (${mode}` +
+      `${mode === 'incremental' ? `: ${keys.length} titles of sources ${sourceIds.join(',')}` : ''}): ${res.rowCount} rows in ${Date.now() - t0}ms [${steps.join(' ')}]`);
+    if (mode === 'incremental') return res.rowCount; // statistics barely move; skip the ANALYZE
 
     // Every rebuild replaces the whole table, so the planner statistics are
     // stale the moment it commits. Waiting for autovacuum is not good enough:
@@ -390,12 +493,23 @@ async function refresh(userId, kind) {
     return res.rowCount;
   } catch (err) {
     if (client) { try { await client.query('ROLLBACK'); } catch (_) {} }
+    // Cancelled from the sidebar: the transaction rolled back and the catalog is exactly
+    // as it was, so it stays 'ok'. Marked 'error', isStale() would start a FULL rebuild
+    // half an hour later: the very work that was cancelled.
+    const cancelled = err.code === '57014' && /user request/i.test(err.message || '');
+    if (cancelled) {
+      await postgresService.query(
+        `UPDATE vod_catalog_meta SET status = 'ok', last_error = 'Cancelled', building_mode = NULL, builder_pid = NULL
+          WHERE user_id = $1 AND kind = $2`, [userId, kind]).catch(() => {});
+      logger.info(`[vodCatalog] refresh ${lock} cancelled after ${Date.now() - t0}ms; catalog unchanged`);
+      return null;
+    }
     try {
       // last_attempt_at is what gives the failure a cooldown — without it
       // status = 'error' made isStale() true on every subsequent request.
       await postgresService.query(
         `UPDATE vod_catalog_meta
-            SET status = 'error', last_attempt_at = NOW(), last_error = $3
+            SET status = 'error', last_attempt_at = NOW(), last_error = $3, building_mode = NULL, builder_pid = NULL
           WHERE user_id = $1 AND kind = $2`,
         [userId, kind, String(err.message || '').slice(0, 500)]
       );
@@ -445,11 +559,19 @@ async function refresh(userId, kind) {
 const refreshMovies = (userId) => refresh(userId, 'movie');
 const refreshSeries = (userId) => refresh(userId, 'series');
 
-/** Fire-and-forget rebuild (used post-ingest); errors are logged, not thrown. */
-function refreshInBackground(userId, kind) {
-  refresh(userId, kind).catch((e) =>
-    logger.error(`[vodCatalog] background refresh ${userId}:${kind} failed: ${e.message}`)
-  );
+// Background rebuilds waiting for the heavy lock or running. `inFlight` only covers
+// a running one, so every browse while the catalog was stale queued another full
+// rebuild: three 8-minute rebuilds back to back from one search session.
+const queued = new Set();
+
+/** Fire-and-forget rebuild; errors are logged, not thrown. At most one queued per (user, kind). */
+function refreshInBackground(userId, kind, opts = {}) {
+  const key = `${userId}:${kind}`;
+  if (queued.has(key)) return;
+  queued.add(key);
+  refresh(userId, kind, opts)
+    .catch((e) => logger.error(`[vodCatalog] background refresh ${key} failed: ${e.message}`))
+    .finally(() => queued.delete(key));
 }
 
 // Debounce post-ingest rebuilds: a bulk refresh fires ingestVodForSource
@@ -458,24 +580,43 @@ function refreshInBackground(userId, kind) {
 // ~DEBOUNCE_MS after the last source finishes.
 const REFRESH_DEBOUNCE_MS = 90 * 1000;
 const refreshTimers = new Map();
+/** Sources changed since the pending rebuild was scheduled; null = rebuild everything. */
+const pendingSources = new Map();
 
-function scheduleRefresh(userId, kind, delayMs = REFRESH_DEBOUNCE_MS) {
+function scheduleRefresh(userId, kind, delayMs = REFRESH_DEBOUNCE_MS, sourceIds = null) {
   if (!KINDS[kind] || !userId) return;
   const key = `${userId}:${kind}`;
   const existing = refreshTimers.get(key);
   if (existing) clearTimeout(existing);
+  // Merge with what is already pending: any caller that doesn't say which sources
+  // changed makes it a full rebuild.
+  const had = refreshTimers.has(key) ? pendingSources.get(key) : undefined;
+  const merged = !Array.isArray(sourceIds) || had === null ? null : [...new Set([...(had || []), ...sourceIds])];
+  pendingSources.set(key, merged);
   const t = setTimeout(() => {
     refreshTimers.delete(key);
-    refreshInBackground(userId, kind);
+    const ids = pendingSources.get(key);
+    pendingSources.delete(key);
+    refresh(userId, kind, { sourceIds: ids }).catch((e) =>
+      logger.error(`[vodCatalog] background refresh ${userId}:${kind} failed: ${e.message}`));
   }, delayMs);
   if (typeof t.unref === 'function') t.unref(); // never keep the process alive
   refreshTimers.set(key, t);
-  logger.info(`[vodCatalog] scheduled ${kind} catalog rebuild for user ${userId} in ${Math.round(delayMs / 1000)}s`);
+  logger.info(`[vodCatalog] scheduled ${kind} catalog rebuild for user ${userId} in ${Math.round(delayMs / 1000)}s` +
+    (merged ? ` (sources ${merged.join(',')})` : ' (full)'));
+}
+
+/** Drop a pending debounced rebuild (the refresh job rebuilds right away instead). */
+function cancelScheduledRefresh(userId, kind) {
+  const key = `${userId}:${kind}`;
+  const t = refreshTimers.get(key);
+  if (t) { clearTimeout(t); refreshTimers.delete(key); }
+  pendingSources.delete(key);
 }
 
 async function getMeta(userId, kind) {
   const r = await postgresService.query(
-    `SELECT refreshed_at, row_count, status, genres_json, last_attempt_at, last_error,
+    `SELECT refreshed_at, full_refreshed_at, row_count, status, genres_json, last_attempt_at, last_error,
             last_heartbeat,
             (last_heartbeat IS NOT NULL
              AND last_heartbeat > NOW() - INTERVAL '5 minutes') AS builder_alive
@@ -532,8 +673,10 @@ async function isStale(userId, kind, meta) {
     return Date.now() - last > ERROR_BACKOFF_MS;
   }
 
-  if (!m.refreshed_at) return true;
-  return Date.now() - new Date(m.refreshed_at).getTime() > STALE_MS;
+  // The safety net keys on the last FULL rebuild: incremental ones set refreshed_at too.
+  const full = m.full_refreshed_at || m.refreshed_at;
+  if (!full) return true;
+  return Date.now() - new Date(full).getTime() > STALE_MS;
 }
 
 // Fallback for a 'building' row written before heartbeats existed (or if the
@@ -573,18 +716,52 @@ async function ensureFresh(userId, kind) {
 
     // Pass the meta we already read; isStale would otherwise re-query it on
     // every browse request just to answer the same question.
-    if (await isStale(userId, kind, meta)) refreshInBackground(userId, kind);
+    if (await isStale(userId, kind, meta)) refreshInBackground(userId, kind, { ifStale: true });
   } catch (e) {
     logger.warn(`[vodCatalog] ensureFresh ${userId}:${kind} check failed: ${e.message}`);
   }
 }
 
+/** Both catalogs, for the sidebar: what is building (mode, since, expected time) and how the last build went. */
+async function getStatus(userId) {
+  const r = await postgresService.query(
+    `SELECT kind, status, building_mode, last_attempt_at, refreshed_at, row_count, last_mode, last_duration_ms,
+            last_full_ms, last_incremental_ms, last_error,
+            (last_heartbeat IS NOT NULL AND last_heartbeat > NOW() - INTERVAL '5 minutes') AS builder_alive
+       FROM vod_catalog_meta WHERE user_id = $1 ORDER BY kind`, [userId]);
+  return r.rows.map((m) => ({
+    ...m,
+    building: m.status === 'building' && m.builder_alive,
+    expected_ms: m.building_mode === 'incremental' ? m.last_incremental_ms : m.building_mode === 'full' ? m.last_full_ms : null,
+  }));
+}
+
+/**
+ * Stop a running rebuild: cancels its Postgres statement, so the transaction rolls back
+ * and the catalog stays exactly as it was. Only the backend recorded for this user's
+ * rebuild, and only while it is running a catalog statement (a pid can be reused).
+ */
+async function cancelBuild(userId, kind) {
+  if (!KINDS[kind]) return { cancelled: false, reason: 'unknown kind' };
+  const r = await postgresService.query(
+    `SELECT pg_cancel_backend(a.pid) AS ok
+       FROM vod_catalog_meta m JOIN pg_stat_activity a ON a.pid = m.builder_pid
+      WHERE m.user_id = $1 AND m.kind = $2 AND m.status = 'building'
+        AND a.state = 'active' AND a.query ILIKE '%vod_catalog%'`, [userId, kind]);
+  cancelScheduledRefresh(userId, kind);
+  return { cancelled: Boolean(r.rows[0]?.ok) };
+}
+
 module.exports = {
+  getStatus,
+  cancelBuild,
   refresh,
   refreshMovies,
   refreshSeries,
   refreshInBackground,
   scheduleRefresh,
+  _test: { affectedKeys, buildRefreshSql, isStale, refreshInBackground, queued },
+  cancelScheduledRefresh,
   getMeta,
   getGenres,
   isStale,

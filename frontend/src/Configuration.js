@@ -772,6 +772,9 @@ const Configuration = ({
   onSourceCompleted, // Callback fired when a bulk-added source finishes loading (sessionId)
   embedded = false, // When true, strips the outer card wrapper, heading block, and footer —
                     // used when Configuration is rendered inside a parent modal that has its own chrome.
+  bulkPaste = null, // { text, nonce } from the window's Decode: opens Bulk Add with the text added
+  onBulkPasteUsed, // Bulk Add has taken bulkPaste
+  onTabChange, // (tab) — lets a parent window size itself to the tab shown
 }) => {
   const [isLoading, setIsLoading] = useState(false);
   const [m3uFile, setM3uFile] = useState(null);
@@ -815,6 +818,14 @@ const Configuration = ({
       return preferredTab;
     });
   }, [allowedTabKey, initialTab, normalizedTabs]);
+
+  useEffect(() => { if (onTabChange) onTabChange(activeTab); }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Decode's "Send to Bulk Add" opens that tab.
+  useEffect(() => {
+    if (bulkPaste?.nonce && isBulkAllowed) setActiveTab('bulk');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulkPaste?.nonce]);
 
   useEffect(() => {
     let storedUsername = localStorage.getItem('xtreamUsername');
@@ -1244,14 +1255,16 @@ const Configuration = ({
 
         {isBulkAllowed && activeTab === 'bulk' && (
           <BulkAddSources
+            incomingText={bulkPaste}
+            onIncomingTextUsed={onBulkPasteUsed}
             onSourceCompleted={(sessionId) => {
               if (onSourceCompleted) onSourceCompleted(sessionId);
             }}
             onAllDone={({ done, failed, total }) => {
-              const message = failed
-                ? `${done} of ${total} sources loaded (${failed} failed).`
-                : `Loaded ${done} source${done === 1 ? '' : 's'}.`;
-              setStatusMessage(message, failed ? 'info' : 'success');
+              // No status banner here: the finished run already says
+              // "Run complete" with its counts, and a banner appearing
+              // above the tabs pushed the whole window down as the run
+              // ended (2026-11-24). The parent logs the result.
               if (onLoad) {
                 onLoad({ bulk: true, done, failed, total });
               }

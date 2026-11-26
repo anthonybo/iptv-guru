@@ -122,7 +122,14 @@ function generateSourceId(url) {
  * @param {boolean} options.cache - Use caching (default: true)
  * @returns {Promise<Object>} Parsing result
  */
+/** One heavy job at a time (postgresService.withHeavyWork): parsing an XMLTV file is one. */
 async function parseEpgSource(sourceConfig, options = {}) {
+  const r = await require('./postgresService').withHeavyWork(`EPG ${sourceConfig?.name || ''}`.trim(),
+    () => parseEpgSourceNow(sourceConfig, options), { maxWaitMs: 60 * 60 * 1000 });
+  return r.skipped ? { success: false, error: 'waited over an hour for other heavy work' } : r.result;
+}
+
+async function parseEpgSourceNow(sourceConfig, options = {}) {
   const { force = false, cache = true, onProgress = null } = options;
   const startTime = Date.now();
 

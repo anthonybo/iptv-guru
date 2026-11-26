@@ -14,7 +14,7 @@ import { getToken } from './MultiView/slateData';
 const POLL_IDLE_MS = 30000;
 const POLL_RUNNING_MS = 4000;
 
-function ago(iso, now) {
+export function ago(iso, now) {
   if (!iso) return null;
   const mins = Math.round((now - new Date(iso).getTime()) / 60000);
   if (mins < 1) return 'just now';
@@ -24,11 +24,11 @@ function ago(iso, now) {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-const clock = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+export const clock = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
-const TONE = { ok: '#34d399', nochange: '#64748b', partial: '#fbbf24', failed: '#f87171', running: '#67e8f9' };
+export const TONE = { ok: '#34d399', nochange: '#64748b', partial: '#fbbf24', failed: '#f87171', running: '#67e8f9' };
 
-function Spinner({ size = 12, color = TONE.running }) {
+export function Spinner({ size = 12, color = TONE.running }) {
   return (
     <svg className="animate-spin flex-shrink-0" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ color }}>
       <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" opacity="0.25" />
@@ -60,13 +60,16 @@ export default function EpgSyncStatus({ variant = 'row' }) {
   }, []);
 
   const running = status?.running || null;
+  // Depend on a boolean, not `running`: each response is a new object, and the
+  // effect fetches at once, so depending on the object refetched in a loop.
+  const isRunning = !!running;
   useEffect(() => {
     let alive = true;
     const tick = () => { if (alive && !document.hidden) load(); };
     tick();
-    const t = setInterval(tick, running || starting ? POLL_RUNNING_MS : POLL_IDLE_MS);
+    const t = setInterval(tick, isRunning || starting ? POLL_RUNNING_MS : POLL_IDLE_MS);
     return () => { alive = false; clearInterval(t); };
-  }, [load, running, starting]);
+  }, [load, isRunning, starting]);
 
   const updateNow = async () => {
     setStarting(true);

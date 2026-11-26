@@ -15,7 +15,30 @@
  * Fuzzy matching is deliberately left out: Fox Sports 1 vs 2 and East vs West
  * are exactly what fuzzy scores get wrong.
  */
-const dns = require('dns').promises;
+const { deadHosts } = require('../utils/deadHosts');
+const saveYield = require('./saveYield');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+/**
+ * The EPG sources the sync keeps current: enabled in config/epg_sources.json, plus users'
+ * own enabled sources (the sync worker's loadSources rule). Ids are md5(url).
+ * Guide channels must link to one of these: a disabled source's channel list stays in
+ * epg_channels, and on 2026-10-30 all 1,859 guide channels were linked to "EPG Share 01 -
+ * All Sources" (disabled, no longer downloaded), so the guide had no listings at all
+ * while "US Cable" had 52k fresh ones for the same channel ids.
+ */
+async function enabledSourceIds(db) {
+  const md5 = (u) => crypto.createHash('md5').update(u).digest('hex');
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/epg_sources.json'), 'utf8'));
+  const ids = cfg.sources.filter((s) => s.enabled).map((s) => md5(s.url));
+  try {
+    const { rows } = await db.query('SELECT DISTINCT url FROM user_epg_sources WHERE enabled = true');
+    for (const r of rows) ids.push(md5(r.url));
+  } catch (_) { /* table may not exist on a fresh install */ }
+  return [...new Set(ids)];
+}
 const names = require('./guideNames');
 
 const LINEUP_RE = '\\.(us2|us_locals1)$';
@@ -28,21 +51,6 @@ const NETWORK_WORD = /\b(abc|cbs|nbc|fox|cw|pbs|mytv|my\s?network|ion|telemundo|
 const QUALITY = /\b(uhd|fhd|hd|sd|hevc|h\.?26[45]|4k|8k|1080[pi]?|720p|50fps|60fps|backup|raw|vip|hq|lq)\b/g;
 
 /** "US| DISNEY JUNIOR ᴴᴰ" → { key: 'disneyjunior', west: false } */
-/** Hosts that don't resolve (NXDOMAIN or no answer within 4 s). A lookup that
- *  fails for any other reason keeps the host, so a DNS hiccup never empties the guide. */
-async function deadHosts(list) {
-  const dead = new Set();
-  await Promise.all(list.map(async (h) => {
-    if (!h || /^\d+\.\d+\.\d+\.\d+$/.test(h)) return;
-    try {
-      await Promise.race([dns.lookup(h), new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), 4000))]);
-    } catch (e) {
-      if (e.code === 'ENOTFOUND') dead.add(h);
-    }
-  }));
-  return dead;
-}
-
 function normalize(name) {
   let s = String(name || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   s = s.replace(/^[\W_]*(us|usa|u\.s\.a?|united states|am|na)\b[\W_]*/, ' ');
@@ -60,13 +68,78 @@ function normalize(name) {
 const callsignOf = (epgId) => (/^([KW][A-Z]{2,3})(?=[-.]|$)/.exec(epgId) || [])[1] || null;
 
 /**
+ * The feeds are read READ_BLOCKS of the table at a time, so the rebuild can
+ * stop for an account save between reads. One statement read them all before:
+ * a seq scan of the 974 MB heap (3.5M rows) that on 2026-11-03 ran 7+ minutes,
+ * 38 of 54 samples waiting on disk reads, while 3,321-channel saves beside it
+ * took 13-18 s (2-3 s on a quiet machine).
+ *
+ * Each read is a TID range scan (ctid between two block numbers): it costs the
+ * same 512 KB of sequential reads however the user's rows are spread, and goes
+ * in physical order, as the seq scan did. That order decides ties between
+ * equal feeds below, so the links come out as before. An index walk (keyset on
+ * the primary key, or a few sources at a time) would read a big account's
+ * pages in random order and change which equal feed wins: on a test lineup,
+ * reading in key order changed 38 of 256 links and all 10 guide rows.
+ *
+ * Between reads nothing is held: no transaction, no snapshot. A save that
+ * moves rows while the rebuild waits can make it read a row twice (kept once,
+ * the newer copy) or miss one; buildLinksIfChanged then records the build as
+ * needing a redo.
+ */
+const READ_BLOCKS = 64;     // 512 KB: ~0.75 s cold on 2026-11-03 with the laptop swapping (256 blocks: 2.8-3.2 s)
+const DETAIL_ROWS = 100;    // feeds per lookup of what the player needs: 1.2 s then (1,000: 11.9 s)
+const LINK_FILTER = `(tvg_id ~ $2
+             OR name ~* '^[^a-z0-9]*(us|usa)([^a-z]|$)'
+             OR group_title ~* '(^|[^a-z])(us|usa|united states|locals?)([^a-z]|$)')`;
+
+async function readFeeds(db, userId, { pause, readBlocks }) {
+  const blocks = async () => (await db.query(
+    `SELECT (pg_relation_size('iptv_channels_search') / current_setting('block_size')::int)::int AS n`)).rows[0].n;
+  const feeds = [];
+  const seen = new Map();   // "src|chan" → index in feeds
+  let end = await blocks();
+  for (let from = 0; from < end;) {
+    if (from > 0) await pause();
+    const to = from + readBlocks;
+    const { rows } = await db.query(
+      `SELECT source_id, channel_id, name, tvg_id FROM iptv_channels_search
+        WHERE ctid >= $3::tid AND ctid < $4::tid
+          AND user_id = $1
+          AND ${LINK_FILTER}`,
+      [userId, LINEUP_RE, `(${from},0)`, `(${to},0)`]);
+    for (const r of rows) {
+      const k = `${r.source_id}|${r.channel_id}`;
+      if (seen.has(k)) feeds[seen.get(k)] = r;
+      else { seen.set(k, feeds.length); feeds.push(r); }
+    }
+    from = to;
+    if (from >= end) end = await blocks();   // saves meanwhile may have grown it
+  }
+  return feeds;
+}
+
+/**
  * Rebuild one user's links. Returns counts by method.
+ * pause: awaited between reads and before writing (saveYield.channelGate).
  * @param {import('pg').Client} db
  */
-async function buildLinks(db, userId) {
+async function buildLinks(db, userId, { sourceIds, pause = async () => {}, readBlocks = READ_BLOCKS } = {}) {
+  const enabled = sourceIds || await enabledSourceIds(db);
   const epg = (await db.query(
-    `SELECT id, source_id, name FROM epg_channels WHERE id ~ $1`, [LINEUP_RE])).rows;
+    `SELECT id, source_id, name FROM epg_channels WHERE id ~ $1 AND source_id = ANY($2)`, [LINEUP_RE, enabled])).rows;
   if (epg.length === 0) return { tvg: 0, callsign: 0, name: 0, channels: 0 };
+
+  // First match wins below, so the order decides which station a call sign
+  // means (187 call signs have two stations: KATU-DT and KATU-DT2). Unsorted,
+  // that was the heap order of epg_channels, which every reload of US Locals
+  // reshuffles: the linked set changed, so the next sync reloaded US Locals
+  // again (563,576 programmes, 3-15 min, every cycle on 2026-11-02 with an
+  // unchanged file), which reshuffled it again. Main station (-DT) first,
+  // then by id.
+  const mainStation = (id) => (/^[KW][A-Z]{2,3}-DT\./.test(id) ? 0 : 1);
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  epg.sort((a, b) => mainStation(a.id) - mainStation(b.id) || cmp(a.id, b.id) || cmp(a.source_id, b.source_id));
 
   const byId = new Map();
   const byName = new Map();
@@ -84,13 +157,7 @@ async function buildLinks(db, userId) {
   }
 
   // US-looking IPTV channels, plus any whose tvg-id already names a lineup channel.
-  const iptv = (await db.query(
-    `SELECT source_id, channel_id, name, tvg_id FROM iptv_channels_search
-      WHERE user_id = $1
-        AND (tvg_id ~ $2
-             OR name ~* '^[^a-z0-9]*(us|usa)([^a-z]|$)'
-             OR group_title ~* '(^|[^a-z])(us|usa|united states|locals?)([^a-z]|$)')`,
-    [userId, LINEUP_RE])).rows;
+  const iptv = await readFeeds(db, userId, { pause, readBlocks });
 
   const links = new Map();   // "src|chan" of the epg channel → [{...}]
   const counts = { tvg: 0, callsign: 0, name: 0 };
@@ -161,12 +228,21 @@ async function buildLinks(db, userId) {
     `SELECT id, source_id, icon FROM epg_channels WHERE id = ANY($1)`, [guide.map(g => g.epg.id)])).rows
     .map(r => [`${r.source_id}|${r.id}`, r.icon]));
   const wanted = guide.flatMap(g => g.top.map(l => l.feed));
-  const details = new Map((await db.query(
-    `SELECT s.source_id, s.channel_id, s.name, s.stream_url, s.logo_url, src.type, src.name AS source_name
-       FROM unnest($1::int[], $2::text[]) AS w(source_id, channel_id)
-       JOIN iptv_channels_search s ON s.source_id = w.source_id AND s.channel_id = w.channel_id
-       JOIN iptv_sources src ON src.id = s.source_id`,
-    [wanted.map(f => f.source_id), wanted.map(f => f.channel_id)])).rows.map(r => [`${r.source_id}|${r.channel_id}`, r]));
+  // ~20k primary-key lookups, in parts too: as one statement they would have
+  // taken ~4 min on 2026-11-03 (11.9 s per 1,000, mostly buffer hits on a
+  // swapping laptop).
+  const details = new Map();
+  for (let i = 0; i < wanted.length; i += DETAIL_ROWS) {
+    await pause();
+    const part = wanted.slice(i, i + DETAIL_ROWS);
+    const { rows: found } = await db.query(
+      `SELECT s.source_id, s.channel_id, s.name, s.stream_url, s.logo_url, src.type, src.name AS source_name
+         FROM unnest($1::int[], $2::text[]) AS w(source_id, channel_id)
+         JOIN iptv_channels_search s ON s.source_id = w.source_id AND s.channel_id = w.channel_id
+         JOIN iptv_sources src ON src.id = s.source_id`,
+      [part.map(f => f.source_id), part.map(f => f.channel_id)]);
+    for (const r of found) details.set(`${r.source_id}|${r.channel_id}`, r);
+  }
   const guideRows = guide.map(({ epg, all, top }) => {
     const icon = icons.get(`${epg.source_id}|${epg.id}`) || null;
     const local = epg.id.endsWith('.us_locals1');
@@ -184,6 +260,9 @@ async function buildLinks(db, userId) {
       feed_count: all.length, feeds: JSON.stringify(feeds)
     };
   });
+  // The write is one transaction (the guide reads epg_guide_channels), so it
+  // can't stop part way; it starts once no save is running.
+  await pause();
   await db.query('BEGIN');
   try {
     await db.query('DELETE FROM epg_guide_links WHERE user_id = $1', [userId]);
@@ -211,4 +290,69 @@ async function buildLinks(db, userId) {
   return { ...counts, channels: links.size, candidates: iptv.length, guideRows: guideRows.length };
 }
 
-module.exports = { buildLinks, normalize, callsignOf };
+/**
+ * What buildLinks reads, as one string: the user's accounts (a save sets
+ * last_successful_refresh and channel_count; health decides feed order) and the
+ * lineup's EPG channels. When it matches the last build, the rebuild (reading
+ * ~700k feeds, rewriting ~190k links: 4-40 min under load on 2026-11-02) is
+ * skipped. LOGIC_VERSION: bump when buildLinks' rules change.
+ */
+const LOGIC_VERSION = 2;
+const REBUILD_AFTER_MS = 6 * 3600e3;   // dead hosts and renamed event channels aren't in the inputs
+
+async function linkInputs(db, userId, enabled) {
+  const accounts = (await db.query(
+    `SELECT md5(COALESCE(string_agg(concat_ws(':', id, channel_count, last_successful_refresh, last_refresh_status,
+                                            failure_count, url), ',' ORDER BY id), '')) AS h
+       FROM iptv_sources WHERE user_id = $1`, [userId])).rows[0].h;
+  const lineup = (await db.query(
+    `SELECT md5(COALESCE(string_agg(source_id || '|' || id || '|' || COALESCE(name, ''), ',' ORDER BY source_id, id), '')) AS h
+       FROM epg_channels WHERE id ~ $1 AND source_id = ANY($2)`, [LINEUP_RE, enabled])).rows[0].h;
+  // Accounts saved but not yet in the channel search (saveYield.searchQueue).
+  // A build that read while some were queued is missing their channels; when
+  // the queue empties this part changes, so the next sync builds again. Left
+  // out while nothing is queued, so the inputs read as they did before it.
+  const q = await saveYield.searchQueue(db, userId);
+  const queued = q && q.count > 0 ? `:queued ${q.count} ${new Date(q.last).toISOString()}` : '';
+  return `v${LOGIC_VERSION}:${[...enabled].sort().join(',')}:${accounts}:${lineup}${queued}`;
+}
+
+/**
+ * buildLinks, unless nothing it reads has changed since the last build (and
+ * that was under REBUILD_AFTER_MS ago). Returns { skipped: true } or buildLinks'
+ * result, with `paused` (ms waited for saves and the search queue). `build` is
+ * for tests.
+ *
+ * gate (saveYield.channelGate): waited on before reading, so a rebuild doesn't
+ * read accounts that are being saved or are still queued for the channel
+ * search, then between buildLinks' reads. If it paused once reading had
+ * started, rows may have moved under the build; the recorded inputs then can't
+ * match, so the next sync builds again.
+ */
+async function buildLinksIfChanged(db, userId, { force = false, build = buildLinks, now = Date.now(), gate = null } = {}) {
+  await db.query(`CREATE TABLE IF NOT EXISTS epg_guide_link_state (
+      user_id integer PRIMARY KEY, inputs text NOT NULL, built_at timestamptz NOT NULL DEFAULT NOW())`);
+  const enabled = await enabledSourceIds(db);
+  let inputs = await linkInputs(db, userId, enabled);
+  const prev = (await db.query('SELECT inputs, built_at FROM epg_guide_link_state WHERE user_id = $1', [userId])).rows[0];
+  if (!force && prev && prev.inputs === inputs && now - new Date(prev.built_at).getTime() < REBUILD_AFTER_MS) {
+    return { skipped: true };
+  }
+  let pause = async () => {};
+  let pausesBeforeRead = 0;
+  if (gate) {
+    // What is read is what was waited for: read the inputs again after a wait.
+    if (await gate.wait() > 0) inputs = await linkInputs(db, userId, enabled);
+    pausesBeforeRead = gate.stats.pauses;
+    pause = gate.wait;
+  }
+  const result = await build(db, userId, { sourceIds: enabled, pause });
+  const movedUnder = gate && gate.stats.pauses > pausesBeforeRead;
+  await db.query(
+    `INSERT INTO epg_guide_link_state (user_id, inputs, built_at) VALUES ($1, $2, to_timestamp($3 / 1000.0))
+     ON CONFLICT (user_id) DO UPDATE SET inputs = EXCLUDED.inputs, built_at = EXCLUDED.built_at`,
+    [userId, movedUnder ? `${inputs}:redo` : inputs, now]);
+  return { ...result, paused: gate ? { saves: gate.stats.savesMs, queue: gate.stats.queueMs, redo: Boolean(movedUnder) } : null };
+}
+
+module.exports = { buildLinks, buildLinksIfChanged, linkInputs, readFeeds, normalize, callsignOf, enabledSourceIds };

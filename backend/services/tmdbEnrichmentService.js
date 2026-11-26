@@ -149,6 +149,41 @@ function normTitle(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
+/**
+ * The normalised provider names that are the same film as a matched row: its cleaned
+ * title alone and with the year ("lovehard", "lovehard2021"). Matched EXACTLY against
+ * other accounts' unmatched rows. The old "LIKE 'love%'" prefix merged different films
+ * into one canonical title ("Love" (1972) took "Love Hard", "Love and Monsters"...).
+ */
+function sameTitleKeys(titleClean, year) {
+  const t = normTitle(titleClean);
+  if (!t) return [];
+  return year ? [t, `${t}${year}`] : [t];
+}
+const NORM_NAME_SQL = "lower(regexp_replace(provider_name, '[^a-zA-Z0-9]+', '', 'g'))";
+
+/** Give a matched title's canonical id to other accounts' unmatched copies with exactly the same name. */
+async function linkSameTitle(table, idCol, canonId, keys) {
+  if (!keys.length) return 0;
+  const r = await postgresService.query(
+    `UPDATE ${table} SET ${idCol} = $1, updated_at = NOW()
+      WHERE ${idCol} IS NULL AND ${NORM_NAME_SQL} = ANY($2::text[])`, [canonId, keys]);
+  return r.rowCount;
+}
+
+/**
+ * No match for this row: remember it on the row and on every unmatched row with exactly
+ * the same name, so they leave the worker's queue (and survive a restart).
+ */
+async function markFailed(table, idCol, rowId, keys) {
+  await postgresService.query(`UPDATE ${table} SET enrich_failed_at = NOW() WHERE id = $1`, [rowId]);
+  if (keys.length) {
+    await postgresService.query(
+      `UPDATE ${table} SET enrich_failed_at = NOW()
+        WHERE ${idCol} IS NULL AND enrich_failed_at IS NULL AND ${NORM_NAME_SQL} = ANY($1::text[])`, [keys]);
+  }
+}
+
 function cleanProviderTitle(title) {
   if (!title) return '';
   let s = String(title);
@@ -422,7 +457,7 @@ async function enrichMovieRow(row) {
   const cacheKey = `${normTitle(titleClean)}|${year || ''}`;
   if (inMemoryMovieCache.has(cacheKey)) {
     const cachedId = inMemoryMovieCache.get(cacheKey);
-    if (cachedId == null) return false;
+    if (cachedId == null) { await markFailed('movie_streams', 'movie_id', row.id, sameTitleKeys(titleClean, year)); return false; }
     await postgresService.query(
       `UPDATE movie_streams SET movie_id = $1, updated_at = NOW() WHERE id = $2`,
       [cachedId, row.id]
@@ -434,12 +469,14 @@ async function enrichMovieRow(row) {
   const best = pickBestImdbHit(hits, titleClean, year, MOVIE_TYPES);
   if (!best) {
     inMemoryMovieCache.set(cacheKey, null);
+    await markFailed('movie_streams', 'movie_id', row.id, sameTitleKeys(titleClean, year));
     return false;
   }
   const meta = await fetchCinemeta('movie', best.id);
   const movieRow = buildMovieRowFromCinemeta(best, meta);
   if (!movieRow.title) {
     inMemoryMovieCache.set(cacheKey, null);
+    await markFailed('movie_streams', 'movie_id', row.id, sameTitleKeys(titleClean, year));
     return false;
   }
   const movieId = await upsertCanonicalMovie(movieRow);
@@ -459,13 +496,7 @@ async function enrichMovieRow(row) {
     `UPDATE movie_streams SET movie_id = $1, updated_at = NOW() WHERE id = $2`,
     [movieId, row.id]
   );
-  await postgresService.query(
-    `UPDATE movie_streams SET movie_id = $1, updated_at = NOW()
-       WHERE movie_id IS NULL
-         AND lower(regexp_replace(provider_name, '[^a-zA-Z0-9]+', '', 'g'))
-             LIKE $2`,
-    [movieId, normTitle(movieRow.title) + '%']
-  );
+  await linkSameTitle('movie_streams', 'movie_id', movieId, sameTitleKeys(titleClean, year));
 
   inMemoryMovieCache.set(cacheKey, movieId);
   return true;
@@ -551,7 +582,7 @@ async function enrichSeriesRow(row) {
   const cacheKey = `${normTitle(titleClean)}|${year || ''}`;
   if (inMemorySeriesCache.has(cacheKey)) {
     const cachedId = inMemorySeriesCache.get(cacheKey);
-    if (cachedId == null) return false;
+    if (cachedId == null) { await markFailed('series_sources', 'series_id', row.id, sameTitleKeys(titleClean, year)); return false; }
     await postgresService.query(
       `UPDATE series_sources SET series_id = $1, updated_at = NOW() WHERE id = $2`,
       [cachedId, row.id]
@@ -563,6 +594,7 @@ async function enrichSeriesRow(row) {
   const best = pickBestImdbHit(hits, titleClean, year, SERIES_TYPES);
   if (!best) {
     inMemorySeriesCache.set(cacheKey, null);
+    await markFailed('series_sources', 'series_id', row.id, sameTitleKeys(titleClean, year));
     return false;
   }
   const meta = await fetchCinemeta('series', best.id);
@@ -573,6 +605,7 @@ async function enrichSeriesRow(row) {
   const seriesRow = buildSeriesRowFromCinemeta(best, meta, tvmazeCast);
   if (!seriesRow.title) {
     inMemorySeriesCache.set(cacheKey, null);
+    await markFailed('series_sources', 'series_id', row.id, sameTitleKeys(titleClean, year));
     return false;
   }
   const seriesId = await upsertCanonicalSeries(seriesRow);
@@ -582,13 +615,7 @@ async function enrichSeriesRow(row) {
     `UPDATE series_sources SET series_id = $1, updated_at = NOW() WHERE id = $2`,
     [seriesId, row.id]
   );
-  await postgresService.query(
-    `UPDATE series_sources SET series_id = $1, updated_at = NOW()
-       WHERE series_id IS NULL
-         AND lower(regexp_replace(provider_name, '[^a-zA-Z0-9]+', '', 'g'))
-             LIKE $2`,
-    [seriesId, normTitle(seriesRow.title) + '%']
-  );
+  await linkSameTitle('series_sources', 'series_id', seriesId, sameTitleKeys(titleClean, year));
 
   inMemorySeriesCache.set(cacheKey, seriesId);
   return true;
@@ -606,9 +633,12 @@ async function runTick() {
   let attempted = 0;
 
   const movieRows = await postgresService.query(
+    // Unmatched rows not yet tried, newest first, straight off idx_movie_streams_to_enrich.
+    // (It sorted every unmatched row by updated_at each tick, and rows that failed stayed
+    // at the head of the queue: only in-memory memory of failures, lost on restart.)
     `SELECT id, provider_name, raw_meta FROM movie_streams
-     WHERE movie_id IS NULL
-     ORDER BY updated_at DESC NULLS LAST
+     WHERE movie_id IS NULL AND enrich_failed_at IS NULL
+     ORDER BY id DESC
      LIMIT $1`,
     [BATCH_PER_TICK]
   );
@@ -632,8 +662,8 @@ async function runTick() {
 
   const seriesRows = await postgresService.query(
     `SELECT id, provider_name, raw_meta FROM series_sources
-     WHERE series_id IS NULL
-     ORDER BY updated_at DESC NULLS LAST
+     WHERE series_id IS NULL AND enrich_failed_at IS NULL
+     ORDER BY id DESC
      LIMIT $1`,
     [Math.floor(BATCH_PER_TICK / 2)]
   );
@@ -672,7 +702,9 @@ function start() {
 
   const tick = async () => {
     try {
-      const result = await runTick();
+      // Skips its turn while a heavy job (catalog rebuild, EPG parse...) runs.
+      const r = await postgresService.withHeavyWork('enrichment', runTick, { wait: false });
+      const result = r.skipped ? { attempted: 0, enriched: 0 } : r.result;
       const nextDelay = (result.attempted > 0 && result.enriched > 0)
         ? TICK_INTERVAL_MS
         : IDLE_INTERVAL_MS;
@@ -744,6 +776,7 @@ async function enrichSeriesSourceId(seriesSourceId) {
 }
 
 module.exports = {
+  _test: { sameTitleKeys, linkSameTitle, markFailed, cleanProviderTitle },
   start,
   runTick,
   isConfigured,

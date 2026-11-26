@@ -441,6 +441,17 @@ app.use('/api/stream/hls', require('./routes/streamHls'));
 app.use('/api/stream', streamRoutes);
 app.use('/api/debug', debugRoutes);
 app.use('/api/xtream', xtreamRoutes);
+// The user's own provider work (checks, adds, tests, refreshes) comes first:
+// marking these stops background stream testing at once (services/foregroundWork).
+const foregroundWork = require('./services/foregroundWork');
+app.post([
+  '/api/load',
+  '/api/iptv/check-account',
+  '/api/iptv/sources/:sourceId/test-streams',
+  '/api/iptv/sources/:sourceId/refresh-account-info',
+  '/api/iptv/sources/:sourceId/refresh-vod',
+  '/api/source-refresh',
+], foregroundWork.middleware);
 app.use('/api/load', loadRoute);
 app.use('/api/generate', generateRoute);
 app.use('/api/download', downloadRoute);
@@ -450,10 +461,16 @@ app.use('/api/m3u', m3uRouter);
 app.use('/api/settings', settingsRouter);
 app.use('/api/iptv', iptvRoutes);
 app.use('/api/iptv', iptvSourcesRoutes); // Multi-IPTV source management
+app.use('/api/iptv', require('./routes/accountCheck')); // bulk add's read-only account check
+app.use('/api/tools', require('./routes/tools')); // Add IPTV Source's Decode: base64 layers, paste.sh
+app.use('/api/channel-catalog', require('./routes/channelCatalog')); // Channels page: faceted table, filter counts, feed tests
+app.use('/api/top-accounts', require('./routes/topAccounts')); // My IPTV Sources: Top accounts dock and its stream tests
+app.use('/api/source-stats', require('./routes/sourceStats')); // My IPTV Sources map: channels, HD, 4K, movies, shows per account
 app.use('/api/tv', require('./routes/tv')); // Pairing Guru Home (Fire TV) with an account
 app.use('/api/user-epg-sources', userEpgSourcesRoutes); // User EPG sources management
 app.use('/api/epg-refresh', epgRefreshRoutes); // EPG refresh management
 app.use('/api/epg-sync', require('./routes/epgSync')); // background EPG sync status + Update now
+app.use('/api/source-refresh', require('./routes/sourceRefresh')); // channel/movie/series refreshes as a server-side job
 app.use('/api/guide', require('./routes/guide')); // TV guide lineup + listings
 app.use('/api/live-events', liveEventsRoutes); // Live sports events management
 app.use('/api/multiview', multiviewRoutes); // Multiview streams management
@@ -876,6 +893,15 @@ try { require('./services/breakingEvents').startMatchWarmer(); } catch (e) { log
 // the prewarm itself is ~1s and holds one of 50 pool connections. Fire-and-forget.
 dbReady.then(() => setTimeout(() => postgresService.prewarmHotTables(), 2000));
 
+// An add killed by a restart leaves its account with no channels and no error;
+// mark those so they show as failing with the reason (they refresh normally).
+dbReady.then(() => postgresService.flagUnloadedSources()
+  .catch((e) => logger.warn(`[startup] could not check for unloaded accounts: ${e.message}`)));
+
+// Accounts saved just before a restart may still be queued for their search
+// rows (channel_search_pending); rebuild them once the startup burst settles.
+dbReady.then(() => setTimeout(() => require('./services/channelSearchSync').runNow(), 15000));
+
 // Rebuild epg_airing_now, the small "what is on now / next 3h" copy that
 // every live EPG lookup reads (migration 057), shortly after startup and
 // every 5 minutes. ~7s warm; one at a time via an advisory lock. Readers
@@ -1202,6 +1228,10 @@ cron.schedule('0 */3 * * *', () => runLiveEventsRefresh('cron'));
 // account at a time, a few small API calls each. See eventListingsRefresher.
 const eventListingsRefresher = require('./services/eventListingsRefresher');
 setTimeout(() => eventListingsRefresher.runCycle('startup'), 90 * 1000);
+// Background stream tests, one account every 90 s, oldest first; yields to the user's own work.
+setTimeout(() => require('./services/accountSweep').start(), 3 * 60 * 1000);
+// Per-account content counts (channels, HD, 4K, movies, shows) for the map view; database only, yields to the user.
+setTimeout(() => require('./services/contentStats').start(), 60 * 1000);
 cron.schedule('*/30 * * * *', () => eventListingsRefresher.runCycle('cron'));
 
 // Fire once at startup, after Postgres is ready (+ a short delay so other

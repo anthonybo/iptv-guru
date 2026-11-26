@@ -5,7 +5,8 @@
   "scripts": {
     "start": "cross-env DEBUG=true NODE_ENV=development nodemon --expose-gc --max-old-space-size=2048 server.js",
     "dev": "cross-env DEBUG=true NODE_ENV=development nodemon --expose-gc --max-old-space-size=2048 server.js",
-    "test": "cross-env LOG_LEVEL=error node --test \"test/**/*.test.js\""
+    "test": "cross-env LOG_LEVEL=error node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test:db:setup": "sh scripts/test-db-setup.sh"
   },
   "dependencies": {
     "@streamparser/json": "^0.0.22",

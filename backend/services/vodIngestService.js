@@ -49,6 +49,8 @@ const buildAccount = (source) => ({
 
 // ─── Category upsert ───────────────────────────────────────────────
 
+const VOD_INGEST_TIMEOUT_MS = parseInt(process.env.VOD_INGEST_TIMEOUT_MS, 10) || 10 * 60 * 1000;
+
 async function upsertCategories(sourceId, kind, categories) {
   if (!categories.length) return 0;
   // Replace-all-then-insert is fine here — categories are tiny
@@ -87,7 +89,7 @@ async function upsertCategories(sourceId, kind, categories) {
 // source that catalogs it).
 
 async function upsertMovieStreams(sourceId, movies) {
-  if (!movies.length) return { upserted: 0 };
+  if (!movies.length) return { upserted: 0, changed: 0 };
   const sourceIdStr = String(parseInt(sourceId, 10));
 
   // Dedupe by provider_stream_id (last-wins) before COPY. See dedupeBy
@@ -115,6 +117,10 @@ async function upsertMovieStreams(sourceId, movies) {
   // Whole thing is one transaction: a mid-flight failure rolls back
   // the upsert + cull together so movie_streams never sits in a
   // half-loaded state.
+  // Rows actually inserted, updated or removed: the upsert skips unchanged rows, so a
+  // refresh where the provider's list did not change reports 0 here, and the browse
+  // catalog does not need rebuilding (it used to be rebuilt after every refresh).
+  let changed = 0;
   await postgresService.transaction(async (client) => {
     // GIN bulk-load knobs (movie_streams.provider_name has a trgm
     // GIN, the LIKE-search index for VOD browse). Same pending-list
@@ -123,6 +129,11 @@ async function upsertMovieStreams(sourceId, movies) {
     // implicitly flush once at COMMIT (or could explicitly call
     // gin_clean_pending_list — but for ~50k row catalogs the
     // implicit COMMIT flush is fine).
+    // A bulk upsert, not a page query: without this it inherited the pool's
+    // 30 s statement_timeout and a TV series refresh failed with "canceling
+    // statement due to statement timeout" whenever the disk was busy
+    // (2026-10-27; same fix as the channel save in postgresService).
+    await client.query(`SET LOCAL statement_timeout = ${VOD_INGEST_TIMEOUT_MS}`);
     await client.query(`SET LOCAL maintenance_work_mem = '512MB'`);
     await client.query(`SET LOCAL gin_pending_list_limit = '256MB'`);
 
@@ -165,7 +176,7 @@ async function upsertMovieStreams(sourceId, movies) {
       m.raw == null ? null : JSON.stringify(m.raw)
     ].map(tabEscape).join('\t') + '\n');
 
-    await client.query(`
+    const ins = await client.query(`
       INSERT INTO movie_streams
         (source_id, provider_stream_id, provider_name, provider_category_id,
          container_extension, stream_url, added_at, rating, raw_meta)
@@ -193,7 +204,9 @@ async function upsertMovieStreams(sourceId, movies) {
     // Cull rows the provider no longer carries. "NOT EXISTS" against
     // the staging table is uniform-fast regardless of catalog size,
     // so we don't need the prior chunked NOT IN fallback.
-    await client.query(`
+    changed += ins.rowCount || 0;
+
+    const del = await client.query(`
       DELETE FROM movie_streams ms
        WHERE ms.source_id = $1
          AND NOT EXISTS (
@@ -202,15 +215,16 @@ async function upsertMovieStreams(sourceId, movies) {
               AND st.provider_stream_id = ms.provider_stream_id
          )
     `, [sourceId]);
+    changed += del.rowCount || 0;
   });
 
-  return { upserted: deduped.length };
+  return { upserted: deduped.length, changed };
 }
 
 // ─── Series upsert ─────────────────────────────────────────────────
 
 async function upsertSeriesSources(sourceId, seriesList) {
-  if (!seriesList.length) return { upserted: 0 };
+  if (!seriesList.length) return { upserted: 0, changed: 0 };
   const sourceIdStr = String(parseInt(sourceId, 10));
 
   // Dedupe + no-PK pattern — see upsertMovieStreams for the rationale.
@@ -218,7 +232,16 @@ async function upsertSeriesSources(sourceId, seriesList) {
 
   // Mirror of upsertMovieStreams — see the long comment there for
   // why we stage into a TEMP table and do a single planned upsert.
+  // Rows actually inserted, updated or removed: the upsert skips unchanged rows, so a
+  // refresh where the provider's list did not change reports 0 here, and the browse
+  // catalog does not need rebuilding (it used to be rebuilt after every refresh).
+  let changed = 0;
   await postgresService.transaction(async (client) => {
+    // A bulk upsert, not a page query: without this it inherited the pool's
+    // 30 s statement_timeout and a TV series refresh failed with "canceling
+    // statement due to statement timeout" whenever the disk was busy
+    // (2026-10-27; same fix as the channel save in postgresService).
+    await client.query(`SET LOCAL statement_timeout = ${VOD_INGEST_TIMEOUT_MS}`);
     await client.query(`SET LOCAL maintenance_work_mem = '512MB'`);
     await client.query(`SET LOCAL gin_pending_list_limit = '256MB'`);
 
@@ -246,7 +269,7 @@ async function upsertSeriesSources(sourceId, seriesList) {
       s.raw == null ? null : JSON.stringify(s.raw)
     ].map(tabEscape).join('\t') + '\n');
 
-    await client.query(`
+    const ins = await client.query(`
       INSERT INTO series_sources
         (source_id, provider_series_id, provider_name, provider_category_id, raw_meta)
       SELECT
@@ -263,7 +286,9 @@ async function upsertSeriesSources(sourceId, seriesList) {
         OR series_sources.raw_meta             IS DISTINCT FROM EXCLUDED.raw_meta
     `);
 
-    await client.query(`
+    changed += ins.rowCount || 0;
+
+    const del = await client.query(`
       DELETE FROM series_sources ss
        WHERE ss.source_id = $1
          AND NOT EXISTS (
@@ -272,9 +297,10 @@ async function upsertSeriesSources(sourceId, seriesList) {
               AND st.provider_series_id = ss.provider_series_id
          )
     `, [sourceId]);
+    changed += del.rowCount || 0;
   });
 
-  return { upserted: deduped.length };
+  return { upserted: deduped.length, changed };
 }
 
 // ─── Public entry point ────────────────────────────────────────────
@@ -369,8 +395,13 @@ async function ingestVodForSource(source, opts = {}) {
     try {
       const uid = source.user_id;
       if (uid) {
-        if (wantMovies) vodCatalog.scheduleRefresh(uid, 'movie');
-        if (wantSeries) vodCatalog.scheduleRefresh(uid, 'series');
+        // Only when this source's rows actually changed (or we can't tell).
+        // Rebuilt for this source's titles only (incremental), not the whole catalog.
+        if (wantMovies && summary?.movieChanges !== 0) vodCatalog.scheduleRefresh(uid, 'movie', undefined, [source.id]);
+        if (wantSeries && summary?.seriesChanges !== 0) vodCatalog.scheduleRefresh(uid, 'series', undefined, [source.id]);
+        if ((wantMovies && summary?.movieChanges === 0) || (wantSeries && summary?.seriesChanges === 0)) {
+          logger.info(`[vodIngest] Source ${source.id}: no title changes (movies ${summary?.movieChanges}, series ${summary?.seriesChanges}) — catalog rebuild not needed for those`);
+        }
       }
     } catch (_) { /* never let catalog scheduling fail an ingest */ }
     return summary;
@@ -391,6 +422,10 @@ async function _ingestVodForSourceInner(source, opts, wantMovies, wantSeries) {
     movies: 0,
     seriesCategories: 0,
     series: 0,
+    // Rows inserted/updated/removed. A failed download writes nothing (the upsert is one
+    // transaction), so it stays 0: dead providers no longer trigger catalog rebuilds.
+    movieChanges: 0,
+    seriesChanges: 0,
     errors: []
   };
 
@@ -414,6 +449,7 @@ async function _ingestVodForSourceInner(source, opts, wantMovies, wantSeries) {
       const movies = await xtreamVod.getVodStreams(account);
       const result = await upsertMovieStreams(sourceId, movies);
       summary.movies = result.upserted;
+      summary.movieChanges = result.changed ?? null; // null: unknown, rebuild
       logger.info(`[vodIngest] Source ${sourceId}: ${summary.movies} movies upserted (${Date.now() - started}ms)`);
     } catch (err) {
       summary.errors.push({ step: 'movies', message: err.message });
@@ -435,6 +471,7 @@ async function _ingestVodForSourceInner(source, opts, wantMovies, wantSeries) {
       const series = await xtreamVod.getSeries(account);
       const result = await upsertSeriesSources(sourceId, series);
       summary.series = result.upserted;
+      summary.seriesChanges = result.changed ?? null;
       logger.info(`[vodIngest] Source ${sourceId}: ${summary.series} series upserted`);
     } catch (err) {
       summary.errors.push({ step: 'series', message: err.message });

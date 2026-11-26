@@ -199,7 +199,45 @@ function waitForReady(timeoutMs = 120000) {
  * relation independent, indexes first (small, most impactful) and the search
  * heap last. Deliberately EXCLUDES the large movie_streams heap.
  */
+/**
+ * One disk-heavy job at a time, across every process (the web server and the EPG sync
+ * worker): catalog rebuilds, EPG parsing, the startup pre-warm, enrichment, the match
+ * warmer. On 2026-10-29 several ran at once on a laptop that was already swapping, and
+ * each made the others (and the whole machine) crawl. A Postgres advisory lock, so a
+ * crashed holder releases it with its connection.
+ *   wait: true   queue behind the current job (polls every 5 s, up to maxWaitMs)
+ *   wait: false  skip this turn (periodic jobs: they run again on their next tick)
+ * Returns { skipped: true } when it did not run, else { result }.
+ */
+const HEAVY_LOCK = [7, 4242];
+async function withHeavyWork(label, fn, { wait = true, maxWaitMs = 30 * 60 * 1000 } = {}) {
+    const c = await pool.connect();
+    let held = false;
+    try {
+        const t0 = Date.now();
+        for (;;) {
+            held = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS got', HEAVY_LOCK)).rows[0].got;
+            if (held) break;
+            if (!wait || Date.now() - t0 > maxWaitMs) {
+                logger.debug(`[heavy] ${label}: skipped, another heavy job is running`);
+                return { skipped: true };
+            }
+            await new Promise((r) => setTimeout(r, 5000));
+        }
+        const waited = Date.now() - t0;
+        if (waited > 1000) logger.info(`[heavy] ${label}: waited ${Math.round(waited / 1000)}s for another heavy job`);
+        return { result: await fn() };
+    } finally {
+        if (held) await c.query('SELECT pg_advisory_unlock($1, $2)', HEAVY_LOCK).catch(() => {});
+        c.release();
+    }
+}
+
 async function prewarmHotTables() {
+    return withHeavyWork('pre-warm', prewarmHotTablesNow);
+}
+
+async function prewarmHotTablesNow() {
     const RELS = [
         'idx_movie_streams_unenriched',        // tiny partial — stops enrich cold-thrash
         'idx_iptv_channel_names_name_trgm',    // distinct-name search (search-channel / Play)
@@ -221,6 +259,17 @@ async function prewarmHotTables() {
             logger.warn(`[prewarm] pg_prewarm unavailable, skipping: ${e.message}`);
             return;
         }
+        // Once per Postgres start, not per Node start: Postgres keeps its buffers when the
+        // web server restarts (every backend save under nodemon), and re-reading these
+        // ~1.5 GB took 71-498 s of disk each time (5 times on 2026-10-29, Postgres up since
+        // Oct 23). The marker is the postmaster start time the last warm-up was done for.
+        await client.query('CREATE TABLE IF NOT EXISTS app_runtime (k text PRIMARY KEY, v text)');
+        const started = (await client.query('SELECT pg_postmaster_start_time()::text AS t')).rows[0].t;
+        const last = (await client.query(`SELECT v FROM app_runtime WHERE k = 'prewarmed_for'`)).rows[0]?.v;
+        if (last === started) {
+            logger.info(`[prewarm] skipped: already warm for this Postgres start (${started})`);
+            return;
+        }
         await client.query('SET statement_timeout = 0'); // a full prewarm can exceed the 30s default
         const t0 = Date.now();
         const done = [];
@@ -233,6 +282,8 @@ async function prewarmHotTables() {
             }
         }
         logger.info(`[prewarm] warmed ${done.length}/${RELS.length} relations in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        await client.query(`INSERT INTO app_runtime (k, v) VALUES ('prewarmed_for', $1)
+                            ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v`, [started]);
     } catch (e) {
         logger.warn(`[prewarm] failed: ${e.message}`);
     } finally {
@@ -476,19 +527,53 @@ async function ensureChannelsPartition(sourceId) {
         throw new Error(`ensureChannelsPartition: invalid sourceId ${sourceId}`);
     }
     const partitionName = `iptv_channels_p_${id}`;
-    // CREATE TABLE IF NOT EXISTS doesn't work with PARTITION OF, so
-    // we check the catalog first.
-    const exists = await queryWithRetry(
-        `SELECT 1 FROM pg_class WHERE relname = $1 AND relkind = 'r'`,
+    const attached = () => queryWithRetry(
+        `SELECT 1 FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+          WHERE i.inhparent = 'iptv_channels'::regclass AND c.relname = $1`,
         [partitionName]
-    );
-    if (exists.rows.length > 0) return partitionName;
+    ).then((r) => r.rows.length > 0);
+    if (await attached()) return partitionName;
+
+    // CREATE TABLE ... PARTITION OF takes ACCESS EXCLUSIVE on iptv_channels.
+    // A running save holds ACCESS SHARE on the parent for its whole TRUNCATE +
+    // COPY transaction (a minute or more on a big account), so the CREATE
+    // queued behind it and, while queued, blocked every new channel read:
+    // 9.7 s and 7.9 s "Slow query" during a bulk add on 2026-11-02.
+    // A separate table attached afterwards needs only SHARE UPDATE EXCLUSIVE on
+    // the parent, which no read or write conflicts with (PG docs, "Partition
+    // Maintenance"). ATTACH builds the parent's indexes, constraints, FK and
+    // row triggers on the new table itself, with the same names PARTITION OF
+    // gives them (saveChannels flushes the GIN indexes by name), and on an
+    // empty table that is instant.
+    // It does take ACCESS EXCLUSIVE on the (empty) DEFAULT partition, which
+    // every read not pruned at plan time touches, so each attempt waits at
+    // most lock_timeout and backs off: a queued attempt never stalls readers
+    // for longer than that.
+    // One transaction per attempt, so a failed attempt leaves no stray table.
     // sourceId is a sanitized integer (parseInt above), so direct
-    // interpolation is safe; LIST partition values can't be supplied
-    // as bind parameters.
-    await queryWithRetry(
-        `CREATE TABLE ${partitionName} PARTITION OF iptv_channels FOR VALUES IN (${id})`
-    );
+    // interpolation is safe; LIST partition values can't be bind parameters.
+    const attempts = parseInt(process.env.PARTITION_ATTACH_ATTEMPTS, 10) || 60;
+    for (let attempt = 1; ; attempt++) {
+        const last = attempt >= attempts;
+        try {
+            await transaction(async (client) => {
+                if (!last) await client.query(`SET LOCAL lock_timeout = '2s'`);
+                await client.query(
+                    `CREATE TABLE ${partitionName} (LIKE iptv_channels INCLUDING ALL EXCLUDING INDEXES)`
+                );
+                await client.query(
+                    `ALTER TABLE iptv_channels ATTACH PARTITION ${partitionName} FOR VALUES IN (${id})`
+                );
+            });
+            break;
+        } catch (e) {
+            // Created by someone else in the meantime (the source row and the
+            // first save both ensure the partition).
+            if (await attached().catch(() => false)) return partitionName;
+            if (e.code !== '55P03' || last) throw e;
+            await new Promise((r) => setTimeout(r, 1000 + Math.floor(Math.random() * 2000)));
+        }
+    }
     logger.info(`Created partition ${partitionName} for source ${id}`);
     return partitionName;
 }
@@ -534,16 +619,119 @@ async function dropChannelsPartition(sourceId) {
 // at parallel-2, and the user perceives each completion instantly
 // instead of waiting two-at-a-time.
 const MAX_CONCURRENT_SAVES = 1;
+// How long a save waits to TRUNCATE its partition before emptying it with DELETE.
+const TRUNCATE_LOCK_WAIT_MS = parseInt(process.env.TRUNCATE_LOCK_WAIT_MS, 10) || 2000;
 let _activeSaves = 0;
 const _saveWaiters = [];
-async function _acquireSaveSlot() {
+const SAVE_WAIT_REPORT_MS = parseInt(process.env.SAVE_WAIT_REPORT_MS, 10) || 10000;
+/**
+ * @param {Function} [onWait] called every SAVE_WAIT_REPORT_MS while queued with
+ *   { waitedMs, ahead } (saves running or queued in front of this one). A bulk
+ *   add queues every account behind the first; without this the UI heard
+ *   nothing for the whole wait (339 s on 2026-11-02) and its stall detector fired.
+ */
+async function _acquireSaveSlot(onWait) {
     if (_activeSaves < MAX_CONCURRENT_SAVES) {
         _activeSaves += 1;
         return;
     }
-    await new Promise((resolve) => _saveWaiters.push(resolve));
+    const t0 = Date.now();
+    let waiter;
+    const report = () => {
+        const idx = _saveWaiters.indexOf(waiter);
+        try { onWait({ waitedMs: Date.now() - t0, ahead: _activeSaves + Math.max(0, idx) }); } catch (_) {}
+    };
+    const queued = new Promise((resolve) => { waiter = resolve; _saveWaiters.push(resolve); });
+    const timer = typeof onWait === 'function' ? setInterval(report, SAVE_WAIT_REPORT_MS) : null;
+    if (timer) report();
+    try {
+        await queued;
+    } finally {
+        if (timer) clearInterval(timer);
+    }
     _activeSaves += 1;
 }
+
+/**
+ * "A channel save is running" for other processes: while any save is running or
+ * queued here, one connection holds a SHARED advisory lock on SAVE_LOCK. The EPG
+ * sync worker (workers/saveYield.js) checks pg_locks for it and holds off its
+ * heavy steps (guide links, programme loads) until it is gone; on 2026-11-02 a
+ * 27k-channel save that overlapped the sync's guide-links rebuild took 341 s,
+ * and one that ran after it 34 s. It is only ever observed, never waited on, so
+ * a save can never be delayed by it. It is also not HEAVY_LOCK: a save must
+ * not queue behind a VOD catalog rebuild. The flag lingers SAVE_FLAG_LINGER_MS
+ * after the last save so the gaps between a bulk add's accounts (fetching the
+ * next one's channels) don't let the sync start a 10-minute step mid-add.
+ * Best effort: if the connection can't be had the save goes ahead without it.
+ */
+const SAVE_LOCK = [7, 4243];
+const SAVE_FLAG_LINGER_MS = parseInt(process.env.SAVE_FLAG_LINGER_MS, 10) || 30000;
+let _saveFlagCount = 0;
+let _saveFlag = null;        // Promise<client|null> while the lock is held
+let _saveFlagLinger = null;
+async function _raiseSaveFlag() {
+    _saveFlagCount += 1;
+    if (_saveFlagLinger) { clearTimeout(_saveFlagLinger); _saveFlagLinger = null; }
+    if (!_saveFlag) {
+        _saveFlag = (async () => {
+            const c = await pool.connect();
+            try {
+                await c.query('SELECT pg_advisory_lock_shared($1, $2)', SAVE_LOCK);
+                return c;
+            } catch (e) {
+                c.release();
+                throw e;
+            }
+        })().catch((e) => {
+            logger.warn(`[saveChannels] could not flag the save for the EPG sync: ${e.message}`);
+            return null;
+        });
+    }
+    await _saveFlag;
+}
+function _lowerSaveFlag() {
+    _saveFlagCount = Math.max(0, _saveFlagCount - 1);
+    if (_saveFlagCount > 0 || _saveFlagLinger) return;
+    _saveFlagLinger = setTimeout(() => {
+        _saveFlagLinger = null;
+        if (_saveFlagCount > 0 || !_saveFlag) return;
+        const held = _saveFlag;
+        _saveFlag = null;
+        held.then(async (c) => {
+            if (!c) return;
+            await c.query('SELECT pg_advisory_unlock_shared($1, $2)', SAVE_LOCK).catch(() => {});
+            c.release();
+        });
+    }, SAVE_FLAG_LINGER_MS);
+    if (_saveFlagLinger.unref) _saveFlagLinger.unref();
+}
+
+/**
+ * Run fn while reporting `label` every SAVE_WAIT_REPORT_MS with the elapsed
+ * seconds. The post-COPY steps of a save ran 279 s with nothing sent on
+ * 2026-11-02; the UI's stall detector only resets on a changed message.
+ */
+async function _phase(onStatus, label, fn) {
+    if (typeof onStatus !== 'function') return fn();
+    const t0 = Date.now();
+    const say = () => {
+        const s = Math.round((Date.now() - t0) / 1000);
+        try { onStatus(s >= 1 ? `${label} ${s} s` : label); } catch (_) {}
+    };
+    say();
+    const timer = setInterval(say, SAVE_WAIT_REPORT_MS);
+    try {
+        return await fn();
+    } finally {
+        clearInterval(timer);
+    }
+}
+/** Saves running or waiting for the slot (the search sync waits for these to finish). */
+function savesInFlight() {
+    return _activeSaves + _saveWaiters.length;
+}
+
 function _releaseSaveSlot() {
     _activeSaves = Math.max(0, _activeSaves - 1);
     const next = _saveWaiters.shift();
@@ -573,6 +761,9 @@ async function saveChannels(channels, sourceId, options = {}) {
     const onProgress = typeof options.onProgress === 'function'
         ? options.onProgress
         : () => {};
+    // Free-text status for the stretches with no row count: queued behind
+    // another save, and the search-index / name-index steps after the COPY.
+    const onStatus = typeof options.onStatus === 'function' ? options.onStatus : null;
 
     if (!channels || channels.length === 0) {
         return { saved: 0 };
@@ -583,19 +774,27 @@ async function saveChannels(channels, sourceId, options = {}) {
     // — see MAX_CONCURRENT_SAVES at the top of this section. The
     // semaphore wraps the entire save (so the client lifetime is
     // serialised, not just queue-on-pool which can deadlock).
-    const _saveWaitStart = Date.now();
-    await _acquireSaveSlot();
-    if (Date.now() - _saveWaitStart > 100) {
-        logger.info(`[saveChannels] Source ${sourceId}: waited ${Date.now() - _saveWaitStart}ms for save slot (active=${_activeSaves}, max=${MAX_CONCURRENT_SAVES})`);
-    }
+    await _raiseSaveFlag();
     try {
-        return await _saveChannelsInner(channels, sourceId, options, isCancelled, onProgress);
+        const _saveWaitStart = Date.now();
+        await _acquireSaveSlot(onStatus && (({ waitedMs, ahead }) => {
+            const s = Math.round(waitedMs / 1000);
+            onStatus(`Waiting for ${ahead === 1 ? 'another account' : `${ahead} other accounts`} to finish saving…${s ? ` ${s} s` : ''}`);
+        }));
+        if (Date.now() - _saveWaitStart > 100) {
+            logger.info(`[saveChannels] Source ${sourceId}: waited ${Date.now() - _saveWaitStart}ms for save slot (active=${_activeSaves}, max=${MAX_CONCURRENT_SAVES})`);
+        }
+        try {
+            return await _saveChannelsInner(channels, sourceId, options, isCancelled, onProgress, onStatus);
+        } finally {
+            _releaseSaveSlot();
+        }
     } finally {
-        _releaseSaveSlot();
+        _lowerSaveFlag();
     }
 }
 
-async function _saveChannelsInner(channels, sourceId, options, isCancelled, onProgress) {
+async function _saveChannelsInner(channels, sourceId, options, isCancelled, onProgress, onStatus) {
     if (!channels || channels.length === 0) {
         return { saved: 0 };
     }
@@ -657,12 +856,30 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
         await client.query(
             `SET LOCAL statement_timeout = ${parseInt(process.env.CHANNEL_INGEST_TIMEOUT_MS, 10) || 10 * 60 * 1000}`
         );
-        await client.query(`TRUNCATE TABLE ${partitionName}`);
+        // TRUNCATE needs ACCESS EXCLUSIVE on the partition, so any open read of
+        // iptv_channels makes it wait: on 2026-11-03 another client's 4-minute
+        // transaction of ILIKE scans over every partition held a save for 210 s.
+        // Wait briefly, then empty the partition with DELETE, which readers
+        // don't block (they see the old rows until this commits).
+        let truncated = true;
+        await client.query('SAVEPOINT empty_partition');
+        try {
+            await client.query(`SET LOCAL lock_timeout = ${TRUNCATE_LOCK_WAIT_MS}`);
+            await client.query(`TRUNCATE TABLE ${partitionName}`);
+            await client.query('RELEASE SAVEPOINT empty_partition');
+        } catch (e) {
+            if (e.code !== '55P03') throw e; // lock_not_available
+            await client.query('ROLLBACK TO SAVEPOINT empty_partition');
+            await client.query(`DELETE FROM ${partitionName}`);
+            truncated = false;
+            logger.info(`[saveChannels] Source ${sourceId}: its channels were being read; replaced them with DELETE instead of waiting for TRUNCATE`);
+        }
+        await client.query('SET LOCAL lock_timeout = 0');
 
         // Pump GIN bulk-load knobs for this transaction. We can't
-        // drop the partition's GIN indexes (their parent partitioned
-        // index — idx_iptv_channels_name_trgm / idx_iptv_channels_name
-        // — owns them and rejects the DROP) so instead we lean on
+        // drop the partition's GIN index (its parent partitioned
+        // index idx_iptv_channels_name_trgm owns it and rejects the
+        // DROP) so instead we lean on
         // GIN's pending-list mechanism: with fastupdate=on (default),
         // every insert lands in a small TID-list buffer and only
         // gets folded into the main GIN structure when the buffer
@@ -678,8 +895,7 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
         await client.query(`SET LOCAL maintenance_work_mem = '512MB'`);
         await client.query(`SET LOCAL gin_pending_list_limit = '256MB'`);
 
-        const trgmIdxName    = `${partitionName}_name_idx1`;
-        const tsvectorIdxName = `${partitionName}_to_tsvector_idx`;
+        const trgmIdxName = `${partitionName}_name_idx1`;
 
         // COPY uses text format with tab delimiter and \N as the NULL
         // marker. FREEZE eligibility: TRUNCATE-then-COPY in the same
@@ -693,7 +909,7 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
                 channel_id, source_id, name, stream_url, logo_url, category,
                 tvg_id, tvg_name, group_title, source_type, source_username,
                 source_password, source_url, source_mac
-            ) FROM STDIN WITH (FORMAT text, FREEZE)`
+            ) FROM STDIN WITH (FORMAT text${truncated ? ', FREEZE' : ''})`
         ));
 
         // Stream rows via the shared crash-safe helper. It handles
@@ -742,61 +958,54 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
         await streamRowsToCopy(copyStream, uniqueChannels, toCopyRow);
         savedCount = total;
 
-        // Sync the search shadow (migration 033) inside the same
-        // transaction so the visible state always matches:
-        // partition rows ↔ shadow rows. DELETE+INSERT (rather than
-        // UPSERT) is the simplest correct path because the partition
-        // was just TRUNCATEd above — there are no stale rows to merge
-        // around. INSERT-SELECT from the partition keeps the data
-        // exactly aligned even if we add or drop columns later, and
-        // runs entirely server-side (no second COPY stream from
-        // Node).
-        await client.query(
-            `DELETE FROM iptv_channels_search WHERE source_id = $1`,
-            [sourceId]
-        );
-        await client.query(
-            `INSERT INTO iptv_channels_search
-                 (source_id, channel_id, user_id, name, logo_url, stream_url, tvg_id, group_title)
-             SELECT c.source_id, c.channel_id, s.user_id, c.name, c.logo_url, c.stream_url,
-                    c.tvg_id, c.group_title
-               FROM ${partitionName} c
-               JOIN iptv_sources s ON s.id = c.source_id`
-        );
+        // The search shadow (iptv_channels_search, migration 033) is no longer
+        // rebuilt here. It was ~75% of a save (16 s of 21 s for 32k channels on
+        // a quiet machine, 140 s on a busy one; 2026-11-02), and a bulk add of
+        // one panel rebuilt the same names over and over. The account is queued
+        // below, in this transaction, and services/channelSearchSync.js
+        // rebuilds queued accounts in batches once saves go quiet.
 
-        // Flush the GIN pending list once for each partition GIN
-        // index. All the COPY inserts have been queued into the
-        // per-index pending list (because gin_pending_list_limit was
+        // Flush the partition's GIN pending list once. (Its English
+        // tsvector GIN was dropped in migration 073: no query used it,
+        // and it was ~60% of the copy's work.) All the COPY inserts
+        // have been queued into the pending list (because gin_pending_list_limit was
         // bumped to 256MB above) — gin_clean_pending_list folds them
         // into the main GIN structure in a single batched pass, which
         // is materially faster than the dribble of small flushes
         // that would have happened with the 4MB default limit.
         //
-        // If the indexes don't exist on this partition for some
-        // reason (older schema, custom drop), the to_regclass guard
+        // If the index doesn't exist on this partition for some
+        // reason (older schema, custom drop), the catalog lookup
         // means we just skip the flush rather than erroring the
         // transaction.
-        await client.query(
+        await _phase(onStatus, 'Building channel search…', () => client.query(
             `SELECT gin_clean_pending_list(c.oid)
                FROM pg_class c
               WHERE c.relkind = 'i'
-                AND c.relname IN ($1, $2)`,
-            [trgmIdxName, tsvectorIdxName]
-        );
+                AND c.relname = $1`,
+            [trgmIdxName]
+        ));
 
-        // Update the source row's refresh stats inside the same
-        // transaction so it commits atomically with the channel data.
-        await client.query(
-            `UPDATE iptv_sources
-                SET channel_count            = $1,
-                    last_refresh_attempt     = CURRENT_TIMESTAMP,
-                    last_successful_refresh  = CURRENT_TIMESTAMP,
-                    last_refresh_status      = 'success',
-                    last_refresh_error       = NULL,
-                    failure_count            = 0
-              WHERE id = $2`,
-            [savedCount, sourceId]
-        );
+        // Update the source row's refresh stats, and queue its search rows,
+        // inside the same transaction so both commit with the channel data.
+        await _phase(onStatus, 'Finishing up…', async () => {
+            await client.query(
+                `UPDATE iptv_sources
+                    SET channel_count            = $1,
+                        last_refresh_attempt     = CURRENT_TIMESTAMP,
+                        last_successful_refresh  = CURRENT_TIMESTAMP,
+                        last_refresh_status      = 'success',
+                        last_refresh_error       = NULL,
+                        failure_count            = 0
+                  WHERE id = $2`,
+                [savedCount, sourceId]
+            );
+            await client.query(
+                `INSERT INTO channel_search_pending (source_id) VALUES ($1)
+                 ON CONFLICT (source_id) DO UPDATE SET queued_at = now()`,
+                [sourceId]
+            );
+        });
 
         await client.query('COMMIT');
     } catch (err) {
@@ -810,7 +1019,8 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
         client.release();
     }
 
-    await addChannelNames(sourceId);
+    // Lazy: channelSearchSync requires this module.
+    require('./channelSearchSync').notify();
 
     const elapsedSec = ((Date.now() - saveStartedAt) / 1000).toFixed(1);
     logger.info(
@@ -837,8 +1047,30 @@ async function _saveChannelsInner(channels, sourceId, options, isCancelled, onPr
  * @param {object[]} channels     rows in saveChannels' shape
  * @returns {{ saved: number, removed: number }}
  */
+// pg_advisory_xact_lock(SEARCH_ROWS_LOCK, source_id): held while an account's
+// iptv_channels_search rows are rewritten, by replaceChannelGroups and by the
+// batched rebuild in channelSearchSync, so the two never interleave on one account.
+const SEARCH_ROWS_LOCK = 8;
+
+/**
+ * Recount these accounts' channels per category into iptv_source_categories
+ * (migration 075), which the Channels page's category list reads. Runs in the
+ * caller's transaction, after its channels are written.
+ */
+async function recountSourceCategories(client, sourceIds) {
+    await client.query('DELETE FROM iptv_source_categories WHERE source_id = ANY($1::int[])', [sourceIds]);
+    await client.query(
+        `INSERT INTO iptv_source_categories (source_id, category, channel_count)
+         SELECT source_id, category, COUNT(*) FROM iptv_channels
+          WHERE source_id = ANY($1::int[]) AND category IS NOT NULL AND category <> ''
+          GROUP BY source_id, category`,
+        [sourceIds]
+    );
+}
+
 async function replaceChannelGroups(sourceId, groupTitles, channels) {
     if (!Array.isArray(groupTitles) || groupTitles.length === 0) return { saved: 0, removed: 0 };
+    await _raiseSaveFlag();
     await _acquireSaveSlot();
     try {
         await ensureChannelsPartition(sourceId);
@@ -848,6 +1080,7 @@ async function replaceChannelGroups(sourceId, groupTitles, channels) {
         let removed = 0;
         await transaction(async (client) => {
             await client.query('SET LOCAL statement_timeout = 120000');
+            await client.query('SELECT pg_advisory_xact_lock($1, $2)', [SEARCH_ROWS_LOCK, parseInt(sourceId, 10)]);
             const del = await client.query(
                 `DELETE FROM ${partitionName} WHERE group_title = ANY($1::text[])`,
                 [groupTitles]
@@ -891,11 +1124,13 @@ async function replaceChannelGroups(sourceId, groupTitles, channels) {
                   WHERE c.group_title = ANY($1::text[])`,
                 [groupTitles]
             );
+            await recountSourceCategories(client, [parseInt(sourceId, 10)]);
         });
         await addChannelNames(sourceId);
         return { saved: rows.length, removed };
     } finally {
         _releaseSaveSlot();
+        _lowerSaveFlag();
     }
 }
 
@@ -911,26 +1146,165 @@ const CHANNEL_NAME_MAX_BYTES = 2000;
  * means those names are missing until the weekly reconcileChannelNames, so it
  * logs and never throws. Inserting in name order keeps two concurrent inserts
  * from deadlocking on each other's keys.
+ *
+ * Only names not already there go to the INSERT. Sending every name and
+ * letting ON CONFLICT drop the duplicates made Postgres read the existing
+ * row of each one to confirm the conflict: measured 25-55 s for 32k names
+ * with a cold cache. NOT EXISTS answers from the primary key alone (an
+ * index-only scan): 0.19 s for the same 31k names. The names come from the
+ * account's own partition, which the save just wrote (index-only, all-visible).
+ * `client` runs it inside the caller's transaction (tests).
  */
-async function addChannelNames(sourceId) {
+async function addChannelNames(sourceId, { client: outer } = {}) {
     const t0 = Date.now();
+    // Postgres sometimes checked each name through the trigram search index
+    // instead of the primary key: 2026-11-25, 4-5 minutes per account (a
+    // stale estimate guessed 2,158 names for 48,458), holding the save slot
+    // while bulk adds waited. A trigram (GIN) index is only usable through a
+    // bitmap scan, so turning those off for this statement leaves the primary
+    // key; giving the owner as a value lets it match on both key columns.
+    const insertNew = async (client) => {
+        await client.query('SET LOCAL enable_bitmapscan = off');
+        const owner = await client.query('SELECT user_id FROM iptv_sources WHERE id = $1', [sourceId]);
+        const userId = owner.rows[0]?.user_id;
+        if (userId == null) return 0;
+        const r = await client.query(
+            `INSERT INTO iptv_channel_names (user_id, name)
+             SELECT $2::int, c.name
+               FROM (SELECT DISTINCT name FROM iptv_channels
+                      WHERE source_id = $1 AND octet_length(name) <= ${CHANNEL_NAME_MAX_BYTES}) c
+              WHERE NOT EXISTS (SELECT 1 FROM iptv_channel_names x
+                                 WHERE x.user_id = $2::int AND x.name = c.name)
+              ORDER BY 2
+             ON CONFLICT DO NOTHING`,
+            [sourceId, userId]
+        );
+        return r.rowCount;
+    };
     try {
-        const added = await transaction(async (client) => {
+        const added = outer ? await insertNew(outer) : await transaction(async (client) => {
             await client.query(`SET LOCAL statement_timeout = ${parseInt(process.env.CHANNEL_NAMES_TIMEOUT_MS, 10) || 5 * 60 * 1000}`);
-            const r = await client.query(
-                `INSERT INTO iptv_channel_names (user_id, name)
-                 SELECT DISTINCT user_id, name FROM iptv_channels_search
-                  WHERE source_id = $1 AND octet_length(name) <= ${CHANNEL_NAME_MAX_BYTES}
-                  ORDER BY user_id, name
-                 ON CONFLICT DO NOTHING`,
-                [sourceId]
-            );
-            return r.rowCount;
+            return insertNew(client);
         });
         logger.info(`[saveChannels] Source ${sourceId}: ${added} new channel name(s) indexed in ${Date.now() - t0}ms`);
+        return added;
     } catch (e) {
         logger.warn(`[saveChannels] Source ${sourceId}: channel-name index update failed (weekly reconcile will catch up): ${e.message}`);
+        return 0;
     }
+}
+
+/**
+ * Record that a load fetched an account's channels but could not save them.
+ * The add path used to log this and report the load complete: on 2026-10-27 a
+ * statement timeout left account 733 with no channels, shown as Done, and it
+ * sat empty for a week. The row now shows as failing, with the reason.
+ */
+async function markSourceSaveFailed(sourceId, message) {
+    await queryWithRetry(
+        `UPDATE iptv_sources
+            SET last_refresh_status = 'error',
+                last_refresh_error = $2,
+                last_refresh_attempt = CURRENT_TIMESTAMP,
+                failure_count = COALESCE(failure_count, 0) + 1,
+                last_failure_time = CURRENT_TIMESTAMP
+          WHERE id = $1`,
+        [sourceId, String(message).slice(0, 1000)]
+    );
+}
+
+/**
+ * At startup, mark accounts whose add died before their channels were saved.
+ * A load lives in this process's memory, so a restart mid-add leaves the
+ * account row with no channels and no error (accounts 713, 714, 761, 762).
+ * Nothing can still be loading at startup, so any such row is abandoned; it
+ * then shows as failing with the reason, and a refresh loads it.
+ */
+async function flagUnloadedSources() {
+    const r = await queryWithRetry(
+        `UPDATE iptv_sources
+            SET last_refresh_status = 'error',
+                last_refresh_error = 'Its channel list was never saved: the add was interrupted. Refresh this account to load it.',
+                last_refresh_attempt = COALESCE(last_refresh_attempt, CURRENT_TIMESTAMP)
+          WHERE last_successful_refresh IS NULL
+            AND last_refresh_status IS NULL
+            AND COALESCE(channel_count, 0) = 0
+            AND created_at < NOW() - INTERVAL '2 minutes'
+          RETURNING id`
+    );
+    if (r.rowCount) logger.warn(`[startup] ${r.rowCount} account(s) never got their channels (add interrupted): ${r.rows.map((x) => x.id).join(', ')}`);
+    return r.rows.map((x) => x.id);
+}
+
+/**
+ * Run one read with a real Postgres statement_timeout, so giving up also stops
+ * the query. A Promise.race only stops waiting; Postgres keeps scanning.
+ */
+async function queryWithTimeout(query, params, ms) {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL statement_timeout = ${parseInt(ms, 10)}`);
+        const result = await client.query(query, params);
+        await client.query('COMMIT');
+        return result;
+    } catch (e) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw e;
+    } finally {
+        client.release();
+    }
+}
+
+/**
+ * The Channels page with "Source: All", no search and no category: one page of
+ * all a user's channels by name. Sorting iptv_channels by name opens every
+ * account's partition (378 on 2026-11-23, ~1,000 scattered reads for the first
+ * page, past 30 s on a swapping laptop). iptv_channels_search holds the same
+ * channels in one table with a (user_id, name) index, so a page is a single
+ * index range. Accounts added in the last minute or two appear once the search
+ * rows are rebuilt (channelSearchSync).
+ */
+const SEARCH_TIMEOUT_MS = parseInt(process.env.CHANNEL_SEARCH_TIMEOUT_MS, 10) || 15000;
+
+async function getAllChannelsPageForUser(userId, { page, limit, search = '' }) {
+    const offset = (page - 1) * limit;
+    if (search) {
+        // A search over every account: the search table's trigram index, not
+        // one ILIKE per account partition (those never came back on
+        // 2026-11-23). Bounded by a real statement timeout, because a search
+        // the browser abandoned for the next keystroke otherwise kept running.
+        const result = await queryWithTimeout(`
+            SELECT cs.channel_id AS id, cs.name, cs.logo_url AS logo, cs.stream_url AS url,
+                   cs.group_title, cs.group_title AS category, cs.tvg_id, cs.source_id AS "sourceId",
+                   s.name AS "sourceName", s.type AS "sourceType", s.type AS source_type
+            FROM (
+                SELECT * FROM iptv_channels_search
+                WHERE user_id = $1 AND name ILIKE $2
+                LIMIT $3 OFFSET $4
+            ) cs
+            JOIN iptv_sources s ON s.id = cs.source_id`,
+            [userId, `%${search.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`, limit, offset], SEARCH_TIMEOUT_MS);
+        const total = offset + result.rows.length + (result.rows.length === limit ? limit : 0);
+        return { channels: result.rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+    }
+    const [rows, totals] = await Promise.all([
+        queryWithRetry(`
+            SELECT cs.channel_id AS id, cs.name, cs.logo_url AS logo, cs.stream_url AS url,
+                   cs.group_title, cs.group_title AS category, cs.tvg_id, cs.source_id AS "sourceId",
+                   s.name AS "sourceName", s.type AS "sourceType", s.type AS source_type
+            FROM (
+                SELECT * FROM iptv_channels_search
+                WHERE user_id = $1 AND octet_length(name) <= 2000
+                ORDER BY name
+                LIMIT $2 OFFSET $3
+            ) cs
+            JOIN iptv_sources s ON s.id = cs.source_id
+            ORDER BY cs.name`, [userId, limit, offset]),
+        queryWithRetry('SELECT COALESCE(SUM(channel_count), 0)::bigint AS total FROM iptv_sources WHERE user_id = $1', [userId]),
+    ]);
+    const total = parseInt(totals.rows[0].total, 10) || 0;
+    return { channels: rows.rows, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
 async function getChannelsForSession(sessionId, options = {}) {
@@ -946,6 +1320,10 @@ async function getChannelsForSession(sessionId, options = {}) {
     ).map((c) => String(c)).filter(Boolean);
     const sourceId = options.sourceId ? parseInt(options.sourceId) : null;
     const userId = options.userId || null;
+
+    if (userId && !sourceId && !categoryList.length) {
+        return getAllChannelsPageForUser(userId, { page, limit, search });
+    }
 
     // Use subquery for better query planning performance with large datasets
     // This forces PostgreSQL to use indexes instead of sequential scans
@@ -1006,10 +1384,7 @@ async function getChannelsForSession(sessionId, options = {}) {
         try {
             // Try exact count with a short timeout for small result sets
             const countQuery = query.replace(/SELECT c\.channel_id as id.*?\n.*?FROM/s, 'SELECT COUNT(*) as total FROM');
-            const countResult = await Promise.race([
-                queryWithRetry(countQuery, params),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('Count timeout')), 2000))
-            ]);
+            const countResult = await queryWithTimeout(countQuery, params, 2000);
             total = countResult.rows && countResult.rows[0] ? parseInt(countResult.rows[0].total) : 0;
             didCount = true;
         } catch (err) {
@@ -1031,7 +1406,8 @@ async function getChannelsForSession(sessionId, options = {}) {
     const offset = (page - 1) * limit;
     params.push(limit, offset);
 
-    const result = await queryWithRetry(query, params);
+    // A search within one account or category: same real timeout as above.
+    const result = search ? await queryWithTimeout(query, params, SEARCH_TIMEOUT_MS) : await queryWithRetry(query, params);
 
     // Search path: estimate the total from how full this page came back,
     // rather than running the expensive COUNT(*) scan. If the page is full
@@ -1235,7 +1611,14 @@ module.exports = {
     close,
     waitForReady,
     prewarmHotTables,
+    withHeavyWork,
+    SAVE_LOCK,
+    SEARCH_ROWS_LOCK,
     CHANNEL_NAME_MAX_BYTES,
+    addChannelNames,
+    savesInFlight,
+    markSourceSaveFailed,
+    flagUnloadedSources,
 
     // Users
     createUser,
@@ -1254,6 +1637,8 @@ module.exports = {
     saveChannels,
     replaceChannelGroups,
     getChannelsForSession,
+    queryWithTimeout,
+    recountSourceCategories,
     getChannelById,
     getAlternateFeeds,
     ensureChannelsPartition,

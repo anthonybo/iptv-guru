@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import AccountRow from './AccountRow';
+import ServerLine from './views/ServerLine';
+import HealthSummary from './HealthSummary';
 import SortMenu from './SortMenu';
 import iptvSourcesService from '../../services/iptvSourcesService';
 import {
   ACCOUNT_GRID_TEMPLATE,
   DEFAULT_SORT_KEY,
   getAccountHealth,
-  healthDotClasses,
   locationLabel,
   sortSources,
 } from './utils';
@@ -15,29 +16,6 @@ import {
 // probes several channels with ffprobe). 2 is the same ceiling we use for
 // bulk load.
 const MAX_TEST_CONCURRENT = 2;
-
-const HealthSummary = ({ counts }) => {
-  const entries = [
-    { key: 'ok', label: 'working', tone: 'text-emerald-300' },
-    { key: 'warn', label: 'warning', tone: 'text-amber-300' },
-    { key: 'error', label: 'failed', tone: 'text-red-300' },
-    { key: 'loading', label: 'loading', tone: 'text-blue-300' },
-    { key: 'unknown', label: 'unknown', tone: 'text-slate-400' },
-  ];
-  const visible = entries.filter((e) => counts[e.key]);
-  if (visible.length === 0) return null;
-  return (
-    <div className="flex items-center gap-4 text-xs">
-      {visible.map((e) => (
-        <span key={e.key} className={`inline-flex items-center gap-1.5 ${e.tone}`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${healthDotClasses[e.key]}`} />
-          <span className="tabular-nums font-semibold">{counts[e.key]}</span>
-          <span className="text-[11px] uppercase tracking-[0.08em] opacity-70">{e.label}</span>
-        </span>
-      ))}
-    </div>
-  );
-};
 
 const typeTag = (type) => ({
   xtream: { label: 'XTREAM', cls: 'text-blue-300 border-blue-500/40 bg-blue-500/5' },
@@ -78,9 +56,11 @@ const DomainSection = ({
   isRefreshingThisGroup = false,
   isRefreshingAny = false,
   refreshProgress = { current: 0, total: 0 },
+  // 'card' (the full header) or 'line' (one row, the Servers view, closed until clicked).
+  variant = 'card',
   ...rowProps
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(variant === 'line');
   // confirming: null when idle; { mode: 'all' | 'failed', ids: [sourceId, ...] } when user is confirming a batch delete.
   const [confirming, setConfirming] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -230,8 +210,31 @@ const DomainSection = ({
     .map(([id]) => id);
 
   return (
-    <section className="group/section rounded-xl border border-slate-800/80 bg-slate-950/40 overflow-hidden shadow-[0_1px_0_rgba(255,255,255,0.02)_inset]">
-      {confirming ? (
+    <section className={variant === 'line'
+      ? 'group/section border-b border-slate-800/70 last:border-b-0'
+      : 'group/section rounded-xl border border-slate-800/80 bg-slate-950/40 overflow-hidden shadow-[0_1px_0_rgba(255,255,255,0.02)_inset]'}
+    >
+      {!confirming && variant === 'line' ? (
+        <ServerLine
+          group={group}
+          sources={sortedSources}
+          refreshStatus={sourceRefreshStatus}
+          testResults={testResults}
+          collapsed={collapsed}
+          onToggle={() => setCollapsed((c) => !c)}
+          onTestAll={handleTestAll}
+          testingAll={testingAll}
+          testProgress={testProgress}
+          onRefreshAll={onRefreshAllInGroup}
+          isRefreshingThis={isRefreshingThisGroup}
+          isRefreshingAny={isRefreshingAny}
+          refreshProgress={refreshProgress}
+          onCancelRefresh={onCancelRefresh}
+          failedCount={failedSourceIds.length}
+          onDeleteFailed={() => setConfirming({ mode: 'failed', ids: failedSourceIds })}
+          onDeleteAll={() => setConfirming({ mode: 'all', ids: sortedSources.map((x) => x.id) })}
+        />
+      ) : confirming ? (
         <header className="flex items-center gap-4 px-5 py-3.5 bg-red-950/30 border-b border-red-500/30">
           <div className="flex items-baseline gap-3 min-w-0 flex-1">
             <svg className="w-4 h-4 shrink-0 text-red-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>

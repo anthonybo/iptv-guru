@@ -301,11 +301,20 @@ export default function WatchPage({
   // ---------- strip ----------
   const [hi, setHi] = useState(null);            // highlighted row index; null = the playing row
   const [guideHidden, setGuideHidden] = useState(false);
-  useEffect(() => { setHi(null); }, [identity]);
+  // Scrolling and previewing are separate: the wheel moves the strip (top),
+  // only ↑/↓ or a click moves the preview (hi). The wheel used to move the
+  // preview, so scrolling put "Previewing … Enter to tune" over the video.
+  const [top, setTop] = useState(null);          // first row shown; null = follow the highlight
+  useEffect(() => { setHi(null); setTop(null); }, [identity]);
   const cursor = hi ?? (playingIdx >= 0 ? playingIdx : 0);
   const previewing = hi !== null && hi !== playingIdx;
   const hiCh = channels[cursor] || null;
-  const first = Math.max(0, Math.min(channels.length - ROWS, cursor - 2));
+  const maxFirst = Math.max(0, channels.length - ROWS);
+  const first = top === null
+    ? Math.max(0, Math.min(maxFirst, cursor - 2))
+    : Math.max(0, Math.min(maxFirst, top));
+  const firstRef = useRef(first);
+  firstRef.current = first;
   const rows = channels.slice(first, first + ROWS);
   const winStart = floorTo(now - 30 * MIN, STEP_MIN);
   const winEnd = winStart + SPAN_MIN * MIN;
@@ -314,6 +323,7 @@ export default function WatchPage({
 
   const move = useCallback((d) => {
     if (!channels.length) return;
+    setTop(null); // the keyboard brings the strip back to the highlight
     setHi(h => {
       const from = h ?? (playingIdx >= 0 ? playingIdx : 0);
       const to = Math.max(0, Math.min(channels.length - 1, from + d));
@@ -347,7 +357,7 @@ export default function WatchPage({
     tune(channels[Math.max(0, Math.min(channels.length - 1, playingIdx + d))]);
   };
 
-  // The wheel moves the highlight, never the page.
+  // The wheel scrolls the strip, never the page and never the preview.
   const stripRef = useRef(null);
   const wheelAcc = useRef(0);
   useEffect(() => {
@@ -357,12 +367,13 @@ export default function WatchPage({
       e.preventDefault();
       wheelAcc.current += e.deltaY;
       if (Math.abs(wheelAcc.current) < 40) return;
-      move(wheelAcc.current > 0 ? 1 : -1);
+      const d = wheelAcc.current > 0 ? 1 : -1;
       wheelAcc.current = 0;
+      setTop(Math.max(0, Math.min(maxFirst, firstRef.current + d)));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [move, lineup, guideHidden]);
+  }, [maxFirst, lineup, guideHidden]);
 
   // ---------- actions ----------
   const [feedsOpen, setFeedsOpen] = useState(false);
@@ -549,11 +560,6 @@ export default function WatchPage({
               <span className="wp-dot" aria-hidden="true" />{playingNum ? `${playingNum} · ` : ''}{playingName}
             </span>
             {feedReading && <span className="wp-q num"><b>{quality?.resolution || 'Feed'}</b>{feedReading}</span>}
-            {previewing && hiCh && (
-              <span className="wp-surfhint" role="status">
-                Previewing <span className="n">{hiCh.number}</span> {hiCh.name} <kbd>Enter</kbd> to tune
-              </span>
-            )}
             {pip && (
               <div className="wp-pipnote" role="status">
                 <Icon d={I.pip} className="wp-i lg" />

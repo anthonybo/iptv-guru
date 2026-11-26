@@ -24,6 +24,7 @@ const {
     getEpgSourcesCachePath
 } = require('../services/cacheService');
 const { finalizeProcessing } = require('../services/dataProcessingService');
+const { toDbChannel } = require('../utils/channelRows');
 const { broadcastSSEUpdate } = require('../utils/sseUtils'); // Import the broadcastSSEUpdate function
 const { processWithDetailedUpdates } = require('../services/detailedProgressService');
 const iptvDatabaseService = require('../services/iptvDatabase');
@@ -60,22 +61,7 @@ async function saveChannelsToDatabase(sessionId, channels, sourceInfo, userId = 
     logger.info(`Source saved with ID: ${sourceId}`);
 
     // Transform channels to match database format with source metadata
-    const dbChannels = channels.map(ch => ({
-      id: ch.tvgId || ch.id || ch.name,
-      name: ch.name,
-      logo: ch.tvgLogo || ch.logo || '',
-      url: ch.url,
-      group_title: ch.groupTitle || ch.group?.title || ch.group_title || '',
-      tvg_id: ch.epgChannelId || ch.tvgId || '',
-      tvg_name: ch.name,
-      categories: ch.categories || [],
-      // Add source metadata for multiview
-      source_type: type,
-      source_url: url || sessionId,
-      source_username: username || null,
-      source_password: password || null,
-      source_mac: mac_address || null
-    }));
+    const dbChannels = channels.map(ch => toDbChannel(ch, { type, url: url || sessionId, username, password, mac_address }));
 
     // Save channels in batches
     await iptvDatabaseService.saveChannels(sourceId, dbChannels);

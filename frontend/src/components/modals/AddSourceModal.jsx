@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAppContext } from '../../contexts/AppContext';
+import DecodeTool from '../DecodeTool';
 import { showToast } from '../Toast';
 import Configuration from '../../Configuration';
 import iptvSourcesService from '../../services/iptvSourcesService';
@@ -12,8 +13,11 @@ import iptvSourcesService from '../../services/iptvSourcesService';
  * the modal (including BulkAddSources + EventSources + queue pump)
  * was rendered inside MyIPTVs, so switching away killed everything.
  *
- * Layout: max-w-4xl when bulk-add is running (more rows visible),
- * max-w-2xl otherwise. The modal header is its own band with a
+ * Layout: max-w-4xl whenever the Bulk Add tab is showing or a bulk add
+ * runs in the background (editing, running and the finished run keep one
+ * size), max-w-2xl for the single-account tabs; width changes ease rather
+ * than snap. Sizing it on the run alone made the window shrink and flash
+ * the moment a run finished (2026-11-24). The modal header is its own band with a
  * live status chip + two clearly distinct buttons:
  *   - Minimize  (when bg work is active)  -> keeps loading alive
  *   - Close     (always)                   -> closes the modal
@@ -31,6 +35,14 @@ export default function AddSourceModal() {
     loadingError,
   } = useAppContext();
 
+  // Decode sits apart from the three tabs; its result goes to Bulk Add.
+  const [decodeOpen, setDecodeOpen] = useState(false);
+  const [bulkPaste, setBulkPaste] = useState(null); // { text, nonce } until Bulk Add takes it
+  const [tab, setTab] = useState(null); // the Configuration tab showing
+  useEffect(() => {
+    if (!showAddModal) setDecodeOpen(false);
+  }, [showAddModal]);
+
   const refreshUserSources = async () => {
     try {
       const sources = await iptvSourcesService.getUserSources();
@@ -44,10 +56,13 @@ export default function AddSourceModal() {
 
   const bulkActive = backgroundLoadings.has?.('bulk-add');
   const anyActive = backgroundLoadings.size > 0;
+  // An account being added from another tab: when it finishes the window
+  // closes, which would take anything just sent to Bulk Add with it.
+  const singleAddRunning = backgroundLoadings.size > (bulkActive ? 1 : 0);
 
   // Modal sizes up to 4xl while a bulk-add is running so the user can
   // see 12-15 source rows at once instead of 5-6.
-  const modalWidth = bulkActive ? 'max-w-4xl' : 'max-w-2xl';
+  const modalWidth = bulkActive || tab === 'bulk' ? 'max-w-4xl' : 'max-w-2xl';
 
   return (
     <div
@@ -62,7 +77,7 @@ export default function AddSourceModal() {
       }}
     >
       <div
-        className={`relative w-full ${modalWidth} max-h-[92vh] bg-slate-950 border border-slate-800/80 rounded-2xl shadow-[0_30px_80px_-15px_rgba(0,0,0,0.8),0_0_0_1px_rgba(148,163,184,0.04)] overflow-hidden flex flex-col transition-transform duration-200 ${
+        className={`relative w-full ${modalWidth} max-h-[92vh] bg-slate-950 border border-slate-800/80 rounded-2xl shadow-[0_30px_80px_-15px_rgba(0,0,0,0.8),0_0_0_1px_rgba(148,163,184,0.04)] overflow-hidden flex flex-col transition-[max-width,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none ${
           showAddModal ? 'scale-100' : 'scale-95'
         }`}
       >
@@ -117,6 +132,22 @@ export default function AddSourceModal() {
               (rose-on-hover, destroys the modal state). When no
               background work, only Close shows. */}
           <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setDecodeOpen((v) => !v)}
+              aria-pressed={decodeOpen}
+              title="Decode base64 or an encrypted paste.sh link"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border transition ${
+                decodeOpen
+                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100'
+                  : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:bg-slate-900 hover:text-slate-100'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+              </svg>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em]">Decode</span>
+            </button>
             {anyActive && (
               <button
                 type="button"
@@ -153,8 +184,23 @@ export default function AddSourceModal() {
 
         {/* ── BODY ───────────────────────────────────────────────── */}
         <div className="flex-1 overflow-y-auto p-5 [scrollbar-width:thin] [scrollbar-color:rgb(51_65_85)_transparent]">
+          {decodeOpen && (
+            <div className="mb-5">
+              <DecodeTool
+                sendBlocked={singleAddRunning ? 'Wait for the account being added to finish' : null}
+                onClose={() => setDecodeOpen(false)}
+                onSendToBulk={(text) => {
+                  setBulkPaste({ text, nonce: Date.now() });
+                  setDecodeOpen(false);
+                }}
+              />
+            </div>
+          )}
           <Configuration
             embedded
+            bulkPaste={bulkPaste}
+            onBulkPasteUsed={() => setBulkPaste(null)}
+            onTabChange={setTab}
             onSourceCompleted={async () => {
               bumpSourceListRevision();
               await refreshUserSources();

@@ -3,6 +3,11 @@ import apiClient from '../utils/apiClient';
 import { parseBulkSources, describeEntry } from '../utils/bulkSourceParser';
 import { registerSession } from '../services/SSEService';
 import iptvSourcesService from '../services/iptvSourcesService';
+import {
+  SORTS, accountKey, connectionOptions, isExpired, isNotWorking, isWorking, meetsConnections, meetsMinDays, sortedIndexes, useAccountCheck,
+} from '../hooks/useAccountCheck';
+import { carryCheckResults } from '../pages/MyIPTVs/carryCheckResults';
+import { storeTestResults } from '../pages/MyIPTVs/useTestResults';
 
 const inputClasses =
   'w-full rounded-xl border border-slate-800/80 bg-slate-900/70 px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/60 disabled:cursor-not-allowed disabled:opacity-60';
@@ -55,6 +60,75 @@ const formatExpDate = (expDate) => {
   const seconds = parseInt(expDate, 10);
   if (!Number.isFinite(seconds)) return null;
   return new Date(seconds * 1000).toLocaleDateString();
+};
+
+// One line under a preview row with what "Check accounts" found.
+const AccountCheckLine = ({ r }) => {
+  if (!r || r.state === 'stopped') return null;
+  if (r.state === 'queued') return <span className="text-[11px] text-slate-600">Waiting to check</span>;
+  if (r.state === 'checking') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[11px] text-cyan-300/80">
+        <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden>
+          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth={4} />
+          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+        </svg>
+        Checking…
+      </span>
+    );
+  }
+  if (!r.ok) {
+    // "Not checked": the server was refusing requests, so this says nothing about the account.
+    return (
+      <span className={`text-[11px] max-w-[16rem] truncate ${r.status === 'Not checked' ? 'text-amber-300' : 'text-rose-300'}`} title={r.error || r.status}>
+        {r.status}{r.error && r.error !== r.status ? ` · ${r.error}` : ''}
+      </span>
+    );
+  }
+  const active = r.status === 'Active';
+  const daysLeft = r.expDate ? Math.floor((r.expDate * 1000 - Date.now()) / 86400000) : null;
+  const parts = [];
+  if (r.expDate) parts.push(`exp ${formatExpDate(r.expDate)}${daysLeft >= 0 ? ` (${daysLeft}d)` : ''}`);
+  else parts.push('no expiry');
+  if (r.maxConnections != null) parts.push(`${r.activeConnections ?? 0}/${r.maxConnections} conn`);
+  if (r.channels != null) parts.push(`${r.channels.toLocaleString()} ch`);
+  else if (r.channelsPending) parts.push('counting ch…');
+  else if (r.channelsSkipped) parts.push(`not counted (${r.channelsSkipped})`);
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[11px]" title={r.channelsError ? `Channel count unavailable: ${r.channelsError}` : undefined}>
+      <span className={`font-semibold uppercase tracking-wide ${active ? 'text-emerald-300' : 'text-rose-300'}`}>
+        {r.status}{r.isTrial ? ' · trial' : ''}
+      </span>
+      <span className={active && daysLeft !== null && daysLeft < 14 ? 'text-amber-300' : 'text-slate-400'}>
+        {parts.join(' · ')}
+      </span>
+      <StreamVerdict r={r} />
+    </span>
+  );
+};
+
+// The row's test-stream result: plays, no video (why), or why it wasn't tested.
+const StreamVerdict = ({ r }) => {
+  // The IPTV page's test: how many of its picks played, each channel's result on hover.
+  const count = r.streamSamples ? ` ${r.streamPasses ?? 0}/${r.streamSamples}` : '';
+  const tried = r.streamResults?.length
+    ? r.streamResults.map((x) => `${x.name}: ${x.status === 'passed' ? `plays${x.resolution && x.resolution !== 'unknown' ? ` (${x.resolution})` : ''}` : (x.error || 'failed')}`).join('\n')
+    : (r.streamChannel ? `Test stream: ${r.streamChannel}${r.streamFormat ? ` (${r.streamFormat})` : ''}` : undefined);
+  if (r.streamPending) {
+    const p = r.streamProgress;
+    return <span className="text-slate-500">· {p?.total ? `testing streams ${p.done}/${p.total}…` : p?.stage ? `${p.stage}…` : 'testing stream…'}</span>;
+  }
+  if (r.stream === 'plays') {
+    const partial = r.streamSamples && r.streamPasses < r.streamSamples;
+    return <span className={`font-semibold ${partial ? 'text-amber-300' : 'text-emerald-300'}`} title={tried}>· plays{count}</span>;
+  }
+  if (r.stream === 'noVideo') {
+    return <span className="font-semibold text-rose-300" title={tried}>· no video{count}{r.streamReason ? ` · ${r.streamReason}` : ''}</span>;
+  }
+  if (r.stream === 'notTested') {
+    return <span className="text-slate-500" title={tried}>· {r.streamReason ? `${r.streamReason}, not tested` : 'stream not tested'}</span>;
+  }
+  return null;
 };
 
 const statusMeta = {
@@ -198,7 +272,12 @@ const FORMAT_EXAMPLES = [
     sample: 'Real ➤  Some Provider\nPortal ➤ http://portal:8080/c/\nMac    ➤ 00:1A:79:AA:BB:CC'
   },
   {
-    label: 'Bare MAC list (uses Default Portal)',
+    label: 'Account list (uses Default Server)',
+    tone: 'sky',
+    sample: 'alice:hunter2\nbob:sw0rdf1sh\ncarol@pa55word'
+  },
+  {
+    label: 'Bare MAC list (uses Default Server)',
     tone: 'amber',
     sample: '[MAC] ✔ 00:1A:79:11:22:33\n[MAC] ✔ 00:1A:79:44:55:66\n[MAC] ✔ 00:1A:79:77:88:99'
   }
@@ -473,8 +552,18 @@ const submitEntry = async (entry) => {
   return sessionId;
 };
 
-const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) => {
+const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, incomingText, onIncomingTextUsed }) => {
   const [rawText, setRawText] = useState('');
+  // Text sent from the window's Decode goes below what is already there, once:
+  // StrictMode runs this twice on mount, and the window clears it once taken.
+  const takenText = useRef(null);
+  useEffect(() => {
+    if (!incomingText?.text || takenText.current === incomingText.nonce) return;
+    takenText.current = incomingText.nonce;
+    setRawText((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')}\n${incomingText.text}` : incomingText.text));
+    if (onIncomingTextUsed) onIncomingTextUsed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingText?.nonce]);
   const [defaultPortal, setDefaultPortal] = useState('');
   const [parsed, setParsed] = useState(null);
   const [phase, setPhase] = useState('edit'); // 'edit' | 'running' | 'finished'
@@ -583,6 +672,13 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
       completedNotifiedRef.current = true;
       setPhase('finished');
       if (onAllDone) onAllDone({ done: doneCount, failed: failedCount, total: entryStates.length });
+      // The check already tested these accounts' streams: show that on their new rows.
+      const added = entryStates.filter((s) => s.status === 'done').map((s) => s.entry);
+      if (added.length) {
+        iptvSourcesService.getUserSources()
+          .then((sources) => storeTestResults(carryCheckResults(added, (e) => accountCheck.results[accountKey(e)], sources), 'check'))
+          .catch(() => { /* the rows just stay untested */ });
+      }
     }
   }, [allTerminal, doneCount, failedCount, entryStates.length, onAllDone]);
 
@@ -782,9 +878,14 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
     es.addEventListener('channels_available', (e) => handleChannelsAvailable(safeParse(e.data)));
     es.addEventListener('channels-available', (e) => handleChannelsAvailable(safeParse(e.data)));
     es.addEventListener('complete', (e) => handleComplete(safeParse(e.data)));
-    es.addEventListener('error', (e) => handleErrorEvent(safeParse(e.data)));
-    // Connection-level errors (e.g. transient network) don't mark the entry failed —
-    // backend may still be processing and a reconnect will pick up the next event.
+    // 'error' fires both for a server `event: error` frame (a MessageEvent with
+    // data) and for connection drops (a plain Event, no data). Only the first is
+    // a load failure: on a drop the backend keeps loading, EventSource
+    // reconnects, and the /api/health watchdog covers a server that is gone.
+    es.addEventListener('error', (e) => {
+      if (typeof e?.data !== 'string' || e.data === '') return;
+      handleErrorEvent(safeParse(e.data));
+    });
   };
 
   const [parsing, setParsing] = useState(false);
@@ -792,8 +893,26 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
   // Bumps whenever a new parse starts so a slow in-flight getUserSources call
   // from the previous click can't clobber a fresh preview when it finally returns.
   const parseTokenRef = useRef(0);
+  const accountCheck = useAccountCheck();
+  const [sortMode, setSortMode] = useState('pasted');
+  const [minDays, setMinDays] = useState(0);
+  // Max-connection values the user ticked; empty = show every account.
+  const [connFilter, setConnFilter] = useState(() => new Set());
+  // Accounts hidden by the expiry slider or the connection boxes are not added.
+  const passesFilters = (entry) => {
+    const r = accountCheck.results[accountKey(entry)];
+    return meetsMinDays(r, minDays) && meetsConnections(r, connFilter);
+  };
+  const toggleConn = (value) => setConnFilter((prev) => {
+    const next = new Set(prev);
+    if (next.has(value)) next.delete(value); else next.add(value);
+    return next;
+  });
 
   const handleParse = () => {
+    accountCheck.clear();
+    setMinDays(0);
+    setConnFilter(new Set());
     setParsing(true);
     // Phase 1: synchronous regex parse. Renders immediately — no waiting on
     // the existing-sources HTTP call (which can queue behind backend DB work
@@ -842,6 +961,14 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
       .finally(() => {
         if (parseTokenRef.current === token) setCheckingExisting(false);
       });
+    return result.entries;
+  };
+
+  // Parse, then look up each account (status, expiry, connections, channels)
+  // without adding anything.
+  const handleParseAndCheck = () => {
+    const entries = handleParse();
+    if (entries.length) accountCheck.start(entries);
   };
 
   const setAllSelection = (mode) => {
@@ -850,6 +977,7 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
       const nextEntries = prev.entries.map((entry) => {
         if (mode === 'all') return { ...entry, selected: true };
         if (mode === 'none') return { ...entry, selected: false };
+        if (mode === 'working') return { ...entry, selected: !entry.alreadyExists && isWorking(accountCheck.results[accountKey(entry)]) };
         // 'new' — select only entries that don't already exist.
         return { ...entry, selected: !entry.alreadyExists };
       });
@@ -874,9 +1002,25 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
     eventSourcesRef.current = [];
     queueRef.current = { pending: [], active: 0 };
     completedNotifiedRef.current = false;
+    accountCheck.clear();
     setParsed(null);
     setEntryStates([]);
     setPhase('edit');
+  };
+
+  const handleRemoveExpired = () => {
+    setParsed((prev) => {
+      if (!prev) return prev;
+      return { ...prev, entries: prev.entries.filter((e) => !isExpired(accountCheck.results[accountKey(e)])) };
+    });
+  };
+
+  // Expired, rejected, unreachable or no-video accounts; untested and not-checked ones stay.
+  const handleRemoveNotWorking = () => {
+    setParsed((prev) => {
+      if (!prev) return prev;
+      return { ...prev, entries: prev.entries.filter((e) => !isNotWorking(accountCheck.results[accountKey(e)])) };
+    });
   };
 
   const handleRemove = (index) => {
@@ -887,8 +1031,10 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
   };
 
   const handleSubmit = () => {
-    const selected = preview.filter((entry) => entry.selected);
+    const selected = preview.filter((entry) => entry.selected && passesFilters(entry));
     if (!selected.length) return;
+    // Adding is the heavier job; don't keep querying providers alongside it.
+    accountCheck.stop();
     completedNotifiedRef.current = false;
     const initial = selected.map((entry) => ({
       entry,
@@ -1055,11 +1201,11 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
           </div>
         )}
 
-        {/* ── DEFAULT PORTAL STRIP ─────────────────────────────────
-            Sits ABOVE the textarea as a compact header strip; the
-            user reads it as "this is what we'll use for unqualified
-            MAC lines below". Violet accent matches the Stalker
-            source-type color since this field is Stalker-only. */}
+        {/* ── DEFAULT SERVER STRIP ─────────────────────────────────
+            Sits ABOVE the textarea as a compact header strip: the
+            server used for lines below that don't name one, bare MAC
+            lines (as a Stalker portal) and bare user:pass lines (as
+            an Xtream server). */}
         <div className="rounded-md border border-violet-500/20 bg-violet-500/[0.04] overflow-hidden">
           <div className="flex items-stretch">
             <div className="flex items-center gap-2 px-3 py-2 border-r border-violet-500/15 bg-violet-500/[0.05]">
@@ -1068,16 +1214,16 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
               </svg>
               <div className="leading-tight">
                 <div className="font-mono text-[9px] font-bold uppercase tracking-[0.22em] text-violet-200/90">
-                  Default Portal
+                  Default Server
                 </div>
                 <div className="font-mono text-[9px] uppercase tracking-[0.16em] text-violet-400/60">
-                  for bare MAC lines
+                  for MAC or user:pass lines
                 </div>
               </div>
             </div>
             <input
               type="text"
-              placeholder="http://z1mac.com:8080/c/  (optional)"
+              placeholder="http://server.tv:8080  (optional)"
               value={defaultPortal}
               onChange={(e) => setDefaultPortal(e.target.value)}
               className="flex-1 bg-transparent px-3 py-2 text-[12.5px] font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none"
@@ -1202,6 +1348,19 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
             )}
             <button
               type="button"
+              onClick={handleParseAndCheck}
+              disabled={parsing || !hasContent}
+              title={!hasContent ? 'Paste some sources to check.' : 'Parse, then look up each account: status, expiry, connections and channel count. Nothing is added.'}
+              className={`inline-flex items-center gap-2 h-9 px-4 rounded-md border transition ${
+                !hasContent || parsing
+                  ? 'border-slate-800 bg-slate-900/40 text-slate-700 cursor-not-allowed'
+                  : 'border-cyan-500/40 bg-cyan-500/[0.08] text-cyan-100 hover:bg-cyan-500/15 hover:border-cyan-400/60'
+              }`}
+            >
+              <span className="font-mono text-[11px] font-bold uppercase tracking-[0.16em]">Check accounts</span>
+            </button>
+            <button
+              type="button"
               onClick={handleParse}
               disabled={parsing || !hasContent}
               title={!hasContent ? 'Paste some sources to parse.' : undefined}
@@ -1313,6 +1472,7 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
                 New
               </span>
             )}
+            <AccountCheckLine r={accountCheck.results[accountKey(entry)]} />
           </div>
 
           <button
@@ -1338,14 +1498,27 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
     const total = preview.length;
     const existingCount = preview.filter((e) => e.alreadyExists).length;
     const newCount = total - existingCount;
-    const selectedCount = preview.filter((e) => e.selected).length;
+    const selectedCount = preview.filter((e) => e.selected && passesFilters(e)).length;
+    const shown = sortedIndexes(preview, accountCheck.results, sortMode).filter((i) => passesFilters(preview[i]));
+    const connChoices = connectionOptions(preview, accountCheck.results);
+    const { summary } = accountCheck;
+    const countTotal = summary.counting + summary.counted;
+    const testTotal = summary.testing + summary.tested;
+    const now = summary.testingNow;
+    const testingLine = now && (now.total
+      ? `${now.label}: channel ${Math.min(now.done + 1, now.total)} of ${now.total}${now.channel ? ` (${now.channel})` : ''}`
+      : now.stage ? `${now.label}: ${now.stage}` : null);
+    const showProgress = summary.running || summary.counting > 0 || summary.testing > 0;
     const canSubmit = selectedCount > 0;
+    const expiredCount = preview.filter((e) => isExpired(accountCheck.results[accountKey(e)])).length;
+    const notWorkingCount = preview.filter((e) => isNotWorking(accountCheck.results[accountKey(e)])).length;
 
     const filterButton = (mode, label) => {
       const isActive =
         (mode === 'all' && selectedCount === total && total > 0)
         || (mode === 'none' && selectedCount === 0)
-        || (mode === 'new' && selectedCount === newCount && preview.every((e) => e.selected === !e.alreadyExists));
+        || (mode === 'new' && selectedCount === newCount && preview.every((e) => e.selected === !e.alreadyExists))
+        || (mode === 'working' && preview.every((e) => e.selected === (!e.alreadyExists && isWorking(accountCheck.results[accountKey(e)]))));
       return (
         <button
           type="button"
@@ -1363,6 +1536,86 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
 
     return (
       <section className="space-y-4">
+        {showProgress && (
+          // Pinned to the top of the scrolling modal so progress stays in view over a long list.
+          <div className="sticky -top-5 z-20 -mx-1 -mt-5 px-1 pt-5 pb-2 bg-slate-950/95 backdrop-blur-sm" role="status" aria-live="polite">
+            <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 space-y-2">
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                  <span>
+                    {summary.running ? 'Checking accounts' : 'Accounts checked'}{' '}
+                    <span className="font-semibold text-slate-100 tabular-nums">{summary.done} / {summary.total}</span>
+                  </span>
+                  {summary.running && (
+                    <button type="button" onClick={accountCheck.stop} className="text-slate-400 hover:text-slate-200 underline underline-offset-2">Stop</button>
+                  )}
+                </div>
+                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-cyan-400 transition-[width] duration-300"
+                    style={{ width: `${summary.total ? (summary.done / summary.total) * 100 : 0}%` }}
+                    role="progressbar"
+                    aria-label="Accounts checked"
+                    aria-valuemin={0}
+                    aria-valuemax={summary.total}
+                    aria-valuenow={summary.done}
+                  />
+                </div>
+              </div>
+              {countTotal > 0 && (
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                    <span>
+                      Counting channels{' '}
+                      <span className="font-semibold text-slate-100 tabular-nums">{summary.counted} / {countTotal}</span>
+                    </span>
+                    {summary.counting > 0 && (
+                      <button type="button" onClick={accountCheck.stop} className="text-slate-400 hover:text-slate-200 underline underline-offset-2">Skip</button>
+                    )}
+                  </div>
+                  <div className="h-1 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-slate-400 transition-[width] duration-300"
+                      style={{ width: `${(summary.counted / countTotal) * 100}%` }}
+                      role="progressbar"
+                      aria-label="Channels counted"
+                      aria-valuemin={0}
+                      aria-valuemax={countTotal}
+                      aria-valuenow={summary.counted}
+                    />
+                  </div>
+                </div>
+              )}
+              {testTotal > 0 && (
+                <div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                    <span>
+                      Testing streams{' '}
+                      <span className="font-semibold text-slate-100 tabular-nums">{summary.tested} / {testTotal}</span>
+                      {testingLine && <span className="text-slate-500"> · {testingLine}</span>}
+                    </span>
+                    {summary.testing > 0 && (
+                      <button type="button" onClick={accountCheck.stop} className="text-slate-400 hover:text-slate-200 underline underline-offset-2">Stop</button>
+                    )}
+                  </div>
+                  <div className="h-1 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full bg-emerald-400/80 transition-[width] duration-300 ${summary.testing > 0 ? 'animate-pulse' : ''}`}
+                      // Moves per channel, not per account; a sliver pulses while the first one runs.
+                      style={{ width: `${Math.max(((summary.tested + summary.testingFraction) / testTotal) * 100, summary.testing > 0 ? 2 : 0)}%` }}
+                      role="progressbar"
+                      aria-label="Streams tested"
+                      aria-valuemin={0}
+                      aria-valuemax={testTotal}
+                      aria-valuenow={summary.tested}
+                      aria-valuetext={testingLine ? `${summary.tested} of ${testTotal}, ${testingLine}` : undefined}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div>
             <h4 className="text-base font-semibold text-slate-100">Preview</h4>
@@ -1394,13 +1647,79 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
                   </span>
                 </>
               )}
+              {accountCheck.summary.total > 0 && (
+                <>
+                  <span className="text-slate-700">·</span>
+                  {accountCheck.summary.running ? (
+                    <span className="inline-flex items-center gap-2 text-cyan-300/90">
+                      Checking accounts {accountCheck.summary.done}/{accountCheck.summary.total}
+                      <button type="button" onClick={accountCheck.stop} className="text-slate-400 hover:text-slate-200 underline underline-offset-2">
+                        Stop
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">
+                      <span className="font-semibold text-emerald-200">{accountCheck.summary.working}</span> working
+                      {accountCheck.summary.problems > 0 && (
+                        <>, <span className="font-semibold text-rose-300">{accountCheck.summary.problems}</span> expired or failing</>
+                      )}
+                      {accountCheck.summary.notChecked > 0 && (
+                        <>, <span className="font-semibold text-amber-300">{accountCheck.summary.notChecked}</span> not checked (server refusing)</>
+                      )}
+                      {accountCheck.summary.counting > 0 && (
+                        <span className="text-slate-500">
+                          {' '}· counting channels ({accountCheck.summary.counting} left){' '}
+                          <button type="button" onClick={accountCheck.stop} className="text-slate-400 hover:text-slate-200 underline underline-offset-2">Skip</button>
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
+          <div className="flex items-center gap-2 flex-wrap">
+          {expiredCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRemoveExpired}
+              className="h-8 px-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 hover:border-rose-400/60 transition-colors"
+            >
+              Remove expired ({expiredCount})
+            </button>
+          )}
+          {notWorkingCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRemoveNotWorking}
+              title="Expired, login rejected, unreachable, or no video on the test stream. Accounts not tested yet, or not checked because their server was refusing, stay."
+              className="h-8 px-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 hover:border-rose-400/60 transition-colors"
+            >
+              Remove not working ({notWorkingCount})
+            </button>
+          )}
+          {accountCheck.summary.done > 0 && (
+            <label className="inline-flex items-center gap-2 text-xs text-slate-400">
+              Sort
+              <select
+                aria-label="Sort accounts"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value)}
+                className="h-8 rounded-lg border border-slate-800 bg-slate-900/60 px-2 text-xs font-semibold text-slate-200 focus:outline-none focus:border-slate-600"
+              >
+                {Object.entries(SORTS).map(([key, { label }]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/60 overflow-hidden divide-x divide-slate-800">
+            {accountCheck.summary.done > 0 && filterButton('working', 'Only working')}
             {filterButton('new', 'Only new')}
             {filterButton('all', 'All')}
             {filterButton('none', 'None')}
+          </div>
           </div>
         </div>
 
@@ -1421,9 +1740,74 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange }) 
           </div>
         )}
 
+        {accountCheck.summary.done > 0 && (
+          <div className="flex items-center gap-3 flex-wrap rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2">
+            <label htmlFor="bulk-min-days" className="text-xs text-slate-400 shrink-0">Expires in at least</label>
+            <input
+              id="bulk-min-days"
+              type="range"
+              min={0}
+              max={365}
+              step={5}
+              value={minDays}
+              onChange={(e) => setMinDays(Number(e.target.value))}
+              aria-label="Minimum days until expiry"
+              aria-valuetext={minDays ? `${minDays} days` : 'any'}
+              className="flex-1 min-w-[10rem] accent-cyan-400 cursor-pointer"
+            />
+            <span className="text-xs font-semibold text-slate-100 tabular-nums w-20 text-right">
+              {minDays ? `${minDays}+ days` : 'Any'}
+            </span>
+            <div className="flex gap-1">
+              {[30, 90, 180, 365].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setMinDays(minDays === d ? 0 : d)}
+                  className={`h-6 px-2 rounded text-[11px] font-semibold transition-colors ${
+                    minDays === d ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  {d === 365 ? '1 yr' : `${d}d`}
+                </button>
+              ))}
+            </div>
+            {connChoices.length > 1 && (
+              <div className="w-full flex items-center gap-2 flex-wrap pt-1" role="group" aria-label="Max connections">
+                <span className="text-xs text-slate-400 shrink-0">Max connections</span>
+                {connChoices.map(({ value, count }) => {
+                  const on = connFilter.has(value);
+                  return (
+                    <label
+                      key={String(value)}
+                      className={`inline-flex items-center gap-1.5 h-6 px-2 rounded border text-[11px] font-semibold cursor-pointer select-none transition-colors ${
+                        on ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100' : 'border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
+                    >
+                      <input type="checkbox" checked={on} onChange={() => toggleConn(value)} className="accent-cyan-400" />
+                      {value == null ? 'Unknown' : `${value} conn`}
+                      <span className="text-slate-500 font-normal">({count})</span>
+                    </label>
+                  );
+                })}
+                {connFilter.size > 0 && (
+                  <button type="button" onClick={() => setConnFilter(new Set())} className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2">
+                    Show all
+                  </button>
+                )}
+              </div>
+            )}
+            {(minDays > 0 || connFilter.size > 0) && (
+              <span className="w-full text-[11px] text-slate-500">
+                Showing {shown.length} of {total}. Hidden accounts don't match the filters, are expired, or failed the check, and won't be added.
+              </span>
+            )}
+          </div>
+        )}
+
         {total > 0 && (
           <div className="space-y-1.5">
-            {preview.map(renderPreviewRow)}
+            {shown.map((i) => renderPreviewRow(preview[i], i))}
           </div>
         )}
 

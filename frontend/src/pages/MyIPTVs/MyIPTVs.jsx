@@ -7,7 +7,14 @@ import { useTestResults } from './useTestResults';
 import { useAppContext } from '../../contexts/AppContext';
 import { groupSourcesByDomain, getRefreshHostKey, getSourceBucket, getAccountLabel, daysUntilExp, SORT_OPTIONS, DEFAULT_SORT_KEY } from './utils';
 import SourceFilterTabs from './SourceFilterTabs';
+import RefreshRunLine from './RefreshRunLine';
+import { stampRun } from '../../components/refreshRunFormat';
 import BulkDeleteModal from './BulkDeleteModal';
+import TopAccountsDock from './TopAccounts';
+import ViewSwitch, { readView, saveView } from './views/ViewSwitch';
+import { ServerListHeader } from './views/ServerLine';
+import HealthMap from './views/HealthMap';
+import ServerSplit from './views/ServerSplit';
 import {
   startTestRun, recordTestResult, finishTestRun, abortTestRun, setTestCancelHandler, getTestRun, markTestStarted, clearTestResult, setTestResumeHandler, openTestDrawer,
 } from '../../services/testRunStore';
@@ -144,6 +151,14 @@ const MyIPTVs = ({
     setPendingResult: setPendingTestResult,
     removeResults: removeTestResults,
   } = useTestResults();
+  // Servers (one line each, the default), Map or Split; remembered.
+  const [view, setViewState] = useState(readView);
+  const setView = (v) => { saveView(v); setViewState(v); };
+  // Re-rank Top accounts when an account is added or removed, or a test lands.
+  const topAccountsKey = useMemo(() => {
+    const done = Object.values(testResults).filter((r) => r && r.testedAt);
+    return `${sources.length}:${done.length}:${Math.max(0, ...done.map((r) => r.testedAt))}`;
+  }, [sources.length, testResults]);
 
   // Bucket from DURABLE state only — deliberately ignoring the transient
   // `sourceRefreshStatus`. Passing it would flip every row to 'loading' mid
@@ -716,7 +731,9 @@ const MyIPTVs = ({
         // last — the per-row chip is a better persistent indicator the
         // user can click after the fact.
         const stillSolo = wasSolo && inflightTestsRef.current.size === 1;
-        const message = `${sourceName}: ${diag.passed}/${diag.tested} streams passed.`;
+        // Accounts are often named after their server URL; say its host.
+        const who = /^[a-z]+:\/\//i.test(sourceName || '') ? String(sourceName).replace(/^[a-z]+:\/\/([^/:]+).*$/i, '$1') : sourceName;
+        const message = `${who} · ${diag.passed} of ${diag.tested} streams play`;
         if (!bulkTestingRef.current) setNotification({
           type: diag.overallStatus === 'failing' ? 'warning' : diag.overallStatus === 'healthy' ? 'success' : 'info',
           message,
@@ -795,264 +812,183 @@ const MyIPTVs = ({
   // refreshing.
   const [refreshingScope, setRefreshingScope] = useState(null); // 'all' | domainKey | null
 
-  // AbortController for the in-flight refresh batch. The Cancel button
-  // on the Refresh-all pill calls .abort(), which:
-  //   - aborts any in-flight axios call immediately (the browser closes
-  //     the connection),
-  //   - flips refreshCancelledRef so the host-bucket loop stops firing
-  //     new requests after the current one returns.
-  // The backend route's req 'close' handler picks up the disconnect
-  // and exits its own loop, though an in-progress saveChannels() can't
-  // be interrupted mid-INSERT — it'll finish that batch then stop.
-  const refreshAbortRef = React.useRef(null);
-  const refreshCancelledRef = React.useRef(false);
+  // Refreshes run on the server as a job (backend/services/sourceRefreshJobs.js).
+  // This page starts a run and follows it: leaving the page or closing the tab
+  // no longer stops it (it used to be a loop in this page, and a TV Series
+  // refresh died at 24 of 196 accounts when its tab closed), and coming back
+  // picks the running one up again. The sidebar shows it from every page.
+  const followRef = React.useRef(null); // { runId, timer, lastDone }
+  const [activeRun, setActiveRun] = useState(null); // the followed run's latest status
+  const RESULT_BADGE = { ok: 'success', rate_limited: 'warn', failed: 'error', skipped: 'error' };
 
-  const cancelRefresh = () => {
-    // Diagnostic — if the user reports "I clicked cancel but it kept
-    // going", this log proves the handler actually fired vs. the
-    // button click never reaching us.
-    console.log('[Refresh] Cancel clicked. abortController present:', !!refreshAbortRef.current);
-    refreshCancelledRef.current = true;
-    if (refreshAbortRef.current) {
-      try { refreshAbortRef.current.abort(); } catch (e) {
-        console.warn('[Refresh] AbortController.abort() threw', e);
+  const followRun = React.useCallback((run, scopeKey = 'all') => {
+    if (followRef.current?.runId === run.id) return;
+    if (followRef.current) clearTimeout(followRef.current.timer);
+    const state = { runId: run.id, timer: null, lastDone: -1, rowsAt: 0, inFlightKey: '' };
+    followRef.current = state;
+    setIsRefreshingAll(true);
+    setRefreshingScope(scopeKey || 'all');
+    setRefreshingMode(run.mode);
+    setRefreshProgress({ current: run.done || 0, total: run.total || 0 });
+
+    const tick = async () => {
+      if (followRef.current !== state) return;
+      let r = null;
+      try {
+        const { running, runs } = await iptvSourcesService.getRefreshJobStatus();
+        r = (running && running.id === state.runId ? running : runs.find(x => x.id === state.runId)) || null;
+      } catch (err) {
+        console.warn('[Refresh] status poll failed', err);
       }
+      if (followRef.current !== state) return;
+      if (r) {
+        setActiveRun(r.status === 'running' ? stampRun(r) : null);
+        setRefreshProgress({ current: r.done, total: r.total });
+        const finished = r.status !== 'running';
+        // The accounts in flight get their spinner badge on every poll; a run's
+        // first account is in progress before anything is "done".
+        const inFlight = finished ? [] : (r.current || []).map(c => String(c.id));
+        const inFlightKey = inFlight.join(',');
+        if (inFlightKey !== state.inFlightKey) {
+          const was = state.inFlightKey ? state.inFlightKey.split(',') : [];
+          state.inFlightKey = inFlightKey;
+          setSourceRefreshStatus(prev => {
+            const next = { ...prev };
+            was.forEach(id => { if (next[id] === 'loading' && !inFlight.includes(id)) delete next[id]; });
+            inFlight.forEach(id => { next[id] = 'loading'; });
+            return next;
+          });
+        }
+        if (r.done !== state.lastDone || finished) {
+          state.lastDone = r.done;
+          try {
+            const results = await iptvSourcesService.getRefreshJobResults(r.id);
+            setSourceRefreshStatus(prev => {
+              const next = { ...prev };
+              for (const [id, o] of Object.entries(results)) {
+                if (o.status === 'cancelled') delete next[id];
+                else next[id] = RESULT_BADGE[o.status] || 'error';
+              }
+              inFlight.forEach(id => { next[id] = 'loading'; });
+              return next;
+            });
+          } catch (_) { /* next tick */ }
+          // Row details (channel counts, health) from the server, at most every 15 s.
+          if (finished || Date.now() - state.rowsAt > 15000) {
+            state.rowsAt = Date.now();
+            iptvSourcesService.getUserSources().then(setSources).catch(() => {});
+          }
+        }
+        if (finished) {
+          followRef.current = null;
+          setActiveRun(null);
+          const secs = r.finished_at && r.started_at
+            ? ((new Date(r.finished_at) - new Date(r.started_at)) / 1000).toFixed(1) : '—';
+          setRefreshSummary({
+            successCount: r.ok, failCount: r.failed, rateLimitedCount: r.rate_limited,
+            cancelledCount: Math.max(0, r.total - r.done), skippedCount: r.skipped,
+            wasCancelled: r.status === 'cancelled', interrupted: r.status === 'interrupted', duration: secs
+          });
+          setRefreshProgress({ current: 0, total: 0 });
+          setIsRefreshingAll(false);
+          setRefreshingScope(null);
+          setRefreshingMode(null);
+          // Clear success badges after 8 seconds, keep error badges
+          setTimeout(() => {
+            setSourceRefreshStatus(prev => {
+              const kept = {};
+              Object.keys(prev).forEach(k => { if (prev[k] === 'error') kept[k] = prev[k]; });
+              return kept;
+            });
+          }, 8000);
+          return;
+        }
+      }
+      state.timer = setTimeout(tick, 2000);
+    };
+    tick();
+  }, [setSources]);
+
+  // A run started earlier or elsewhere (another tab, a resume after a server
+  // restart) is going: follow it. Checked on arrival and every 20 s while idle.
+  useEffect(() => {
+    let alive = true;
+    const check = () => {
+      if (followRef.current || document.hidden) return;
+      iptvSourcesService.getRefreshJobStatus()
+        .then(({ running }) => { if (alive && running && !followRef.current) followRun(running, 'all'); })
+        .catch(() => {});
+    };
+    check();
+    const idle = setInterval(check, 20000);
+    return () => {
+      alive = false;
+      clearInterval(idle);
+      if (followRef.current) clearTimeout(followRef.current.timer);
+      followRef.current = null;
+    };
+  }, [followRun]);
+
+  // "Now: host" in the status line → that account's row, wherever it is.
+  const jumpToSource = (sourceId) => {
+    const find = () => document.querySelector(`[data-source-id="${sourceId}"]`);
+    const go = (el) => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.add('ring-2', 'ring-emerald-400/70');
+      setTimeout(() => el.classList.remove('ring-2', 'ring-emerald-400/70'), 2500);
+    };
+    const el = find();
+    if (el) return go(el);
+    setActiveTab('all'); // it may be filtered out
+    setTimeout(() => { const again = find(); if (again) go(again); }, 300);
+  };
+
+  const cancelRefresh = async () => {
+    const runId = followRef.current?.runId;
+    if (!runId) return;
+    try {
+      await iptvSourcesService.cancelRefreshJob(runId);
+      showToast('Stopping the refresh after the accounts in progress', 'info');
+    } catch (err) {
+      showToast(`Couldn't cancel: ${err.message}`, 'error');
     }
   };
 
-  // Accepts an optional subset of sources to refresh. With no argument
-  // (or an empty subset), refreshes every source — the original
-  // page-level "Refresh All" behaviour. With a subset (the per-domain
-  // "Refresh all" button passes the card's sources), refreshes just
-  // those rows but reuses the same host-bucketed concurrency, status
-  // tracking, and summary banner so the UX is identical.
-  // Refresh-all entry point — accepts an optional `mode` so the four
-  // header buttons (ALL / Channels / Movies / Series) all funnel into
-  // one host-bucketed concurrency loop and share progress + cancel.
-  //   mode='all'      → refreshAccountInfo + VOD ingest        (slowest)
-  //   mode='channels' → refreshAccountInfo with skipVod=1      (fastest)
-  //   mode='movies'   → refreshVod(kind:'movies')              (VOD only)
-  //   mode='series'   → refreshVod(kind:'series')              (VOD only)
-  const handleRefreshAll = async (sourcesToRefresh, scopeKey = null, mode = 'all') => {
+  // Start a refresh run on the server. With a subset (a domain card's
+  // "Refresh all"), only those accounts; otherwise every account shown.
+  //   mode='all'      → channels, then movies + series        (slowest)
+  //   mode='channels' → channels and account info only        (fastest)
+  //   mode='movies'   → movies only
+  //   mode='series'   → TV series only
+  const handleRefreshAll = async (sourcesToRefresh, scopeKey = null, mode = 'all', scopeLabel = null) => {
     const targets = (Array.isArray(sourcesToRefresh) && sourcesToRefresh.length > 0)
       ? sourcesToRefresh
       : sources;
-    // A stuck `isRefreshingAll` makes this guard swallow every later click in
-    // silence — the button looks alive, nothing reaches the backend, and the
-    // only symptom is a failure counter that never moves. The try/finally at
-    // the end of this function is what guarantees the flag comes back down.
-    if (isRefreshingAll || targets.length === 0) return;
-
-    setIsRefreshingAll(true);
-    setRefreshingScope(scopeKey || 'all');
-    setRefreshingMode(mode);
-    setRefreshProgress({ current: 0, total: targets.length });
-
-    // Fresh AbortController per batch — clearing any leftover from
-    // a previous run.
-    refreshCancelledRef.current = false;
-    refreshAbortRef.current = new AbortController();
-
+    if (targets.length === 0) return;
+    if (isRefreshingAll) {
+      // One run at a time: say so instead of ignoring the click.
+      showToast('A refresh is already running — wait for it or cancel it first', 'info');
+      return;
+    }
+    const everyAccount = targets.length === sources.length;
     try {
-
-    // Initialize THIS run's sources as loading. Don't wipe sourceRefreshStatus
-    // for sources NOT in this run — they may still be showing a
-    // success/error badge from a previous refresh.
-    const initialStatus = { ...sourceRefreshStatus };
-    targets.forEach(source => {
-      initialStatus[source.id] = 'loading';
-    });
-    setSourceRefreshStatus(initialStatus);
-
-    const startTime = Date.now();
-
-    // Helper function to refresh a single source
-    const refreshSource = async (source) => {
-      try {
-        let result;
-        if (mode === 'movies' || mode === 'series') {
-          // VOD-only path: skips channels entirely (the channel listing
-          // hasn't changed). The endpoint stamps just the matching
-          // catalog rows. Same cancel semantics as refreshAccountInfo.
-          result = await iptvSourcesService.refreshVod(source.id, {
-            kind: mode,
-            signal: refreshAbortRef.current?.signal,
-          });
-        } else {
-          // 'all' (full pipeline incl. VOD) or 'channels' (skip VOD).
-          result = await iptvSourcesService.refreshAccountInfo(source.id, {
-            signal: refreshAbortRef.current?.signal,
-            skipVod: mode === 'channels',
-          });
-        }
-
-        // Backend reports rate_limited via HTTP 200 + rateLimited:true.
-        // The DB row is now `last_refresh_status='rate_limited'`, which
-        // getAccountHealth maps to 'warn' (amber) — not 'error' (red).
-        // Show the badge as 'success'-ish ('warn-toned') so the user
-        // sees the refresh completed without trying again, but the
-        // notification distinguishes it from a clean refresh.
-        const isRateLimited = result && result.rateLimited === true;
-        setSourceRefreshStatus(prev => ({
-          ...prev,
-          [source.id]: isRateLimited ? 'warn' : 'success'
-        }));
-        setRefreshProgress(prev => ({ ...prev, current: prev.current + 1 }));
-
-        if (result.source) {
-          setSources(prev => prev.map(s => s.id === source.id ? result.source : s));
-        } else if (isRateLimited) {
-          // Rate-limit path doesn't include result.source. Re-fetch the
-          // row so the table picks up the new last_refresh_status and
-          // updated last_refresh_attempt timestamp.
-          try {
-            const updatedSources = await iptvSourcesService.getUserSources();
-            const updatedSource = updatedSources.find(s => s.id === source.id);
-            if (updatedSource) {
-              setSources(prev => prev.map(s => s.id === source.id ? updatedSource : s));
-            }
-          } catch (reloadErr) {
-            console.warn('Failed to reload source after rate-limit', reloadErr);
-          }
-        }
-
-        return { sourceId: source.id, status: isRateLimited ? 'rate_limited' : 'success', result };
-      } catch (err) {
-        // Cancellation isn't a real error — the user hit Cancel. Don't
-        // mark the row as errored; just clear the loading badge.
-        if (err && err.cancelled) {
-          setSourceRefreshStatus(prev => {
-            const next = { ...prev };
-            delete next[source.id];
-            return next;
-          });
-          setRefreshProgress(prev => ({ ...prev, current: prev.current + 1 }));
-          return { sourceId: source.id, status: 'cancelled' };
-        }
-
-        console.error(`Error refreshing source ${source.id}:`, err);
-
-        // Update status to error
-        setSourceRefreshStatus(prev => ({ ...prev, [source.id]: 'error' }));
-        setRefreshProgress(prev => ({ ...prev, current: prev.current + 1 }));
-
-        // Reload sources to get updated failure stats from database
-        try {
-          const updatedSources = await iptvSourcesService.getUserSources();
-          const updatedSource = updatedSources.find(s => s.id === source.id);
-          if (updatedSource) {
-            setSources(prev => prev.map(s => s.id === source.id ? updatedSource : s));
-          }
-        } catch (reloadErr) {
-          console.error('Failed to reload source after error:', reloadErr);
-        }
-
-        return { sourceId: source.id, status: 'error', error: err.message };
-      }
-    };
-
-    // Smart parallel refresh: group sources by host to avoid rate limiting.
-    // Different hosts run in parallel; same host is serialized. Stalker MACs get
-    // their own bucket since each MAC is rate-limited separately.
-    const sourcesByHost = {};
-    targets.forEach(source => {
-      const hostKey = getRefreshHostKey(source);
-      if (!sourcesByHost[hostKey]) {
-        sourcesByHost[hostKey] = [];
-      }
-      sourcesByHost[hostKey].push(source);
-    });
-
-    // Process each host's sources sequentially, but all hosts in parallel.
-    // The per-iteration `refreshCancelledRef` check is what lets the
-    // Cancel button actually stop the queue — without it, even after
-    // an .abort() on the in-flight axios, the loop would keep firing
-    // the next source.
-    const hostPromises = Object.values(sourcesByHost).map(async (hostSources) => {
-      const hostResults = [];
-      for (const source of hostSources) {
-        if (refreshCancelledRef.current) {
-          // Drop the loading badge for any source we never got to so
-          // the UI doesn't leave them in a permanent "loading" state.
-          setSourceRefreshStatus(prev => {
-            const next = { ...prev };
-            delete next[source.id];
-            return next;
-          });
-          hostResults.push({ status: 'fulfilled', value: { sourceId: source.id, status: 'cancelled' } });
-          continue;
-        }
-        const result = await refreshSource(source);
-        hostResults.push({ status: 'fulfilled', value: result });
-      }
-      return hostResults;
-    });
-
-    // Wait for all hosts to complete and flatten results
-    const hostResults = await Promise.all(hostPromises);
-    const results = hostResults.flat();
-    const wasCancelled = refreshCancelledRef.current;
-
-    const endTime = Date.now();
-    const duration = ((endTime - startTime) / 1000).toFixed(1);
-
-    // Count successes / rate-limited / cancelled / failures separately
-    // so the summary banner can tell the user something useful instead
-    // of just incrementing "failed".
-    let successCount = 0;
-    let rateLimitedCount = 0;
-    let cancelledCount = 0;
-    let failCount = 0;
-
-    results.forEach(result => {
-      if (result.status !== 'fulfilled') {
-        failCount++;
-        return;
-      }
-      const v = result.value || {};
-      if (v.status === 'success') successCount++;
-      else if (v.status === 'rate_limited') rateLimitedCount++;
-      else if (v.status === 'cancelled') cancelledCount++;
-      else failCount++;
-    });
-
-    // No final `loadSources()` here — per-source rows were already
-    // updated incrementally inside `refreshSource()` via
-    // `setSources(prev => prev.map(...))`, so our local state is
-    // current. The previous explicit reload (combined with
-    // `bumpSourceListRevision()` which fires *another* reload via
-    // the useEffect on sourceListRevision) caused two consecutive
-    // `loading=true` flashes — the list collapsed to a spinner
-    // twice, hiding the per-row health badges and the success/
-    // failure summary banner that this function sets next. Refresh-
-    // all doesn't add or remove sources, so the AppContext's
-    // userSources doesn't need a bump either.
-
-    setRefreshProgress({ current: 0, total: 0 });
-    refreshAbortRef.current = null;
-    refreshCancelledRef.current = false;
-
-    // Set persistent summary (user must dismiss it).
-    setRefreshSummary({ successCount, failCount, rateLimitedCount, cancelledCount, wasCancelled, duration });
-
-    // Clear success badges after 8 seconds, keep error badges
-    setTimeout(() => {
+      setRefreshSummary(null);
       setSourceRefreshStatus(prev => {
-        const newStatus = {};
-        Object.keys(prev).forEach(key => {
-          if (prev[key] === 'error') {
-            newStatus[key] = prev[key]; // Keep error status
-          }
-        });
-        return newStatus;
+        const next = { ...prev };
+        targets.forEach(s => { delete next[s.id]; });
+        return next;
       });
-    }, 8000);
-    } finally {
-      // Unconditionally, and last: an exception anywhere above must not leave
-      // isRefreshingAll stuck true, which silently blocks every later refresh.
-      setIsRefreshingAll(false);
-      setRefreshingScope(null);
-      setRefreshingMode(null);
+      const { run, alreadyRunning } = await iptvSourcesService.startRefreshJob({
+        mode,
+        sourceIds: everyAccount ? undefined : targets.map(s => s.id),
+        scope: scopeLabel || scopeKey || undefined,
+      });
+      if (alreadyRunning) showToast('A refresh is already running — showing it', 'info');
+      window.dispatchEvent(new Event('source-refresh-started'));
+      followRun(run, alreadyRunning ? 'all' : (scopeKey || 'all'));
+    } catch (err) {
+      const msg = err?.response?.data?.error || err.message;
+      showToast(`Couldn't start the refresh: ${msg}`, 'error');
     }
   };
 
@@ -1084,12 +1020,11 @@ const MyIPTVs = ({
 
   return (
     <div className="space-y-6">
-      {/* Notification routed through the global ToastContainer for a
-          single source of truth. Renders nothing locally — the
-          observer in ToastContainer listens to the global 'showToast'
-          event and the broadcast-monitor chyron styling lives there.
-          This effect fires when setNotification(...) is called from
-          any of the handlers and forwards to the container. */}
+      {/* Notification routed through showToast (components/Toast.jsx):
+          everything lands in the Activity log, and only failures or
+          messages with an action pop. Renders nothing locally. This
+          effect fires when setNotification(...) is called from any of
+          the handlers and forwards it. */}
       <NotificationBridge notification={notification} onConsumed={() => setNotification(null)} />
 
 
@@ -1116,13 +1051,17 @@ const MyIPTVs = ({
                 </svg>
               )}
               <span className="font-medium">
-                {refreshSummary.wasCancelled ? 'Refresh cancelled' : 'Refresh complete'} in {refreshSummary.duration}s:
+                {refreshSummary.interrupted ? 'Refresh interrupted by a server restart (the rest resumes on its own)'
+                  : refreshSummary.wasCancelled ? 'Refresh cancelled' : 'Refresh complete'} in {refreshSummary.duration}s:
                 {' '}{refreshSummary.successCount} succeeded
                 {refreshSummary.rateLimitedCount > 0 && (
                   <span className="text-amber-300">, {refreshSummary.rateLimitedCount} rate-limited (provider throttling — try again in a few minutes)</span>
                 )}
+                {refreshSummary.skippedCount > 0 && (
+                  <span className="text-slate-300">, {refreshSummary.skippedCount} skipped (host no longer exists)</span>
+                )}
                 {refreshSummary.cancelledCount > 0 && (
-                  <span className="text-slate-300">, {refreshSummary.cancelledCount} skipped</span>
+                  <span className="text-slate-300">, {refreshSummary.cancelledCount} not reached</span>
                 )}
                 {refreshSummary.failCount > 0 && <span className="text-red-300">, {refreshSummary.failCount} failed</span>}
               </span>
@@ -1380,6 +1319,18 @@ const MyIPTVs = ({
         </div>
       </header>
 
+      {/* Top accounts: the best accounts right now, pinned while the list scrolls. */}
+      {!loading && !error && sources.length > 0 && (
+        <div className="sticky top-0 z-20 mt-5">
+          <TopAccountsDock
+            changeKey={topAccountsKey}
+            onJump={jumpToSource}
+            getSource={(id) => sources.find((s) => s.id === id)}
+            onView={(id) => { const src = sources.find((s) => s.id === id); if (src) handleViewChannels(src); }}
+          />
+        </div>
+      )}
+
       {/* Status filter — sits under the header because it scopes everything
           below it, including the emerald refresh bank above: selecting a tab
           narrows what ALL / CHANNELS / MOVIES / SERIES will refresh. That is
@@ -1397,18 +1348,19 @@ const MyIPTVs = ({
             value={activeTab}
             onChange={setActiveTab}
             counts={tabCounts}
-            disabled={isRefreshingAll}
           />
           </div>
+          <ViewSwitch value={view} onChange={setView} className="order-last sm:ml-auto" />
 
           {/* Scope + cost live on this line, not hanging off the toolbar. It is
               already the page's slot for contextual text, it is left-aligned
               against the tabs that set the scope, and it leaves the header a
               single row of controls that share one vertical centre. Throttle
               and expiry guidance outrank the estimate on those two tabs. */}
-          {!(activeTab === 'throttled' || activeTab === 'expired') && visibleSources.length > 0 && (
+          {activeRun && <RefreshRunLine run={activeRun} onJumpToSource={jumpToSource} />}
+          {!activeRun && !(activeTab === 'throttled' || activeTab === 'expired') && visibleSources.length > 0 && (
             <p className="text-xs text-slate-500">
-              Refreshing{' '}
+              Refresh{' '}
               <span className="font-mono tabular-nums text-slate-300">{visibleSources.length}</span>
               {activeTab !== 'all' ? ` ${activeTab}` : ''}
               {' '}{visibleSources.length === 1 ? 'source' : 'sources'}
@@ -1419,7 +1371,7 @@ const MyIPTVs = ({
                   return m === 'all' ? 'Everything' : m === 'series' ? 'TV Series' : m.charAt(0).toUpperCase() + m.slice(1);
                 })()}
               </span>
-              {' '}
+              {' takes '}
               <span className="font-mono tabular-nums text-slate-300">
                 {formatDuration(estimateSeconds(hoveredMode || 'all'))}
               </span>
@@ -1626,49 +1578,62 @@ const MyIPTVs = ({
         </div>
       )}
 
-      {/* Sources list — one section per domain, single column for easy scanning */}
-      {!loading && !error && visibleSources.length > 0 && (
-        <div className="space-y-3">
-          {domainGroups.map((group) => (
-            <DomainSection
-              key={group.key}
-              group={group}
-              sortKey={sortKeyForDomain(group.key)}
-              sortInheritsGlobal={!domainSortKeys[group.key]}
-              globalSortKey={globalSortKey}
-              onChangeSort={(k) => setSortForDomain(group.key, k)}
-              sourceRefreshStatus={sourceRefreshStatus}
-              testResults={testResults}
-              onSetTestResult={setTestResult}
-              onSetPendingTestResult={setPendingTestResult}
-              onRemoveTestResults={removeTestResults}
-              onEdit={handleEditNickname}
-              onDelete={handleDelete}
-              onViewChannels={handleViewChannels}
-              onRefreshAccountInfo={handleRefreshAccountInfo}
-              onRefreshAllInGroup={() => handleRefreshAll(group.sources, group.key)}
-              onCancelRefresh={cancelRefresh}
-              // Only the card whose refresh is in flight shows the
-              // progress pill. Other cards see `isRefreshingAll`
-              // (which globally serializes refresh calls) reflected
-              // as `disabled` so they can't fire a parallel refresh,
-              // but they keep their "Refresh all" label intact.
-              isRefreshingThisGroup={refreshingScope === group.key || refreshingScope === 'all'}
-              isRefreshingAny={isRefreshingAll || throttleHeld}
-              refreshProgress={refreshProgress}
-              onEditCredentials={handleEditCredentials}
-              onTestStreams={handleTestStreams}
-              onShowDiagnostics={(source, diagnostics) => {
-                setDiagnosticsModal({
-                  isOpen: true,
-                  diagnostics,
-                  sourceName: source.nickname || source.name || 'Source',
-                });
-              }}
-            />
-          ))}
-        </div>
-      )}
+      {/* Sources: Servers (one line per server), Map or Split. Every view shows
+          the same DomainSection per server, so actions behave the same everywhere. */}
+      {!loading && !error && visibleSources.length > 0 && (() => {
+        const sectionFor = (group, variant = 'card') => (
+              <DomainSection
+                key={group.key}
+                variant={variant}
+                group={group}
+                sortKey={sortKeyForDomain(group.key)}
+                sortInheritsGlobal={!domainSortKeys[group.key]}
+                globalSortKey={globalSortKey}
+                onChangeSort={(k) => setSortForDomain(group.key, k)}
+                sourceRefreshStatus={sourceRefreshStatus}
+                testResults={testResults}
+                onSetTestResult={setTestResult}
+                onSetPendingTestResult={setPendingTestResult}
+                onRemoveTestResults={removeTestResults}
+                onEdit={handleEditNickname}
+                onDelete={handleDelete}
+                onViewChannels={handleViewChannels}
+                onRefreshAccountInfo={handleRefreshAccountInfo}
+                onRefreshSource={(source, mode) => handleRefreshAll([source], `account:${source.id}`, mode, getAccountLabel(source))}
+                onRefreshAllInGroup={() => handleRefreshAll(group.sources, group.key)}
+                onCancelRefresh={cancelRefresh}
+                // Only the card whose refresh is in flight shows the
+                // progress pill. Other cards see `isRefreshingAll`
+                // (which globally serializes refresh calls) reflected
+                // as `disabled` so they can't fire a parallel refresh,
+                // but they keep their "Refresh all" label intact.
+                isRefreshingThisGroup={refreshingScope === group.key || refreshingScope === 'all'}
+                isRefreshingAny={isRefreshingAll || throttleHeld}
+                refreshProgress={refreshProgress}
+                onEditCredentials={handleEditCredentials}
+                onTestStreams={handleTestStreams}
+                onShowDiagnostics={(source, diagnostics) => {
+                  setDiagnosticsModal({
+                    isOpen: true,
+                    diagnostics,
+                    sourceName: source.nickname || source.name || 'Source',
+                  });
+                }}
+              />
+        );
+        if (view === 'map') {
+          return <div className="mt-4"><HealthMap groups={domainGroups} refreshStatus={sourceRefreshStatus} testResults={testResults} renderSelected={(g) => sectionFor(g)} /></div>;
+        }
+        if (view === 'split') {
+          return <div className="mt-4"><ServerSplit groups={domainGroups} refreshStatus={sourceRefreshStatus} testResults={testResults} renderSelected={(g) => sectionFor(g)} /></div>;
+        }
+        return (
+          <div className="mt-4 overflow-hidden rounded-xl border border-slate-800/80 bg-slate-950/40">
+            <ServerListHeader />
+            {domainGroups.map((group) => sectionFor(group, 'line'))}
+          </div>
+        );
+      })()}
 
       {/* Stream Diagnostics Modal */}
       <StreamDiagnosticsModal

@@ -10,20 +10,44 @@ const PASSWORD_LABEL_RE = /\bpass(?:word)?\s*[:=]\s*([^\s|,]+)/i;
 const stripTrailingPunctuation = (value) => value.replace(/[.,;:)\]]+$/g, '');
 
 // Telegram/WhatsApp account cards style their labels with "fancy" letters:
-// small capitals ("ᴜꜱᴇʀ : x", "ꜱᴇʀᴠᴇʀ : http://…"), math bold or fullwidth.
-// None of those match /user/i, so a whole card parsed to nothing. Fold them to
-// ASCII before matching. Only those letter sets are touched, so an ordinary
-// password with other non-ASCII characters is left exactly as typed.
-const SMALL_CAPS = {
-  ᴀ: 'a', ʙ: 'b', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ꜰ: 'f', ɢ: 'g', ʜ: 'h', ɪ: 'i', ᴊ: 'j', ᴋ: 'k', ʟ: 'l', ᴍ: 'm',
-  ɴ: 'n', ᴏ: 'o', ᴘ: 'p', ꞯ: 'q', ʀ: 'r', ꜱ: 's', ᴛ: 't', ᴜ: 'u', ᴠ: 'v', ᴡ: 'w', ʏ: 'y', ᴢ: 'z',
+// small capitals ("ᴜꜱᴇʀ : x"), math bold, fullwidth, superscripts, and letters
+// borrowed from other alphabets that only look Latin (Greek ᴩ/ρ, Cyrillic р/ѕ).
+// None of those match /pass/i, so a card parsed to "Username without matching
+// Password" (2026-10-27: a first fix covered ᴘᴀꜱꜱ but the real card used other
+// look-alikes). Fold every such letter to ASCII, but only in the label word
+// right before a ':' or '=', never in values: a password keeps any non-ASCII
+// characters exactly as typed.
+const LOOKALIKE = {};
+[
+  // small capitals and other phonetic letters
+  ['a', 'ᴀɑ'], ['b', 'ʙ'], ['c', 'ᴄ'], ['d', 'ᴅ'], ['e', 'ᴇ'], ['f', 'ꜰ'], ['g', 'ɢɡ'], ['h', 'ʜ'],
+  ['i', 'ɪı'], ['j', 'ᴊ'], ['k', 'ᴋ'], ['l', 'ʟ'], ['m', 'ᴍ'], ['n', 'ɴ'], ['o', 'ᴏᴑ'], ['p', 'ᴘᴩ'],
+  ['q', 'ǫꞯ'], ['r', 'ʀ'], ['s', 'ꜱʂ'], ['t', 'ᴛ'], ['u', 'ᴜʊ'], ['v', 'ᴠ'], ['w', 'ᴡ'], ['y', 'ʏ'], ['z', 'ᴢ'],
+  // Cyrillic that reads as Latin
+  ['a', 'аА'], ['b', 'ВвЬ'], ['c', 'сС'], ['d', 'ԁ'], ['e', 'еЕҽ'], ['h', 'НнҺһ'], ['i', 'іІ'], ['j', 'јЈ'],
+  ['k', 'кК'], ['m', 'мМ'], ['o', 'оО'], ['p', 'рР'], ['s', 'ѕЅ'], ['t', 'тТ'], ['x', 'хХ'], ['y', 'уУү'],
+  // Greek that reads as Latin
+  ['a', 'αΑ'], ['b', 'βΒ'], ['e', 'εΕ'], ['h', 'Η'], ['i', 'ιΙ'], ['k', 'κΚ'], ['m', 'Μ'], ['n', 'Νη'],
+  ['o', 'οΟσ'], ['p', 'ρΡ'], ['t', 'τΤ'], ['u', 'υ'], ['v', 'ν'], ['w', 'ω'], ['x', 'χΧ'], ['y', 'γΥ'], ['z', 'Ζ'],
+].forEach(([to, chars]) => [...chars].forEach((c) => { LOOKALIKE[c] = to; }));
+
+const foldChar = (c) => {
+  if (LOOKALIKE[c]) return LOOKALIKE[c];
+  // Math bold/italic, fullwidth, superscript, circled, squared letters.
+  const k = c.normalize('NFKC');
+  if (k !== c && /^[A-Za-z0-9]+$/.test(k)) return k;
+  // Accented letters.
+  const d = c.normalize('NFKD').replace(/[̀-ͯ]/g, '');
+  return /^[A-Za-z]$/.test(d) ? d : c;
 };
-const SMALL_CAPS_RE = new RegExp(`[${Object.keys(SMALL_CAPS).join('')}]`, 'gu');
-// Math alphanumerics (𝐔𝐒𝐄𝐑, 𝚄𝚂𝙴𝚁), fullwidth (ＵＳＥＲ), circled and squared letters.
-const STYLED_RE = /[\u{1D400}-\u{1D7FF}\uFF01-\uFF5E\u2460-\u24FF\u{1F130}-\u{1F189}]/gu;
-const foldStyled = (text) => text
-  .replace(SMALL_CAPS_RE, (c) => SMALL_CAPS[c])
-  .replace(STYLED_RE, (c) => c.normalize('NFKC'));
+const foldWord = (w) => w.replace(/[^\x00-\x7F]/gu, foldChar);
+// Cards also put an arrow between label and value ("🌐 Uꜱᴇʀ ➝ x", "link -> y"):
+// read an arrow right after a leading label word as ':'. Only there, so an arrow
+// inside a value is left alone.
+const ARROW_SEP_RE = /^([^\p{L}\p{N}]*[\p{L}][\p{L}\s-]{0,24}?)\s*(?:->|=>|[\u2190-\u21FF\u2794-\u27BF\u27F5-\u27FF\u2B95\u25B6\u25BA»])\uFE0F?\s*/u;
+const arrowToColon = (line) => line.replace(ARROW_SEP_RE, '$1: ');
+// "├● 🔐 ᴩᴀѕѕ : x" → "├● 🔐 pass : x": each word that ends at a ':' or '='.
+const foldStyled = (text) => arrowToColon(text).replace(/([^\s:=|,]+)(\s*[:=])/gu, (_, word, sep) => foldWord(word) + sep);
 
 const normalizeMac = (mac) => mac.toUpperCase();
 
@@ -61,7 +85,7 @@ const BARE_HOST_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]*(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?
 // an emoji is not whitespace, so a `^\s*` anchor silently failed the whole
 // block. Skipping any run of non-letter/non-digit characters absorbs emoji,
 // variation selectors, bullets and dashes without touching the label itself.
-const SERVER_LABEL_RE = /^[^\p{L}\p{N}]*(?:host|server|portal|real[\s-]*url|url|dns|domain|line)\s*[:=]\s*(.+?)\s*$/iu;
+const SERVER_LABEL_RE = /^[^\p{L}\p{N}]*(?:host|server|portal|real[\s-]*url|url|link|dns|domain|line)\s*[:=]\s*(.+?)\s*$/iu;
 
 // A standalone `Port: 2095` line. These dumps split the authority across two
 // lines, and before this the port was simply dropped — the block parsed
@@ -107,6 +131,23 @@ const extractLabeledServer = (line) => {
 };
 // user:pass — anything non-whitespace/non-colon as user, anything non-whitespace as pass.
 const COLON_CREDS_RE = /^([^\s:]+):(\S+)$/;
+// user@pass, for lists that use @ instead (no colon anywhere on the line).
+const AT_CREDS_RE = /^([^\s:@]+)@([^\s:@]+)$/;
+// `Status:Active`, `Max:2`, `Exp:2027-01-01` — card metadata, not an account.
+const METADATA_KEY_RE = /^(?:status|state|exp(?:ire[sd]?|iry|iration)?|exp_?date|max(?:_?conn(?:ection)?s?)?|active(?:_?conn(?:ection)?s?)?|conn(?:ection)?s?|created|trial|is_?trial|port|host|server|url|portal|dns|mac|user(?:name)?|pass(?:word)?|tz|timezone|country|message|msg|login|account|plan|package|panel|date|time|m3u|epg|real|type|output|format|categor(?:y|ies)|channels?|vod|series|movies?|price|days?|left|remaining|notes?|telegram|whatsapp|contact|support|channel|group|bot|by)$/i;
+
+// A bare account line: `user:pass` or `user@pass` and nothing else. The server
+// comes from the Default server field or the last URL line above it.
+const extractBarePair = (line) => {
+  const m = line.match(COLON_CREDS_RE) || (line.includes(':') ? null : line.match(AT_CREDS_RE));
+  if (!m) return null;
+  const [, username, password] = m;
+  if (METADATA_KEY_RE.test(username)) return null;
+  if (/^[@#]/.test(password)) return null; // `Telegram:@handle`
+  // `host.tld:8080` is a server, not an account.
+  if (username.includes('.') && /^\d{1,5}$/.test(password)) return null;
+  return { username, password };
+};
 
 // Compact columnar format: `host[:port]   user:pass   <trailing metadata>`.
 // Columns are separated by runs of 2+ whitespace or tabs.
@@ -310,6 +351,31 @@ export const parseBulkSources = (rawText, options = {}) => {
       }
     }
 
+    // Priority 2.5: a bare `user:pass` / `user@pass` line, bound to the server
+    // context (Default server field, or the last URL line). Lists often give
+    // the server once and then one account per line.
+    if (urlsInLine.length === 0 && macsInLine.length === 0 && !userPass) {
+      const pair = extractBarePair(line);
+      if (pair) {
+        if (!currentServer || credsBeforeServer) {
+          pendingCreds.push({ ...pair, line: index + 1, text: originalLine });
+          return;
+        }
+        addXtream(currentServer, pair.username, pair.password, originalLine);
+        return;
+      }
+      // `pro166178172   @ 0660:ebaf…`: an account with " @ " pasted into the
+      // middle of it. Say so rather than skipping it silently.
+      if (/\S\s+@\s+\S/.test(line) && extractBarePair(line.replace(/\s+@\s+/, ''))) {
+        errors.push({
+          line: index + 1,
+          text: originalLine,
+          reason: 'Looks like an account with " @ " pasted into the middle of it, so it was skipped. If it is one, remove the spaces and the @.',
+        });
+        return;
+      }
+    }
+
     // Priority 3: labeled Username/Password — binds to current or inline server.
     // Pairs can span multiple lines: `Username: X\n<metadata>\nPassword: Y`.
     if (userPass && (userPass.username || userPass.password)) {
@@ -388,7 +454,7 @@ export const parseBulkSources = (rawText, options = {}) => {
     errors.push({
       line,
       text,
-      reason: 'Username/Password found without a server URL — add a "Server: http://..." line or set a default portal',
+      reason: 'Username/Password found without a server URL — put the server in the Default server field, or add a "Server: http://..." line',
     });
   });
 

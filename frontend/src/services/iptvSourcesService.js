@@ -152,6 +152,34 @@ class IPTVSourcesService {
    * @returns {Promise<Object>} Updated account info
    */
   /**
+   * Refreshes run on the server as a job (backend/services/sourceRefreshJobs.js):
+   * starting one returns at once, and the run keeps going if the page closes.
+   * @param {{ mode: 'all'|'channels'|'movies'|'series', sourceIds?: number[], scope?: string }} opts
+   * @returns {Promise<{ run: object, alreadyRunning: boolean }>}
+   */
+  async startRefreshJob({ mode, sourceIds, scope }) {
+    const response = await apiClient.post('/source-refresh', { mode, sourceIds, scope });
+    return response.data;
+  }
+
+  /** @returns {Promise<{ running: object|null, runs: object[] }>} */
+  async getRefreshJobStatus() {
+    const response = await apiClient.get('/source-refresh/status');
+    return response.data;
+  }
+
+  /** Per-account outcomes of one run: { [sourceId]: { status, error?, ms } } */
+  async getRefreshJobResults(runId) {
+    const response = await apiClient.get(`/source-refresh/${runId}/results`);
+    return response.data.results || {};
+  }
+
+  async cancelRefreshJob(runId) {
+    const response = await apiClient.post(`/source-refresh/${runId}/cancel`);
+    return response.data;
+  }
+
+  /**
    * Refresh VOD catalog only (no channels) for one source.
    * @param {number} sourceId
    * @param {{ kind?: 'movies'|'series'|'all', signal?: AbortSignal }} opts
@@ -233,6 +261,71 @@ class IPTVSourcesService {
       throw error;
     }
   }
+
+  /**
+   * Read-only look at a pasted account before adding it. Nothing is saved.
+   * part 'info': status, expiry, connections (fast); `channelsPending` means an
+   * Xtream channel count can be fetched with part 'channels' (slow: whole list).
+   * @param {{type:string, server:string, username?:string, password?:string, mac?:string}} entry
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ok:boolean, status:string, expDate:number|null, isTrial?:boolean,
+   *   activeConnections?:number|null, maxConnections?:number|null, channels?:number|null, error?:string}>}
+   */
+  /**
+   * Add IPTV Source's Decode: peel base64 / URL / hex layers and decrypt any
+   * paste.sh link in `text`. Returns { steps: [{kind, text}], text, pastes: [{url, ok, text|error}] }.
+   */
+  async decodeText(text) {
+    const response = await apiClient.post('/tools/decode', { text });
+    return response.data;
+  }
+
+  async checkAccount(entry, signal, part = 'info', { onProgress } = {}) {
+    const { type, server, username, password, mac, streamPick } = entry;
+    const body = { type, server, username, password, mac, part, streamPick };
+    if (part === 'stream' && onProgress) return checkWithProgress(body, signal, onProgress);
+    const response = await apiClient.post('/iptv/check-account', body, { signal });
+    return response.data;
+  }
+}
+
+/**
+ * The stream test takes 10-40 s per account, so the backend can answer as
+ * newline-delimited JSON: a {progress} line as each channel finishes, then
+ * {result} (routes/accountCheck.js). fetch, not axios, to read it as it comes.
+ */
+async function checkWithProgress(body, signal, onProgress) {
+  const token = localStorage.getItem('auth_token');
+  const res = await fetch('/api/iptv/check-account', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ ...body, progress: true }),
+    signal,
+  });
+  if (!res.ok || !res.body) throw new Error(`check failed: HTTP ${res.status}`);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  let result = null;
+  const take = (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.progress) onProgress(msg.progress);
+    if (msg.result) result = msg.result;
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) pending += decoder.decode(value, { stream: true });
+    let nl;
+    while ((nl = pending.indexOf('\n')) >= 0) {
+      take(pending.slice(0, nl));
+      pending = pending.slice(nl + 1);
+    }
+    if (done) break;
+  }
+  take(pending);
+  if (!result) throw new Error('check ended without a result');
+  return result;
 }
 
 export default new IPTVSourcesService();

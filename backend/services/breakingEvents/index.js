@@ -762,7 +762,10 @@ let warmerStarted = false;
 
 async function warmMatchCache() {
   try {
-    const u = await pg.query('SELECT DISTINCT user_id FROM iptv_channels_search WHERE user_id IS NOT NULL LIMIT 5');
+    // Users with channels, from the sources table: the same answer as DISTINCT over the
+    // 2.8M-row iptv_channels_search, which read all 1.7 GB each time (830 s of disk on
+    // 2026-10-29, 50 runs, many timing out).
+    const u = await pg.query('SELECT DISTINCT user_id FROM iptv_sources WHERE user_id IS NOT NULL LIMIT 5');
     const t = Date.now();
     for (const row of u.rows) {
       // Reuse the exact match path so we warm precisely the pages it reads.
@@ -778,8 +781,12 @@ async function warmMatchCache() {
 function startMatchWarmer() {
   if (warmerStarted) return;
   warmerStarted = true;
-  setTimeout(() => { warmMatchCache(); }, 30 * 1000);          // ~30s after boot
-  setInterval(() => { warmMatchCache(); }, 10 * 60 * 1000);    // every 10 min
+  // Each warm reads ~12 s of channel pages. Not 30 s after boot: every nodemon restart
+  // (each backend save) set one off. Every 30 min keeps the pages warm enough.
+  // Skips its turn while a heavy job runs (postgresService.withHeavyWork).
+  const warm = () => pg.withHeavyWork('match warmer', warmMatchCache, { wait: false }).catch(() => {});
+  setTimeout(warm, 5 * 60 * 1000);      // 5 min after boot
+  setInterval(warm, 30 * 60 * 1000);    // every 30 min
   logger.info('[BreakingEvents] match-index warmer scheduled');
 }
 

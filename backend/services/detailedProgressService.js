@@ -2,6 +2,7 @@
  * Detailed Progress Service
  * Manages detailed step-by-step progress updates with session management
  */
+const { toDbChannel } = require('../utils/channelRows');
 const logger = require('../config/logger');
 const sessionStorage = require('../utils/session');
 const { broadcastSSEUpdate } = require('../utils/sseUtils');
@@ -353,36 +354,13 @@ async function processChannels(sessionId, channels, userId = null, options = {})
     categories: categoriesArray
   }, sessionId);
   
-  // Continue with EPG loading (rest of function remains the same)
+  // Progress steps only. These used to wait 0.5 s each and then build 24 fake
+  // programmes per channel into the session (730 ms of main-thread work and
+  // ~72 MB for a 10,000-channel account) that nothing ever read.
   sendProgressUpdate(sessionId, 'loading_epg', 55, 'Loading EPG data sources');
-  await delay(500);
   sendProgressUpdate(sessionId, 'processing_epg', 70, 'Processing EPG data');
-  await delay(500);
   sendProgressUpdate(sessionId, 'matching_epg', 85, 'Matching channels with EPG data');
   
-  // Add EPG data
-  try {
-    if (channels.length <= 10000) {
-      sessionStorage.updateSession(sessionId, {
-        data: {
-          epg: generateTestEpg(channels)
-        }
-      });
-      logger.debug(`Added test EPG data for ${channels.length} channels to session ${sessionId}`);
-    } else {
-      // For large datasets, generate EPG only for the first 1000 channels
-      const sampleChannels = channels.slice(0, 1000);
-      sessionStorage.updateSession(sessionId, {
-        data: {
-          epg: generateTestEpg(sampleChannels),
-          partialEpg: true
-        }
-      });
-      logger.debug(`Added partial test EPG data for 1000/${channels.length} channels to session ${sessionId}`);
-    }
-  } catch (epgError) {
-    logger.error(`Error updating session with EPG data: ${epgError.message}`);
-  }
   
   // Finalizing (95-100%)
   sendProgressUpdate(sessionId, 'finalizing', 95, 'Optimizing data and finalizing');
@@ -419,6 +397,7 @@ async function processChannels(sessionId, channels, userId = null, options = {})
   }
   
   // Save channels to database for persistence
+  let savedSourceId = null;
   try {
     if (channels && channels.length > 0) {
       logger.info(`Saving ${channels.length} channels to database for persistence${userId ? ` (user ${userId})` : ''}`);
@@ -477,32 +456,24 @@ async function processChannels(sessionId, channels, userId = null, options = {})
       // Save source
       const savedSource = await iptvDatabaseService.saveSource(sourceInfo);
       const sourceId = savedSource.id || savedSource; // Handle both object and ID return types
+      savedSourceId = sourceId;
       logger.info(`Source saved with ID: ${sourceId}`);
 
       // Transform and save channels with source metadata
-      const dbChannels = channels.map(ch => ({
-        id: ch.tvgId || ch.id || ch.name,
-        name: ch.name,
-        logo: ch.tvgLogo || ch.logo || '',
-        url: ch.url,
-        group_title: ch.groupTitle || ch.group?.title || ch.group_title || '',
-        tvg_id: ch.epgChannelId || ch.tvgId || '',
-        tvg_name: ch.name,
-        categories: ch.categories || [],
-        // Add source metadata for multiview
-        source_type: sourceInfo.type,
-        source_url: sourceInfo.url,
-        source_username: sourceInfo.username || null,
-        source_password: sourceInfo.password || null,
-        source_mac: sourceInfo.mac_address || null
-      }));
+      const dbChannels = channels.map(ch => toDbChannel(ch, sourceInfo));
 
       // Pass an onProgress callback so the SSE pipe can update the
       // BulkAdd modal's "Saving to database…" row in real time.
       // Without this the row sits at "97% · Still working on saving
       // to database" for 5+ minutes with nothing on the wire — the
       // user had no way to tell working from frozen.
+      let persistPct = 97;
       await iptvDatabaseService.saveChannels(sourceId, dbChannels, {
+        // Queued behind another account's save, and the search-index and
+        // name-index steps after the COPY: minutes with no row count, each
+        // repeated every ~10 s with the elapsed time so the UI's stall
+        // detector (unchanged message for 60 s) sees it is still moving.
+        onStatus: (message) => sendProgressUpdate(sessionId, 'persisting', persistPct, message),
         onProgress: ({ saved, total }) => {
           // The progress band 97→99% is reserved for the INSERT loop.
           // We map saved/total into that 2-point window so the
@@ -511,6 +482,7 @@ async function processChannels(sessionId, channels, userId = null, options = {})
           // concrete numbers ("4,200 / 8,238 channels saved (51%)").
           const innerPct = total > 0 ? Math.floor((saved / total) * 100) : 0;
           const outerPct = 97 + Math.floor((innerPct / 100) * 2); // 97..99
+          persistPct = outerPct;
           sendProgressUpdate(
             sessionId,
             'persisting',
@@ -542,7 +514,18 @@ async function processChannels(sessionId, channels, userId = null, options = {})
     }
   } catch (dbError) {
     logger.error(`Error saving to database: ${dbError.message}`, { stack: dbError.stack });
-    // Don't fail the whole process if database save fails
+    // Not 'complete': the channels never reached the database. Reporting it
+    // complete is how account 733 was shown Done with nothing in it (2026-10-27).
+    const message = `Saving channels failed: ${dbError.message}`;
+    if (savedSourceId) {
+      try {
+        await iptvDatabaseService.markSourceSaveFailed(savedSourceId, message);
+      } catch (markError) {
+        logger.warn(`Could not record the failed save on source ${savedSourceId}: ${markError.message}`);
+      }
+    }
+    broadcastSSEUpdate({ type: 'error', message, timestamp: new Date().toISOString(), sessionId }, sessionId);
+    return;
   }
 
   // Send completion event with more detailed info (no stream diagnostics)
@@ -649,41 +632,6 @@ const generateTestChannels = (count) => {
   });
 };
 
-/**
- * Generate test EPG data for development
- * @param {Array} channels - List of channels to generate EPG for
- * @returns {Object} EPG data object
- */
-const generateTestEpg = (channels) => {
-  if (!channels || channels.length === 0) return {};
-  
-  const now = new Date();
-  const programs = {};
-  
-  channels.forEach(channel => {
-    const channelPrograms = [];
-    for (let i = 0; i < 24; i++) {
-      const startTime = new Date(now);
-      startTime.setHours(now.getHours() + i);
-      
-      const endTime = new Date(startTime);
-      endTime.setHours(startTime.getHours() + 1);
-      
-      channelPrograms.push({
-        title: `Program ${i + 1} on ${channel.name}`,
-        start: startTime.toISOString(),
-        end: endTime.toISOString(),
-        description: `Test program description for hour ${i}`
-      });
-    }
-    programs[channel.tvgId] = channelPrograms;
-  });
-  
-  return {
-    lastUpdated: now.toISOString(),
-    programs
-  };
-};
 
 /**
  * Fetch a URL with progress updates
@@ -849,5 +797,6 @@ function generateChannelId(name, count) {
 }
 
 module.exports = {
-  processWithDetailedUpdates
+  processWithDetailedUpdates,
+  _test: { processChannels }
 };
