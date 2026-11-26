@@ -23,94 +23,21 @@ import { ensureFontsLoaded } from '../MultiView/slateFonts';
 import { addToMultiview, getMultiviewStreams } from '../../utils/multiviewManager';
 import { addAuthToStreamUrl } from '../../utils/streamAuth';
 import { streamBase } from '../../utils/streamBase';
+import {
+  MIN, STEP_MIN, SPAN_MIN, ROWS, MAX_REMOUNT_CYCLES, PROBE_CONCURRENCY, PLAYBACK_KEY, VOLUME_KEY,
+  PLAYBACK, REASONS, t, fmt, floorTo, hostOf, feedKey, auth, programAt, nextAfter, findGuideChannel, readingOf
+} from './watchUtils';
+import { Icon, I } from './WatchIcons';
+import useLineup from './useLineup';
+import useWatchKeys from './useWatchKeys';
+import StageControls from './StageControls';
+import ProgramInfo from './ProgramInfo';
+import FeedsPopover from './FeedsPopover';
+import PlaybackMenu from './PlaybackMenu';
+import GuideStrip from './GuideStrip';
 import './WatchPage.css';
 
-const MIN = 60 * 1000;
-const SPAN_MIN = 150;
-const STEP_MIN = 30;
-const ROWS = 5;
-const MAX_REMOUNT_CYCLES = 2;
-const PROBE_CONCURRENCY = 2;
-const REFRESH_MS = 5 * MIN;
-const PLAYBACK_KEY = 'watch.playback';
-const VOLUME_KEY = 'watch.volume';
-
-const PLAYBACK = [
-  { id: 'mpegts-player', label: 'TS', hint: 'Default. Plays the raw stream' },
-  { id: 'hls-player', label: 'HLS', hint: 'For feeds that only offer HLS' },
-  { id: 'hls-stream', label: 'HLS remux', hint: 'Remuxed by the server; steadier on bad feeds' },
-  { id: 'test-video', label: 'Test video', hint: 'Checks the player itself' }
-];
-
-// Why the player gave up on a feed, in words.
-const REASONS = {
-  no_play_timeout: 'never started',
-  stale: 'stopped sending video',
-  timeout_exhausted: 'kept dropping',
-  buffer_drained: 'ran out of video'
-};
-
-const t = (d) => new Date(d).getTime();
-const fmt = (d) => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-const fmtTick = (d) => new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
-const floorTo = (ms, step) => Math.floor(ms / (step * MIN)) * step * MIN;
-const hostOf = (s) => String(s || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-const feedKey = (f) => `${f?.sourceId}|${f?.id}`;
-const norm = (s) => String(s || '').toLowerCase()
-  .replace(/\b(hd|fhd|uhd|4k|sd|us|usa|channel|network|tv)\b/g, '')
-  .replace(/[^a-z0-9]/g, '');
-const auth = () => ({ headers: { Authorization: `Bearer ${getToken()}` } });
-const programAt = (list, at) => list.find(p => t(p.start) <= at && t(p.stop) > at) || null;
-const nextAfter = (list, p, at) => (p ? list.find(x => t(x.start) >= t(p.stop)) : list.find(x => t(x.start) > at)) || null;
-
-/** The guide channel this stream belongs to: an exact key from the guide, else its tvg-id, else its name. */
-function findGuideChannel(channels, sel) {
-  if (!sel || !channels.length) return null;
-  if (sel.guideKey) {
-    const hit = channels.find(c => c.key === sel.guideKey);
-    if (hit) return hit;
-  }
-  const tvg = String(sel.tvgId || '').toLowerCase();
-  if (tvg) {
-    const hit = channels.find(c => c.epgChannelId.toLowerCase() === tvg);
-    if (hit) return hit;
-  }
-  const n = norm(sel.name);
-  return n ? channels.find(c => norm(c.name) === n) || null : null;
-}
-
-function readingOf(q) {
-  if (!q || q.status === 'testing') return null;
-  if (q.status !== 'passed') return null;
-  const kbps = q.videoKbps;
-  return [
-    q.resolution && q.resolution !== 'unknown' ? q.resolution : (q.height ? `${q.height}p` : null),
-    q.fps ? `${q.fps % 1 === 0 ? q.fps : q.fps.toFixed(2)} fps` : null,
-    kbps ? (kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${kbps} kbps`) : null,
-    q.speed != null ? `${q.speed.toFixed(1)}× speed` : null
-  ].filter(Boolean).join(' · ');
-}
-
-const Icon = ({ d, className = 'wp-i' }) => (
-  <svg className={className} viewBox="0 0 24 24" aria-hidden="true">{d}</svg>
-);
-const I = {
-  back: <path d="M19 12H5m6-6-6 6 6 6" />,
-  plus: <path d="M12 5v14M5 12h14" />,
-  ext: <><path d="M14 4h6v6" /><path d="M20 4 10 14" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></>,
-  sliders: <><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></>,
-  down: <path d="m6 9 6 6 6-6" />,
-  check: <path d="m5 12 5 5 9-10" />,
-  pause: <><path d="M8 5v14" /><path d="M16 5v14" /></>,
-  pip: <><rect x="3" y="5" width="18" height="14" rx="2" /><rect x="12" y="11" width="7" height="6" rx="1" /></>,
-  play: <path d="M7 5v14l12-7z" />,
-  vol: <><path d="M4 9v6h4l5 4V5L8 9z" /><path d="M16.5 8.5a5 5 0 0 1 0 7" /></>,
-  mute: <><path d="M4 9v6h4l5 4V5L8 9z" /><path d="m17 9 4 6M21 9l-4 6" /></>,
-  full: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
-  guide: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 10h18" /></>,
-  warn: <><path d="M12 4 2.5 20h19z" /><path d="M12 10v4M12 17h.01" /></>,
-  x: <path d="M6 6l12 12M18 6 6 18" />
-};
+// Constants, helpers (watchUtils.js) and icons (WatchIcons.jsx) live next to this file.
 
 export default function WatchPage({
   sessionId,
@@ -124,28 +51,8 @@ export default function WatchPage({
   onPipChange,
   onShow
 }) {
-  const [lineup, setLineup] = useState(null);          // { channels, programs, guideUpdatedAt }
-  const [lineupError, setLineupError] = useState(null);
-  const [now, setNow] = useState(Date.now());
-
   useEffect(() => { ensureFontsLoaded(); }, []);
-  const loadLineup = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/guide/lineup?hours=3', auth());
-      const body = await resp.json();
-      if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
-      setLineup({ channels: body.channels || [], programs: body.programs || {}, guideUpdatedAt: body.guideUpdatedAt });
-      setLineupError(null);
-    } catch (err) {
-      setLineupError(err.message);
-    }
-  }, []);
-  useEffect(() => {
-    loadLineup();
-    const r = setInterval(() => { if (!document.hidden) loadLineup(); }, REFRESH_MS);
-    const c = setInterval(() => setNow(Date.now()), 30000);
-    return () => { clearInterval(r); clearInterval(c); };
-  }, [loadLineup]);
+  const { lineup, lineupError, now, loadLineup } = useLineup();
 
   const channels = useMemo(() => lineup?.channels || [], [lineup]);
   const listOf = useCallback((c) => (c && lineup?.programs[c.key]) || [], [lineup]);
@@ -441,37 +348,7 @@ export default function WatchPage({
   // ---------- keys ----------
   const keyState = useRef({});
   keyState.current = { active, move, tune, hiCh, previewing, flip, feedsOpen, menuOpen, onBack, addToWall, togglePause, toggleMute, togglePip };
-  useEffect(() => {
-    const onKey = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-      const s = keyState.current;
-      if (!s.active) return;
-      switch (e.key) {
-        case 'ArrowDown': s.move(1); break;
-        case 'ArrowUp': s.move(-1); break;
-        case 'Enter': if (s.previewing) s.tune(s.hiCh); else return; break;
-        case 'PageDown': s.flip(1); break;
-        case 'PageUp': s.flip(-1); break;
-        case 'f': case 'F': setFeedsOpen(o => !o); setMenuOpen(false); break;
-        case 'w': case 'W': s.addToWall(); break;
-        case 'g': case 'G': setGuideHidden(h => !h); break;
-        case ' ': s.togglePause(); break;
-        case 'm': case 'M': s.toggleMute(); break;
-        case 'p': case 'P': s.togglePip(); break;
-        case 'Escape':
-          if (s.feedsOpen || s.menuOpen) { setFeedsOpen(false); setMenuOpen(false); setConfirmKey(null); }
-          else if (s.previewing) setHi(null);
-          else if (!document.fullscreenElement) s.onBack?.();
-          break;
-        default: return;
-      }
-      e.preventDefault();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useWatchKeys(keyState, { setFeedsOpen, setMenuOpen, setGuideHidden, setConfirmKey, setHi });
   useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
 
   // ---------- what the info column shows ----------
@@ -571,39 +448,13 @@ export default function WatchPage({
             {tuning && (
               <div className="wp-tuning" role="status"><div><b>{tuning.number}</b><span>Tuning to {tuning.name}…</span></div></div>
             )}
-            <div className={`wp-ctrl ${previewing ? 'pin' : ''}`}>
-              <button type="button" className="wp-btn quiet icon" onClick={togglePause} title={paused ? 'Play (Space)' : 'Pause (Space)'}>
-                <Icon d={paused ? I.play : I.pause} />
-              </button>
-              <button type="button" className="wp-btn quiet icon" onClick={toggleMute} title={muted ? 'Unmute (M)' : 'Mute (M)'}>
-                <Icon d={muted || volume === 0 ? I.mute : I.vol} />
-              </button>
-              <input type="range" className="wp-vol" min="0" max="1" step="0.05" aria-label="Volume"
-                value={muted ? 0 : volume} onChange={(e) => changeVolume(parseFloat(e.target.value))}
-                style={{ '--v': `${(muted ? 0 : volume) * 100}%` }} />
-              <span className="wp-ctrl-t">
-                {!playing && !gaveUp ? 'Connecting…' : playingNow && (
-                  <>
-                    <span className="lbl">{previewing ? `Playing on ${playingNum || playingName}` : 'Now'}</span>
-                    <b>{playingNow.title}</b>
-                    <span className="left num">{playingLeft} min left</span>
-                  </>
-                )}
-              </span>
-              <span className="wp-sp" />
-              <button type="button" className="wp-btn quiet icon" onClick={() => setGuideHidden(h => !h)} title={guideHidden ? 'Show guide (G)' : 'Hide guide (G)'}>
-                <Icon d={I.guide} />
-              </button>
-              {pipSupported && (
-                <button type="button" className={`wp-btn quiet icon ${pip ? 'on' : ''}`} onClick={togglePip}
-                  title={pip ? 'Bring the video back (P)' : 'Picture-in-picture: keep watching on other pages and sites (P)'}>
-                  <Icon d={I.pip} />
-                </button>
-              )}
-              <button type="button" className="wp-btn quiet icon" onClick={fullscreen} title="Full screen">
-                <Icon d={I.full} />
-              </button>
-            </div>
+            <StageControls
+              previewing={previewing} paused={paused} muted={muted} volume={volume} playing={playing} gaveUp={gaveUp}
+              playingNow={playingNow} playingNum={playingNum} playingName={playingName} playingLeft={playingLeft}
+              guideHidden={guideHidden} pip={pip} pipSupported={pipSupported}
+              togglePause={togglePause} toggleMute={toggleMute} changeVolume={changeVolume}
+              setGuideHidden={setGuideHidden} togglePip={togglePip} fullscreen={fullscreen}
+            />
           </div>
 
           <aside className="wp-info">
@@ -616,41 +467,11 @@ export default function WatchPage({
                   </button>
                 )}
               </div>
-              <div className="wp-chrow">
-                {(subject?.logo || selectedChannel.logo) && (
-                  <img className={`wp-logo ${subject?.logoDarkInk ? 'ink' : ''}`} src={subject?.logo || selectedChannel.logo} alt="" />
-                )}
-                <span className="nm"><b>{subject?.number ? `${subject.number} · ` : ''}{subject?.name || playingName}</b></span>
-                {subject?.category && <span className="wp-tag">{subject.category}</span>}
-              </div>
-              {onNow ? (
-                <>
-                  <h1>{onNow.title}</h1>
-                  {(onNow.episode || onNow.subTitle) && (
-                    <div className="wp-ep">{[onNow.episode, onNow.subTitle && `“${onNow.subTitle}”`].filter(Boolean).join(' · ')}</div>
-                  )}
-                  <div className="wp-meta num">
-                    {(onNow.isLive) && <span className="wp-live">LIVE</span>}
-                    <span>{fmt(onNow.start)}–{fmt(onNow.stop)}</span>
-                    <span className={`wp-bar ${onNow.isLive ? 'red' : ''}`}><i style={{ width: `${progress}%` }} /></span>
-                    <span className="left">{minsLeft} min left</span>
-                  </div>
-                  {onNow.description
-                    ? <p className="wp-desc">{onNow.description}</p>
-                    : <p className="wp-desc none">No description in the guide.</p>}
-                  {next && <div className="wp-next">Next <b className="num">{fmt(next.start)}</b> · {next.title}{next.subTitle ? ` · “${next.subTitle}”` : ''}</div>}
-                </>
-              ) : (
-                <>
-                  <h1>{subject?.name || playingName}</h1>
-                  <p className="wp-desc none">
-                    {!lineup && !lineupError ? 'Loading the guide…'
-                      : lineupError ? `Couldn't load the guide: ${lineupError}`
-                        : subject ? 'No listings for this channel right now.'
-                          : 'This channel isn’t in your guide yet, so there are no listings to show.'}
-                  </p>
-                </>
-              )}
+              <ProgramInfo
+                subject={subject} selectedChannel={selectedChannel} playingName={playingName}
+                onNow={onNow} next={next} progress={progress} minsLeft={minsLeft}
+                lineup={lineup} lineupError={lineupError}
+              />
               <div className="wp-grow" />
 
               {previewing ? (
@@ -676,69 +497,12 @@ export default function WatchPage({
                       <span className="rt"><kbd>F</kbd><Icon d={I.down} /></span>
                     </button>
                     {feedsOpen && (
-                      <div className="wp-pop wp-feeds" id="wp-feeds" role="dialog" aria-label="Feeds">
-                        <div className="fhead">
-                          <div>
-                            <h2>Feeds for {playingName}</h2>
-                            <span className="sub">{feeds.length} feed{feeds.length === 1 ? '' : 's'}, one per account, best first</span>
-                          </div>
-                          <span className="wp-sp" />
-                          {feeds.length > 1 && (
-                            <button type="button" className="wp-btn sm" onClick={testAll}>{testingAll ? 'Stop' : 'Test all'}</button>
-                          )}
-                          <button type="button" className="wp-btn quiet icon sm" onClick={() => setFeedsOpen(false)} title="Close (Esc)"><Icon d={I.x} /></button>
-                        </div>
-                        <ul className="flist">
-                          {feeds.map((f, i) => {
-                            const key = feedKey(f);
-                            const q = probes[key];
-                            const isOn = i === feedIdx;
-                            const why = failed[key];
-                            const shared = sharesAccount(f);
-                            return (
-                              <li key={key} className={`feed ${isOn ? 'on' : ''} ${why ? 'failed' : ''}`}>
-                                <span className="no num">{i + 1}</span>
-                                <span className="nm">
-                                  <b>{hostOf(f.sourceName) || 'Account'}</b>
-                                  <span>{(f.name || '').trim()}</span>
-                                </span>
-                                <span className="st">
-                                  {isOn ? <span className="ok">{gaveUp ? 'Stopped' : playing ? 'Playing' : 'Connecting'}</span>
-                                    : q?.status === 'testing' ? <><span className="wp-spin" />Reading</>
-                                      : <button type="button" className="wp-btn sm" onClick={() => (shared ? setConfirmKey(key) : playFeed(i))}>Play</button>}
-                                </span>
-                                {why && <span className="msg bad">Didn&rsquo;t play: {why}</span>}
-                                {q && q.status !== 'testing' && (
-                                  <span className={`msg ${q.status === 'passed' ? '' : 'bad'} num`}>
-                                    {q.status === 'passed' ? readingOf(q) : `Test failed: ${q.error || 'no video'}`}
-                                  </span>
-                                )}
-                                {!isOn && !q && (
-                                  <span className="msg faint">
-                                    <button type="button" className="wp-link" onClick={() => (shared ? setConfirmKey(`test:${key}`) : testOne(f))}>Test</button>
-                                    {' '}reads about 5 seconds of this feed
-                                  </span>
-                                )}
-                                {shared && (
-                                  <span className="msg warn"><Icon d={I.warn} className="wp-i sm" />A Multi-View tile is using this account. Many accounts allow one connection, so this may stop that tile.</span>
-                                )}
-                                {(confirmKey === key || confirmKey === `test:${key}`) && (
-                                  <span className="confirm">
-                                    <button type="button" className="wp-btn sm primary" onClick={() => {
-                                      setConfirmKey(null);
-                                      if (confirmKey === key) playFeed(i); else testOne(f);
-                                    }}>{confirmKey === key ? 'Switch anyway' : 'Test anyway'}</button>
-                                    <button type="button" className="wp-btn sm" onClick={() => setConfirmKey(null)}>Cancel</button>
-                                  </span>
-                                )}
-                              </li>
-                            );
-                          })}
-                        </ul>
-                        {feeds.length > 1 && (
-                          <div className="ffoot">Test all skips the playing feed and accounts a Multi-View tile is using.</div>
-                        )}
-                      </div>
+                      <FeedsPopover
+                        playingName={playingName} feeds={feeds} feedIdx={feedIdx} failed={failed} probes={probes}
+                        gaveUp={gaveUp} playing={playing} testingAll={testingAll} testAll={testAll} testOne={testOne}
+                        sharesAccount={sharesAccount} confirmKey={confirmKey} setConfirmKey={setConfirmKey}
+                        playFeed={playFeed} setFeedsOpen={setFeedsOpen}
+                      />
                     )}
                   </div>
                   <div className="wp-actions">
@@ -748,24 +512,10 @@ export default function WatchPage({
                     <button type="button" className="wp-btn" onClick={openInVlc} title="Copy a link VLC can open">
                       <Icon d={I.ext} />Open in VLC
                     </button>
-                    <div className="wp-menuwrap">
-                      <button type="button" className="wp-btn full" aria-haspopup="menu" aria-expanded={menuOpen}
-                        onClick={() => { setMenuOpen(o => !o); setFeedsOpen(false); }}>
-                        <Icon d={I.sliders} />Playback · {pbLabel}<Icon d={I.down} className="wp-i sm end" />
-                      </button>
-                      {menuOpen && (
-                        <div className="wp-pop wp-menu" role="menu">
-                          <div className="mh">Player</div>
-                          {PLAYBACK.map(p => (
-                            <button key={p.id} type="button" role="menuitemradio" aria-checked={playback === p.id}
-                              onClick={() => { setPlayback(p.id); setMenuOpen(false); playFeed(feedIdx); }}>
-                              <Icon d={I.check} className="wp-i ck" />
-                              <span>{p.label}<small>{p.hint}</small></span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <PlaybackMenu
+                      menuOpen={menuOpen} setMenuOpen={setMenuOpen} setFeedsOpen={setFeedsOpen} pbLabel={pbLabel}
+                      playback={playback} setPlayback={setPlayback} playFeed={playFeed} feedIdx={feedIdx}
+                    />
                   </div>
                 </>
               )}
@@ -774,66 +524,12 @@ export default function WatchPage({
         </section>
 
         {!guideHidden && (
-          <section className="wp-guide" aria-label="What else is on">
-            <div className="wp-ghead">
-              <span className="lbl">
-                {new Date(now).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}
-                {channels.length > 0 && <span className="faint num"> · {cursor + 1} of {channels.length}</span>}
-              </span>
-              <div className="wp-ticks">
-                {ticks.map(tk => <span key={tk} className="num" style={{ left: `${pct(tk)}%` }}>{fmtTick(tk)}</span>)}
-              </div>
-            </div>
-            <div className="wp-gbody" ref={stripRef}>
-              {!lineup && !lineupError && Array.from({ length: ROWS }, (_, i) => <div key={i} className="wp-row skel"><span /><span /></div>)}
-              {lineupError && <div className="wp-gmsg">Couldn&rsquo;t load the guide: {lineupError} <button type="button" className="wp-link" onClick={loadLineup}>Try again</button></div>}
-              {rows.map((c, i) => {
-                const ri = first + i;
-                const isPlaying = ri === playingIdx;
-                const isHi = ri === cursor;
-                const list = listOf(c).filter(p => t(p.stop) > winStart && t(p.start) < winEnd);
-                return (
-                  <div key={c.key} className={`wp-row ${isHi ? 'hi' : ''} ${isPlaying ? 'playing' : ''}`}>
-                    <button type="button" className="wp-chl" onClick={() => (isHi ? tune(c) : setHi(ri === playingIdx ? null : ri))}
-                      onDoubleClick={() => tune(c)} title={isPlaying ? `${c.name} (playing)` : `Preview ${c.name}; click again to tune`}>
-                      <span className="n num">{c.number}</span>
-                      {c.logo ? <img className={`wp-logo ${c.logoDarkInk ? 'ink' : ''}`} src={c.logo} alt="" /> : <span className="wp-logo" />}
-                      <span className="nm">
-                        <b>{c.name}</b>
-                        {isPlaying && <small><span className="wp-dot" aria-hidden="true" />Watching</small>}
-                      </span>
-                    </button>
-                    <div className="wp-lane">
-                      {list.length === 0 && <div className="wp-cell none" style={{ left: 0, width: '100%' }}><b>No listings</b></div>}
-                      {list.map(p => {
-                        const l = pct(t(p.start)), r = pct(t(p.stop));
-                        const on = t(p.start) <= now && t(p.stop) > now;
-                        return (
-                          <button type="button" key={p.start} className={`wp-cell ${on ? 'now' : ''} ${t(p.stop) <= now ? 'past' : ''} ${on && isHi ? 'f' : ''}`}
-                            style={{ left: `calc(${l}% + 3px)`, width: `calc(${r - l}% - 6px)` }}
-                            onClick={() => (isHi ? (on ? tune(c) : null) : setHi(ri === playingIdx ? null : ri))}
-                            onDoubleClick={() => tune(c)}>
-                            <b>
-                              {on && isPlaying && <span className="wp-dot" aria-hidden="true" />}
-                              {on && p.isLive && <span className="wp-live">LIVE</span>}
-                              <span className="tt">{p.title}</span>
-                              {p.episode && <span className="ep">{p.episode}</span>}
-                            </b>
-                            <span className="tm num">{t(p.start) < winStart ? '← ' : ''}{fmt(p.start).replace(/\s?[AP]M$/i, '')}–{fmt(p.stop).replace(/\s?[AP]M$/i, '')}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-              {now >= winStart && now < winEnd && rows.length > 0 && (
-                <div className="wp-nowline" style={{ left: `calc(var(--wp-label) + (100% - var(--wp-label)) * ${pct(now) / 100})` }}>
-                  <span className="num">{fmt(now).replace(/\s?[AP]M$/i, '')}</span>
-                </div>
-              )}
-            </div>
-          </section>
+          <GuideStrip
+            now={now} channels={channels} cursor={cursor} ticks={ticks} pct={pct} stripRef={stripRef}
+            lineup={lineup} lineupError={lineupError} loadLineup={loadLineup}
+            rows={rows} first={first} playingIdx={playingIdx} listOf={listOf}
+            winStart={winStart} winEnd={winEnd} tune={tune} setHi={setHi}
+          />
         )}
 
         <footer className="wp-hints">

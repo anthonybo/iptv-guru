@@ -1,7 +1,23 @@
-const fetch = require('node-fetch');
 const logger = require('../config/logger');
 const postgresService = require('./postgresService');
 const featureFlags = require('./featureFlags');
+const {
+  normTitle,
+  sameTitleKeys,
+  linkSameTitle,
+  markFailed,
+  cleanProviderTitle,
+  pickBestImdbHit,
+  stripHtml,
+  parseRuntimeSecs,
+  parseYear,
+} = require('./tmdb/titles');
+const {
+  searchImdbSuggest,
+  fetchCinemeta,
+  fetchTvmazeCast,
+  fetchCinemetaSeriesEpisodes,
+} = require('./tmdb/http');
 
 /**
  * vodEnrichmentService (file kept as tmdbEnrichmentService.js for
@@ -48,23 +64,15 @@ const featureFlags = require('./featureFlags');
  * want outbound calls.
  */
 
-const IMDB_SUGGEST_BASE = 'https://v3.sg.media-imdb.com/suggestion';
-const CINEMETA_BASE = 'https://v3-cinemeta.strem.io/meta';
-const TVMAZE_LOOKUP_URL = 'https://api.tvmaze.com/lookup/shows';
-const TVMAZE_SHOWS_URL = 'https://api.tvmaze.com/shows';
-const THROTTLE_MS = 500;
 const BATCH_PER_TICK = 50;
 const TICK_INTERVAL_MS = 30 * 1000;
 const IDLE_INTERVAL_MS = 5 * 60 * 1000;
-const RATE_LIMIT_BACKOFF_MS = 60 * 1000;
 const DISABLED = process.env.VOD_ENRICHMENT_DISABLED === '1';
 
 let workerStarted = false;
 let lastTickAt = 0;
 const inMemoryMovieCache = new Map(); // (title_norm,year) → movie_id|null
 const inMemorySeriesCache = new Map();
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ─── User-operation pause mechanism ───────────────────────────────
 //
@@ -98,257 +106,6 @@ function isPaused() {
   // The feature flag is a runtime kill switch (e.g. while reindexing the
   // 1.5M-row movie_streams table) that survives across ticks.
   return pauseHoldCount > 0 || featureFlags.isEnabled('pause_vod_enrichment', false);
-}
-
-let lastApiCallAt = 0;
-async function throttleGate() {
-  const elapsed = Date.now() - lastApiCallAt;
-  if (elapsed < THROTTLE_MS) await sleep(THROTTLE_MS - elapsed);
-  lastApiCallAt = Date.now();
-}
-
-async function getJson(url, { timeoutMs = 15000 } = {}) {
-  await throttleGate();
-  const resp = await fetch(url, {
-    method: 'GET',
-    headers: {
-      'Accept': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (compatible; iptv-epg-matcher/1.0)'
-    },
-    timeout: timeoutMs
-  });
-  if (resp.status === 429) {
-    const retryAfter = parseInt(resp.headers.get('retry-after') || '60', 10);
-    logger.warn(`[enrich] rate-limited (429); backing off ${retryAfter}s`);
-    await sleep(retryAfter * 1000);
-    return getJson(url, { timeoutMs });
-  }
-  if (resp.status === 404) return null;
-  if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
-  }
-  const text = await resp.text();
-  if (!text) return null;
-  const trimmed = text.trimStart();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    logger.warn(`[enrich] non-JSON body (${text.length}b) from ${url.slice(0, 80)}`);
-    if (/rate limit/i.test(text)) await sleep(RATE_LIMIT_BACKOFF_MS);
-    return null;
-  }
-  try {
-    return JSON.parse(text);
-  } catch (e) {
-    logger.warn(`[enrich] JSON parse failed for ${url.slice(0, 80)}: ${e.message}`);
-    return null;
-  }
-}
-
-// ─── Title hygiene ─────────────────────────────────────────────────
-
-function normTitle(s) {
-  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-}
-
-/**
- * The normalised provider names that are the same film as a matched row: its cleaned
- * title alone and with the year ("lovehard", "lovehard2021"). Matched EXACTLY against
- * other accounts' unmatched rows. The old "LIKE 'love%'" prefix merged different films
- * into one canonical title ("Love" (1972) took "Love Hard", "Love and Monsters"...).
- */
-function sameTitleKeys(titleClean, year) {
-  const t = normTitle(titleClean);
-  if (!t) return [];
-  return year ? [t, `${t}${year}`] : [t];
-}
-const NORM_NAME_SQL = "lower(regexp_replace(provider_name, '[^a-zA-Z0-9]+', '', 'g'))";
-
-/** Give a matched title's canonical id to other accounts' unmatched copies with exactly the same name. */
-async function linkSameTitle(table, idCol, canonId, keys) {
-  if (!keys.length) return 0;
-  const r = await postgresService.query(
-    `UPDATE ${table} SET ${idCol} = $1, updated_at = NOW()
-      WHERE ${idCol} IS NULL AND ${NORM_NAME_SQL} = ANY($2::text[])`, [canonId, keys]);
-  return r.rowCount;
-}
-
-/**
- * No match for this row: remember it on the row and on every unmatched row with exactly
- * the same name, so they leave the worker's queue (and survive a restart).
- */
-async function markFailed(table, idCol, rowId, keys) {
-  await postgresService.query(`UPDATE ${table} SET enrich_failed_at = NOW() WHERE id = $1`, [rowId]);
-  if (keys.length) {
-    await postgresService.query(
-      `UPDATE ${table} SET enrich_failed_at = NOW()
-        WHERE ${idCol} IS NULL AND enrich_failed_at IS NULL AND ${NORM_NAME_SQL} = ANY($1::text[])`, [keys]);
-  }
-}
-
-function cleanProviderTitle(title) {
-  if (!title) return '';
-  let s = String(title);
-  s = s.replace(/^\s*\[[^\]]+\]\s*/g, '');
-  s = s.replace(/\s*\((19|20)\d{2}\)\s*$/, '').replace(/\s+(19|20)\d{2}\s*$/, '');
-  s = s.replace(/\b(4K|UHD|HDR|FHD|HD|SD|1080P|720P|2160P|480P|REMUX|BLURAY)\b/gi, '');
-  s = s.replace(/\s*\([A-Z]{2,3}\)\s*$/i, '');
-  s = s.replace(/\s+-\s+(19|20)\d{2}\s*$/, '');
-  return s.replace(/\s+/g, ' ').trim();
-}
-
-function levenshtein(a, b) {
-  if (a === b) return 0;
-  const m = a.length, n = b.length;
-  if (!m) return n;
-  if (!n) return m;
-  const prev = new Array(n + 1);
-  for (let j = 0; j <= n; j++) prev[j] = j;
-  for (let i = 1; i <= m; i++) {
-    let curr = i;
-    let prevDiag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= n; j++) {
-      const tmp = prev[j];
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      curr = Math.min(prev[j] + 1, prev[j - 1] + 1, prevDiag + cost);
-      prevDiag = tmp;
-      prev[j] = curr;
-    }
-  }
-  return prev[n];
-}
-
-function pickBestImdbHit(hits, expectedTitle, expectedYear, allowedTypes) {
-  if (!hits.length) return null;
-  const target = normTitle(expectedTitle);
-  let best = null;
-  let bestLev = Infinity;
-  let bestScore = Infinity;
-  for (const h of hits) {
-    if (allowedTypes && !allowedTypes.has(h.q)) continue;
-    if (!h.id || !String(h.id).startsWith('tt')) continue;
-    const lev = levenshtein(normTitle(h.l || ''), target);
-    // Year penalty is for RANKING ties between same-titled entries,
-    // not for filtering. Only applied when we have a year to match
-    // against — provider names commonly lack year for series, and
-    // we shouldn't reject every TV match just because we don't have
-    // a year to verify with.
-    const yearPenalty = (expectedYear && h.y)
-      ? Math.abs(expectedYear - h.y) * 30
-      : 0;
-    const score = lev + yearPenalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestLev = lev;
-      best = h;
-    }
-  }
-  // Reject by Levenshtein alone — title fuzz exceeding the threshold
-  // means no year coincidence would rescue it. Threshold scales with
-  // title length: floor of 8 chars for short titles.
-  if (best && bestLev > Math.max(8, target.length * 0.7)) {
-    return null;
-  }
-  return best;
-}
-
-// IMDb suggestion endpoint expects a path of:
-//   /suggestion/<first_char_of_slug>/<slug>.json
-// where slug is the lower-cased title with non-alphanumeric chars
-// replaced by underscores.
-async function searchImdbSuggest(title) {
-  const cleaned = cleanProviderTitle(title);
-  if (!cleaned || cleaned.length < 2) return [];
-  const slug = cleaned.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  if (!slug) return [];
-  const url = `${IMDB_SUGGEST_BASE}/${slug[0]}/${encodeURIComponent(slug)}.json`;
-  try {
-    const data = await getJson(url);
-    return Array.isArray(data?.d) ? data.d : [];
-  } catch (e) {
-    logger.warn(`[enrich] IMDb suggest failed for "${cleaned}": ${e.message}`);
-    return [];
-  }
-}
-
-async function fetchCinemeta(kind, imdbId) {
-  const url = `${CINEMETA_BASE}/${kind}/${encodeURIComponent(imdbId)}.json`;
-  try {
-    const data = await getJson(url, { timeoutMs: 20000 });
-    return data?.meta || null;
-  } catch (e) {
-    logger.warn(`[enrich] Cinemeta ${kind}/${imdbId} failed: ${e.message}`);
-    return null;
-  }
-}
-
-// Fetch full cast (with character names + headshot URLs) from
-// TVMaze for a TV series. Cinemeta only gives us cast names; TVMaze
-// has properly-keyed person records with portraits. Free, no key,
-// covers anything that aired on broadcast/cable/streaming.
-//
-// Returns an array of { name, character, image } objects, max 30
-// entries, in TVMaze's billing order. Empty array if the series
-// isn't in TVMaze (which happens for some non-English imports).
-async function fetchTvmazeCast(imdbId) {
-  if (!imdbId) return [];
-  try {
-    const lookup = await getJson(`${TVMAZE_LOOKUP_URL}?imdb=${encodeURIComponent(imdbId)}`);
-    if (!lookup?.id) return [];
-    const cast = await getJson(`${TVMAZE_SHOWS_URL}/${lookup.id}/cast`);
-    if (!Array.isArray(cast)) return [];
-    return cast
-      .map((c) => ({
-        name: c.person?.name || null,
-        character: c.character?.name || null,
-        image: c.person?.image?.original || c.person?.image?.medium || null
-      }))
-      .filter((c) => c.name)
-      .slice(0, 30);
-  } catch (e) {
-    logger.warn(`[enrich] TVMaze cast lookup for ${imdbId} failed: ${e.message}`);
-    return [];
-  }
-}
-
-// Fetch per-episode metadata from Cinemeta for a series. Cinemeta
-// returns episodes as a `videos` array with season+number+thumbnail+
-// overview — fields the Xtream `get_series_info` endpoint often
-// omits entirely. Used to backfill canonical episode stills after
-// the lazy provider fetch persists the season/episode skeleton.
-async function fetchCinemetaSeriesEpisodes(imdbId) {
-  const meta = await fetchCinemeta('series', imdbId);
-  const videos = Array.isArray(meta?.videos) ? meta.videos : [];
-  return videos
-    .map((v) => ({
-      season: Number(v.season),
-      episode: Number(v.number ?? v.episode),
-      thumbnail: v.thumbnail || null,
-      overview: v.overview || null,
-      title: v.name || v.title || null,
-      released: v.released ? String(v.released).slice(0, 10) : null
-    }))
-    .filter((v) => Number.isFinite(v.season) && Number.isFinite(v.episode));
-}
-
-// Strip HTML out of Cinemeta descriptions (occasionally has <br/>).
-function stripHtml(html) {
-  if (!html) return null;
-  return String(html).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() || null;
-}
-
-// Parse "119 min" → 7140
-function parseRuntimeSecs(s) {
-  if (!s) return null;
-  const m = String(s).match(/(\d+)\s*min/i);
-  return m ? parseInt(m[1], 10) * 60 : null;
-}
-
-function parseYear(s) {
-  if (!s) return null;
-  const m = String(s).match(/(\d{4})/);
-  if (!m) return null;
-  const y = parseInt(m[1], 10);
-  return (y >= 1900 && y <= new Date().getFullYear() + 5) ? y : null;
 }
 
 // ─── Movies ────────────────────────────────────────────────────────

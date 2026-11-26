@@ -193,6 +193,12 @@ it('the names step skips names it already has, without reading their rows', asyn
     await pg.query(`INSERT INTO iptv_channels_search (source_id, channel_id, user_id, name)
                     SELECT $1, 'n' || i, $2, n FROM unnest($3::text[]) WITH ORDINALITY AS t(n, i)`, [NAMES, USER, names]);
     await pg.query('INSERT INTO iptv_channel_names (user_id, name) SELECT $1, n FROM unnest($2::text[]) n', [USER, names.slice(10)]);
+    // Analysed, as the live tables are: with a never-analysed 2,000-row
+    // partition guessed at 1 row, Postgres scanned the user's names per lookup
+    // instead of using the (user_id, name) key, and this failed on planner
+    // guesses about tiny tables rather than on the code (2026-11-25).
+    await pg.query(`ANALYZE iptv_channels_p_${NAMES}`);
+    await pg.query('ANALYZE iptv_channel_names');
     // All-visible, as most of the live table is; another test file's open
     // transaction can hold that back, so retry briefly.
     for (let i = 0; i < 10; i++) {

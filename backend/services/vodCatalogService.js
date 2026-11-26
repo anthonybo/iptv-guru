@@ -16,6 +16,13 @@
  */
 const postgresService = require('./postgresService');
 const logger = require('../config/logger');
+const {
+  ADVISORY_NAMESPACE,
+  advisoryKey,
+  reclaimAbandonedRefresh,
+  startHeartbeat,
+} = require('./vodCatalog/liveness');
+const { KINDS, buildRefreshSql, affectedKeys } = require('./vodCatalog/sql');
 
 // Treat a catalog older than this as stale, so a lazy browse-path check
 // rebuilds it to absorb enrichment drift (rows slowly move from 'pn:'
@@ -36,18 +43,6 @@ const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 // the cheap in-process half; the authoritative guard is the Postgres
 // advisory lock taken in refresh(), which also holds across processes.
 const inFlight = new Set();
-
-// Advisory-lock namespace. pg_try_advisory_lock(key1, key2) takes two int4s,
-// so the namespace goes in key1 and (userId, kind) is packed into key2.
-// Chosen arbitrarily; it only has to not collide with other advisory locks
-// in this database.
-const ADVISORY_NAMESPACE = 0x564f4443 | 0; // 'VODC'
-const KIND_SLOT = { movie: 1, series: 2 };
-// Safe while user ids stay under 2^27 — `<<` in JS operates on int32, and the
-// key must fit Postgres's int4 anyway. Beyond that two users could collide on
-// one lock and serialise each other's rebuilds (correctness is unaffected —
-// they would just take turns), so this is a throughput bound, not a hazard.
-const advisoryKey = (userId, kind) => (userId << 4) | (KIND_SLOT[kind] || 0);
 
 // This aggregate reads ~1.9GB of movie_streams and legitimately takes minutes.
 // How many minutes is dominated by what else is using the disk, not by the
@@ -73,208 +68,6 @@ const REFRESH_TIMEOUT_MS =
 // last. That retry storm is what produced the recurring multi-hour
 // runaway INSERT, not any one slow query.
 const ERROR_BACKOFF_MS = 30 * 60 * 1000;
-
-// How often the rebuilding process proves it is still alive, and how stale
-// that proof must get before another process treats the rebuild as abandoned.
-// The gap is deliberately wide (10 missed beats): a missed heartbeat only
-// means the pool was busy, and killing a live rebuild is far worse than
-// waiting a few more minutes to reclaim a dead one.
-const HEARTBEAT_INTERVAL_MS = 30 * 1000;
-const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
-
-/**
- * Terminate a rebuild left behind by a previous incarnation of this process.
- *
- * This is the piece that actually stops the problem recurring. A rebuild runs
- * for minutes; if the process is killed during it (nodemon restart, deploy,
- * crash), the Postgres backend keeps executing the INSERT against a socket
- * that no longer exists. Neither `statement_timeout` (too coarse to be useful
- * here), `idle_in_transaction_session_timeout` (the transaction never goes
- * idle — it is mid-statement) nor TCP keepalives (they probe idle sockets;
- * a backend busy inside a query never touches the socket to notice) will
- * preempt it. Measured: with the client socket fully gone from the kernel,
- * the backend was still `active` 120s later.
- *
- * So the new process cleans up after the old one. The advisory key is
- * specific to this service's catalog rebuild, and `backend_start` predating
- * this process proves the owner is gone, so this cannot terminate live work.
- *
- * @returns {Promise<number>} how many orphans were terminated
- */
-async function reclaimAbandonedRefresh(userId, kind) {
-  try {
-    // Only proceed when the holder has stopped proving it is alive. The
-    // comparison is `NOW() - last_heartbeat` entirely inside Postgres, so it
-    // uses ONE clock — mixing the app's clock with the database's is wrong
-    // the moment they are on different hosts.
-    const stale = await postgresService.query(
-      `SELECT last_heartbeat,
-              (last_heartbeat IS NULL
-               OR last_heartbeat < NOW() - ($3 || ' milliseconds')::interval) AS is_stale
-         FROM vod_catalog_meta
-        WHERE user_id = $1 AND kind = $2`,
-      [userId, kind, String(HEARTBEAT_STALE_MS)]
-    );
-    const row = stale.rows[0];
-    if (!row || !row.is_stale) {
-      // Someone is still beating — a live rebuild, possibly in another app
-      // instance. Leave it alone.
-      return 0;
-    }
-
-    const r = await postgresService.query(
-      `SELECT pg_terminate_backend(l.pid) AS killed, a.backend_start
-         FROM pg_locks l
-         JOIN pg_stat_activity a ON a.pid = l.pid
-        WHERE l.locktype = 'advisory'
-          AND l.classid  = $1
-          AND l.objid    = $2
-          AND l.pid <> pg_backend_pid()`,
-      [ADVISORY_NAMESPACE, advisoryKey(userId, kind)]
-    );
-    if (r.rows.length) {
-      logger.warn(
-        `[vodCatalog] reclaimed ${r.rows.length} abandoned ${userId}:${kind} rebuild(s) — ` +
-        `last heartbeat ${row.last_heartbeat || 'never'}`
-      );
-    }
-    return r.rows.length;
-  } catch (e) {
-    logger.warn(`[vodCatalog] reclaim ${userId}:${kind} failed: ${e.message}`);
-    return 0;
-  }
-}
-
-/**
- * Starts the liveness timer for a rebuild. It writes on a POOL connection,
- * not the rebuild's own — that one is blocked inside the long INSERT and
- * could not write even if we asked it to. `unref()` so a pending beat never
- * holds the process open.
- */
-function startHeartbeat(userId, kind) {
-  const beat = () => {
-    postgresService.query(
-      `UPDATE vod_catalog_meta SET last_heartbeat = NOW() WHERE user_id = $1 AND kind = $2`,
-      [userId, kind]
-    ).catch((e) => logger.warn(`[vodCatalog] heartbeat ${userId}:${kind} failed: ${e.message}`));
-  };
-  const timer = setInterval(beat, HEARTBEAT_INTERVAL_MS);
-  if (typeof timer.unref === 'function') timer.unref();
-  return timer;
-}
-
-const KINDS = {
-  movie: {
-    catalog: 'vod_catalog_movies',
-    idCol: 'movie_id',
-    rawTable: 'movie_streams',
-    canonTable: 'movies',
-    canonId: 'movie_id',
-    // movie_streams carries provider rating + an added_at timestamp.
-    ratingExpr: 'COALESCE(c.rating_tmdb, ms.rating, ms.rating_fallback)',
-    addedAtCol: 'ms.added_at',
-  },
-  series: {
-    catalog: 'vod_catalog_series',
-    idCol: 'series_id',
-    rawTable: 'series_sources',
-    canonTable: 'series',
-    canonId: 'series_id',
-    // series_sources has NO rating / rating_fallback / added_at columns —
-    // only the canonical series rating, and created_at as the recency proxy.
-    ratingExpr: 'c.rating_tmdb',
-    addedAtCol: 'ms.created_at',
-  },
-};
-
-// Only sources that can actually serve a stream belong in a catalogue.
-//
-// Without this the grid listed every title the account had ever seen: 1.35M of
-// this user's 1.9M movies sat on expired, failing or throttled accounts, so
-// roughly seven clicks in ten ended in an upstream 404/406/401. A smaller
-// catalogue that plays beats a huge one that mostly doesn't.
-//
-//   expired      — subscription ended. Not coming back on its own.
-//   rate_limited — provider is refusing us right now.
-//   failure_count >= 3 — the same threshold getAccountHealth uses for a red
-//                  dot; a source that has failed three refreshes running is
-//                  not serving anything.
-//
-// Sources with no expiry date (Stalker/M3U) are kept — they never expire.
-// Nothing is deleted here; a source that recovers reappears on the next
-// rebuild because the underlying movie_streams/series_sources rows are intact.
-const PLAYABLE_SOURCE_SQL = `(
-       s.exp_date IS NULL
-    OR s.exp_date !~ '^[0-9]{1,12}$'
-    OR (s.exp_date::bigint * 1000) > (EXTRACT(EPOCH FROM NOW()) * 1000)
-  )
-  AND COALESCE(s.last_refresh_status, '') <> 'rate_limited'
-  AND COALESCE(s.failure_count, 0) < 3`;
-
-// dedup_key collapses provider-copies of the same title: enriched rows group by
-// canonical id, unenriched by normalized provider name. (movie_id is set only
-// when the canonical row exists — the FK is ON DELETE SET NULL — so 'm:' keys are
-// exactly the rows with an id and 'pn:' keys exactly the rows without.)
-function dedupKeySql(k, alias = 'ms') {
-  return `COALESCE('m:' || ${alias}.${k.canonId}::text, 'pn:' || md5(lower(trim(${alias}.provider_name))))`;
-}
-
-/**
- * The catalog INSERT. Full: every title. Keyed: only the titles whose dedup_key is in
- * $4, read through the indexes on the canonical id ($2) and the name key ($3) —
- * every account's copies of those titles, so counts and posters stay whole.
- */
-function buildRefreshSql(kind, { keyed = false } = {}) {
-  const k = KINDS[kind];
-  const dedupKey = `COALESCE('m:' || c.id::text, 'pn:' || md5(lower(trim(ms.provider_name))))`;
-  const select = `
-    SELECT
-      $1 AS user_id,
-      ${dedupKey} AS dedup_key,
-      MAX(c.id) AS canon_id,
-      MIN(ms.id) AS rep_stream_id,
-      COALESCE(MIN(c.title), MIN(ms.provider_name)) AS title,
-      MAX(c.year) AS year,
-      COALESCE(MAX(c.poster_url), MIN(ms.poster_fallback)) AS poster_url,
-      MAX(${k.ratingExpr}) AS rating,
-      bool_or(c.id IS NOT NULL) AS enriched,
-      normalize_genres(COALESCE(MAX(c.genres), '{}'::text[])) AS genres,
-      COUNT(*)::int AS source_count,
-      MAX(${k.addedAtCol}) AS max_added_at,
-      ARRAY_AGG(DISTINCT ms.source_id) AS source_ids
-    FROM ${k.rawTable} ms
-    JOIN iptv_sources s ON s.id = ms.source_id AND s.user_id = $1
-      AND ${PLAYABLE_SOURCE_SQL}
-    LEFT JOIN ${k.canonTable} c ON c.id = ms.${k.canonId}
-    ${keyed
-      // Measured (2026-10-29, source 303, 4,115 titles): this form 70 s; split into two
-      // UNION ALL index lookups or one LATERAL lookup per key, slower or >240 s.
-      ? `WHERE ms.${k.canonId} = ANY($2::bigint[])
-         OR (ms.${k.canonId} IS NULL AND md5(lower(trim(ms.provider_name))) = ANY($3::text[]))`
-      : ''}
-    GROUP BY ${dedupKey}`;
-  return `
-    INSERT INTO ${k.catalog}
-      (user_id, dedup_key, ${k.idCol}, rep_stream_id,
-       title, year, poster_url, rating, enriched, genres, source_count, max_added_at, source_ids)
-    ${keyed ? `SELECT * FROM (${select}) g WHERE g.dedup_key = ANY($4::text[])` : select}
-  `;
-}
-
-/**
- * The titles a change to [sourceIds] can touch: the ones those accounts were in
- * (catalog.source_ids) and the ones they are in now (their raw rows).
- */
-async function affectedKeys(client, userId, kind, sourceIds) {
-  const k = KINDS[kind];
-  const r = await client.query(
-    `SELECT dedup_key FROM ${k.catalog} WHERE user_id = $1 AND source_ids && $2::int[]
-     UNION
-     SELECT DISTINCT ${dedupKeySql(k)} FROM ${k.rawTable} ms WHERE ms.source_id = ANY($2::int[])`,
-    [userId, sourceIds]
-  );
-  return r.rows.map((x) => x.dedup_key);
-}
 
 /** An incremental rebuild touching more than this share of the catalog is done in full instead. */
 const INCREMENTAL_MAX_SHARE = 0.4;
