@@ -15,10 +15,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/wall.webp" alt="The Multi-View wall: four live games in a grid with scores and clocks, and today's other games in a lineup below" width="100%">
+  <img src="docs/screenshots/wall.webp" alt="The Multi-View wall: four live games in a grid with scores and clocks, and the same games in a lineup below" width="100%">
 </p>
 
-<p align="center"><sub>Screenshots use made-up teams, channels and accounts. This repository contains no channels, streams or logins.</sub></p>
+<p align="center"><sub>Demo data: channels, accounts and scores are examples. Game photos are public domain, from Wikimedia Commons (<a href="https://commons.wikimedia.org/wiki/File:USAFA_Football_vs_Hawai%E2%80%99i_2025.jpg">football</a>, <a href="https://commons.wikimedia.org/wiki/File:Boise_State_vs._Air_Force_(49425235272).jpg">basketball</a>, <a href="https://commons.wikimedia.org/wiki/File:Frozen_Four_2014_-_Daniel_Carr_and_Bill_Arnold_faceoff_(13777359384).jpg">hockey</a>, <a href="https://commons.wikimedia.org/wiki/File:Air_Force%E2%80%99s_Lauren_Steinlage_attempts_a_shot_during_a_home_game_against_University_of_Denver_at_the_Academy%E2%80%99s_Cadet_Soccer_Stadium_in_Colorado_Springs,_Colorado,_August_14,_2025.jpg">soccer</a>). This repository contains no channels, streams or logins.</sub></p>
 
 ## What it does
 
