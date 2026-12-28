@@ -48,8 +48,8 @@
 You need Node.js 22, Docker (or your own PostgreSQL 15) and `ffmpeg` on your PATH.
 
 ```bash
-git clone https://github.com/anthonybo/iptv-epg-matcher.git
-cd iptv-epg-matcher
+git clone https://github.com/anthonybo/iptv-guru.git
+cd iptv-guru
 
 cp .env.example .env            # set the passwords, JWT_SECRET and SESSION_SECRET
 cp .env backend/.env            # Docker reads the first, the server reads this one
