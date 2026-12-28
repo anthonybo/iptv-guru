@@ -12,6 +12,7 @@
  * Mirrors the breaking-events persistence convention (ON CONFLICT upsert
  * keyed on the platform id + time-bounded retention purge).
  */
+const path = require('path');
 const pg = require('./postgresService');
 const logger = require('../config/logger');
 const { getScraper, isConfigured, SearchMode } = require('./xScraper');
@@ -29,6 +30,22 @@ const PURGE_INTERVAL_MS = 60 * 60_000; // purge at most hourly
 const lastFetchAt = new Map();   // tag -> epoch ms
 const inFlight = new Map();      // tag -> Promise
 let lastPurgeAt = 0;
+// X refused the saved session (2026-11-28): search then returns nothing, with no error, so
+// the panel just looked empty. After an empty search, one cheap signed-in call tells an
+// expired session (401) from a quiet hashtag. Checked at most every AUTH_CHECK_MS.
+const AUTH_CHECK_MS = 10 * 60 * 1000;
+let auth = { at: 0, expired: false };
+// Renews it (scripts/xLogin.js): reads the x.com login from Chrome into .env, restarts the
+// backend. With this backend's own path, so it works whatever folder it's run from.
+const REFRESH_COMMAND = `npm run x-login --prefix ${path.resolve(__dirname, '..')}`;
+async function checkAuth(s) {
+  if (Date.now() - auth.at < AUTH_CHECK_MS) return auth.expired;
+  let expired = false;
+  try { await s.getProfile('X'); } catch (e) { expired = /\b401\b|\b403\b/.test(String(e.message)); }
+  if (expired && !auth.expired) logger.warn(`[socialFeed] X refused the saved session (401). Log in at x.com in Chrome, then run: ${REFRESH_COMMAND}`);
+  auth = { at: Date.now(), expired };
+  return expired;
+}
 
 /** Clean a single tag to the stored form (no '#', lower-case, alnum +
  *  underscore). Returns '' for empty/garbage — caller decides the fallback. */
@@ -157,7 +174,8 @@ async function fetchUpstream(tag) {
     return 0;
   }
 
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) { await checkAuth(s); return 0; }
+  auth = { at: Date.now(), expired: false };
 
   await pg.transaction(async (client) => {
     for (const r of rows) {
@@ -254,6 +272,8 @@ async function getFeed(tagRaw, { limit = DEFAULT_LIMIT, force = false } = {}) {
     tag: tags.join(','),
     posts,
     fetchedUpstream: configured,
+    authExpired: configured && auth.expired,
+    refreshCommand: configured && auth.expired ? REFRESH_COMMAND : null,
     cachedAt
   };
 }

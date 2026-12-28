@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import XLoginBanner from './XLoginBanner';
 
 /**
  * OPLiveFeedPanel — a realtime X/Twitter hashtag feed that opens BESIDE
@@ -253,6 +254,8 @@ const OPLiveFeedPanel = ({ tags = ['OPLive'], onChangeTags, width, onResize, onC
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [configured, setConfigured] = useState(true);
+  const [expired, setExpired] = useState(false); // X refused the saved session (backend authExpired)
+  const [refreshCommand, setRefreshCommand] = useState(null);
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [draft, setDraft] = useState('');          // the "add a hashtag" field
@@ -281,6 +284,8 @@ const OPLiveFeedPanel = ({ tags = ['OPLive'], onChangeTags, width, onResize, onC
       if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
       setPosts(Array.isArray(data.posts) ? data.posts : []);
       setConfigured(data.configured !== false);
+      setExpired(!!data.authExpired);
+      setRefreshCommand(data.refreshCommand || null);
       setError(null);
       setLastUpdated(Date.now());
     } catch (e) {
@@ -440,6 +445,7 @@ const OPLiveFeedPanel = ({ tags = ['OPLive'], onChangeTags, width, onResize, onC
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto px-2.5 py-2.5 min-h-0">
+        {configured && expired && <XLoginBanner command={refreshCommand} />}
         {!configured ? (
           <div className="flex flex-col items-center justify-center text-center gap-2 py-10 px-3">
             <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-slate-400">Connect X</span>
@@ -476,7 +482,7 @@ const OPLiveFeedPanel = ({ tags = ['OPLive'], onChangeTags, width, onResize, onC
 
       {/* Footer status */}
       <div className="flex items-center justify-between px-3 h-7 border-t border-slate-800/80 flex-shrink-0 font-mono text-[9px] uppercase tracking-[0.12em] text-slate-600">
-        <span>{configured ? `${posts.length} posts` : 'not connected'}</span>
+        <span>{!configured ? 'not connected' : expired ? 'X sign-in expired' : `${posts.length} posts`}</span>
         {lastUpdated && <span>updated {timeAgo(new Date(lastUpdated).toISOString())} ago</span>}
       </div>
     </div>
