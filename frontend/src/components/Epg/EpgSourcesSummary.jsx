@@ -706,7 +706,7 @@ const EpgSourcesSummary = ({ sources = [], onSourcesUpdated }) => {
           onClose={closeRefreshModal}
           progress={refreshProgress}
         />
-        <section className="rounded-3xl border border-slate-800/70 bg-slate-950/70 p-8 shadow-2xl shadow-slate-950/40">
+        <section className="rounded-2xl border border-slate-800/70 bg-slate-950/70 p-4 shadow-2xl shadow-slate-950/40 sm:rounded-3xl sm:p-8">
           <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
             <div>
               <h3 className="text-2xl font-semibold text-slate-100">Current EPG Sources</h3>
@@ -1023,7 +1023,7 @@ const EpgSourcesSummary = ({ sources = [], onSourcesUpdated }) => {
         </div>
       )}
 
-      <section className="rounded-3xl border border-slate-800/70 bg-slate-950/70 p-8 shadow-2xl shadow-slate-950/40">
+      <section className="rounded-2xl border border-slate-800/70 bg-slate-950/70 p-4 shadow-2xl shadow-slate-950/40 sm:rounded-3xl sm:p-8">
         <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <h3 className="text-2xl font-semibold text-slate-100">Current EPG Sources</h3>
@@ -1090,7 +1090,7 @@ const EpgSourcesSummary = ({ sources = [], onSourcesUpdated }) => {
           </div>
         </div>
 
-        <div className="mt-8 flex flex-wrap gap-6 rounded-2xl border border-slate-800/70 bg-slate-900/60 p-6 text-sm text-slate-300">
+        <div className="mt-6 flex flex-wrap gap-4 rounded-2xl border border-slate-800/70 bg-slate-900/60 p-4 text-sm text-slate-300 sm:mt-8 sm:gap-6 sm:p-6">
           <p className="flex items-center gap-2">
             <span className="text-slate-400">Sources with data:</span>
             <span className="font-semibold text-slate-100">{sourcesWithData.length}</span>

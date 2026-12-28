@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { Suspense } from 'react';
+import lazyPage from '../../utils/lazyPage';
 import { useAppContext } from '../../contexts/AppContext';
 import { useAuth } from '../../contexts/AuthContext';
 import Sidebar from '../../Sidebar';
+import MobileNav from './MobileNav';
 import SessionDebugger from '../SessionDebugger';
 import { ServerStatusModal } from '../modals/ServerStatusModal';
 import { LoadingPickerModal } from '../modals/LoadingPickerModal';
-import AddSourceModal from '../modals/AddSourceModal';
 import { UserBadge } from '../AuthWrapper';
-import TheatreView from '../../TheatreView';
+// Loaded on demand (2026-11-26): TheatreView brings the player and hls.js (512 KB), the
+// add-source modal brings bulk add and file drop (~110 KB). Neither is needed to show a page.
+const TheatreView = lazyPage(() => import('../../TheatreView'));
+const AddSourceModal = lazyPage(() => import('../modals/AddSourceModal'));
 
 export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onEpgMatch }) {
   const {
@@ -59,6 +63,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-950 font-sans text-slate-100">
       {isTheatreMode && activeTab === 'player' && (
+        <Suspense fallback={null}>
         <TheatreView
           sessionId={sessionId}
           selectedChannel={selectedChannel}
@@ -66,6 +71,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
           onEpgMatch={onEpgMatch}
           onExitTheatre={onExitTheatre}
         />
+        </Suspense>
       )}
 
       {/* Global header removed — chrome lives in the sidebar's bottom
@@ -74,6 +80,8 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
 
       <div className="relative flex flex-1 min-h-0">
         {!isTheatreMode && (
+          // Phones get MobileNav (bottom bar) instead of the rail.
+          <div className="hidden md:flex">
           <Sidebar
             showSidebar={showSidebar}
             activeTab={activeTab}
@@ -91,6 +99,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
             onOpenServerStatus={() => setShowServerStatus(true)}
             onHide={() => setShowSidebar(false)}
           />
+          </div>
         )}
 
         {/* Floating "show sidebar" tab — appears on the left edge when
@@ -101,7 +110,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
           <button
             type="button"
             onClick={() => setShowSidebar(true)}
-            className="group absolute left-0 top-3 z-40 flex h-9 w-5 items-center justify-center rounded-r-md bg-slate-900/85 ring-1 ring-slate-800/80 backdrop-blur-sm text-slate-400 hover:w-7 hover:bg-cyan-500/15 hover:text-cyan-200 hover:ring-cyan-500/30 transition-all focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
+            className="group absolute left-0 top-3 z-40 hidden md:flex h-9 w-5 items-center justify-center rounded-r-md bg-slate-900/85 ring-1 ring-slate-800/80 backdrop-blur-sm text-slate-400 hover:w-7 hover:bg-cyan-500/15 hover:text-cyan-200 hover:ring-cyan-500/30 transition-all focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
             title="Show sidebar"
             aria-label="Show sidebar"
           >
@@ -111,14 +120,21 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
           </button>
         )}
 
-        <main className="flex-1 min-h-0 overflow-y-auto bg-slate-950">
+        <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-slate-950 pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
           {children}
         </main>
       </div>
+      {!isTheatreMode && (
+        <MobileNav
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          counts={{ totalChannels, matchedChannelCount: Object.keys(matchedChannels).length, totalMatchesCount: totalMatches, epgSourceCount: epgSources.length, userSourcesCount: userSources.length }}
+        />
+      )}
 
       {backgroundLoadings.size > 0 && (
         <div
-          className="fixed bottom-6 right-6 z-50 cursor-pointer group"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 z-50 cursor-pointer group md:bottom-6 md:right-6"
           onClick={() => {
             if (backgroundLoadings.size === 1) {
               setActiveTab('myiptvs');
@@ -212,7 +228,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
 
       {/* Global Add-IPTV-Source modal. Mounted at the layout level so a
           minimized bulk-add survives navigation to other pages. */}
-      <AddSourceModal />
+      <Suspense fallback={null}><AddSourceModal /></Suspense>
 
       <LoadingPickerModal
         isOpen={showLoadingPicker}

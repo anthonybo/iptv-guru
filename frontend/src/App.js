@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
+import lazyPage from './utils/lazyPage';
 import { AppProvider, useAppContext } from './contexts/AppContext';
 import { useAppSession } from './hooks/useAppSession';
 import { useAppEPG } from './hooks/useAppEPG';
@@ -7,20 +8,26 @@ import { usePageTracking } from './hooks/usePageTracking';
 import { AppLayout } from './components/layout/AppLayout';
 import { ToastContainer } from './components/Toast';
 import TestRunDrawer from './components/TestRunDrawer';
-import Configuration from './Configuration';
-import ChannelsView from './components/ChannelsView';
-import WatchPage from './components/Watch/WatchPage';
-import ResultView from './ResultView';
-import CouchGuide from './components/Guide/CouchGuide';
-import IPTVEditor from './IPTVEditor';
-import LiveEventsView from './LiveEventsView';
-import MultiViewPage from './MultiViewPage';
-import DashboardView from './DashboardView';
-import EpgSourcesSummary from './components/Epg/EpgSourcesSummary';
-import MyIPTVs from './pages/MyIPTVs/MyIPTVs';
-import VodPage from './pages/VOD/VodPage';
 import iptvSourcesService from './services/iptvSourcesService';
 import apiClient from './utils/apiClient';
+
+// Each page is its own chunk, loaded when first opened (2026-11-26): the app was one
+// 2.6 MB script, with hls.js (512 KB), Multi-View (421 KB) and the dashboard charts
+// (362 KB) parsed on every start whatever page was open.
+const Configuration = lazyPage(() => import('./Configuration'));
+const ChannelsView = lazyPage(() => import('./components/ChannelsView'));
+const WatchPage = lazyPage(() => import('./components/Watch/WatchPage'));
+const ResultView = lazyPage(() => import('./ResultView'));
+const CouchGuide = lazyPage(() => import('./components/Guide/CouchGuide'));
+const IPTVEditor = lazyPage(() => import('./IPTVEditor'));
+const LiveEventsView = lazyPage(() => import('./LiveEventsView'));
+const MultiViewPage = lazyPage(() => import('./MultiViewPage'));
+const DashboardView = lazyPage(() => import('./DashboardView'));
+const EpgSourcesSummary = lazyPage(() => import('./components/Epg/EpgSourcesSummary'));
+const MyIPTVs = lazyPage(() => import('./pages/MyIPTVs/MyIPTVs'));
+const VodPage = lazyPage(() => import('./pages/VOD/VodPage'));
+
+const PageLoading = () => <div className="min-h-[40vh]" aria-busy="true" aria-label="Loading page" />;
 
 const TAB_LABELS = {
   guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', editor: 'IPTV Editor',
@@ -106,11 +113,9 @@ function AppContent() {
         }
       }
 
-      if (activeTab === 'guide' && now - lastMatchesFetch > MATCHES_CACHE_LIFETIME) {
-        console.log('[App] Refreshing matched channels for guide view (cache expired)');
-        window.lastMatchesFetchTime = now;
-        await fetchMatchedChannels();
-      }
+      // Not for the Guide (2026-11-26): it reads /api/guide/lineup and never these matches; this
+      // fetched a 185 KB payload (programs and all) on every Guide visit to build an id map.
+      // Opening the player from the Guide fetches them below.
 
       if (activeTab === 'player') {
         // Always fetch matched channels for player view to ensure EPG data is available
@@ -223,7 +228,7 @@ function AppContent() {
 
       case 'epg':
         return (
-          <div className="space-y-6 px-6 py-8">
+          <div className="space-y-6 px-4 py-6 sm:px-6 sm:py-8">
             <header className="space-y-2">
               <h2 className="text-3xl font-semibold text-slate-100">EPG Sources</h2>
               <p className="max-w-3xl text-sm text-slate-400">
@@ -232,11 +237,11 @@ function AppContent() {
               </p>
             </header>
 
-            <div className="rounded-3xl border border-slate-800/70 bg-slate-950/70 p-6 shadow-2xl shadow-slate-950/40">
+            <div className="sm:rounded-3xl sm:border sm:border-slate-800/70 sm:bg-slate-950/70 sm:p-6 sm:shadow-2xl sm:shadow-slate-950/40">
               <EpgSourcesSummary sources={epgSources} onSourcesUpdated={handleEpgSourcesUpdated} />
             </div>
 
-            <div className="rounded-3xl border border-slate-800/70 bg-slate-950/70 p-6 shadow-2xl shadow-slate-950/40">
+            <div className="sm:rounded-3xl sm:border sm:border-slate-800/70 sm:bg-slate-950/70 sm:p-6 sm:shadow-2xl sm:shadow-slate-950/40">
               <Configuration
                 onLoad={handleLoad}
                 error={loadingError}
@@ -321,9 +326,10 @@ function AppContent() {
       onExitTheatre={() => setIsTheatreMode(false)}
       onEpgMatch={handleEpgMatch}
     >
-      {renderActiveTabContent()}
+      <Suspense fallback={<PageLoading />}>{renderActiveTabContent()}</Suspense>
       {(activeTab === 'player' || watchPip) && (
         <div hidden={activeTab !== 'player'}>
+          <Suspense fallback={<PageLoading />}>
           <WatchPage
             active={activeTab === 'player'}
             sessionId={sessionId}
@@ -336,6 +342,7 @@ function AppContent() {
             onPipChange={setWatchPip}
             onShow={() => setActiveTab('player')}
           />
+          </Suspense>
         </div>
       )}
     </AppLayout>

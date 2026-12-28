@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { formatWhen, initials, parseChannelName } from '../../utils/channelName';
 import { copyKey } from './hooks/useCatalog';
+import CatalogPhoneRow from './CatalogPhoneRow';
+import useMediaQuery, { PHONE_QUERY } from '../../hooks/useMediaQuery';
 
 /**
  * Every account copy as a row: the channel's own name with its tags (the raw
@@ -127,11 +129,25 @@ export default function CatalogTable({ c, onPreview, onPlay }) {
   }, [hasMore, loadMore, rows.length]);
 
   const testOne = React.useCallback((row) => c.testCopies([row]), [c.testCopies]); // eslint-disable-line react-hooks/exhaustive-deps
+  const phone = useMediaQuery(PHONE_QUERY);
 
   return (
     <div ref={scrollRef} className={`h-full overflow-auto transition-opacity duration-200 ${c.stale ? 'opacity-50' : ''}`} aria-busy={c.stale}>
+      {phone && (
+        <ul aria-label="Channels">
+          {rows.map((row) => (
+            <CatalogPhoneRow key={copyKey(row)} row={row} checked={selected.has(copyKey(row))} testing={testingKey === copyKey(row)} busy={busy}
+              onToggle={c.toggleSelect} onTest={testOne} onPlay={onPlay} Logo={Logo} Feed={Feed} />
+          ))}
+          {loading && Array.from({ length: rows.length ? 3 : 10 }).map((_, i) => (
+            <li key={`sk${i}`} className="flex items-center gap-3 border-b border-slate-800/70 px-4 py-3" aria-hidden>
+              <span className="h-8 w-8 rounded-md bg-slate-800/70" /><span className="h-3 w-44 rounded bg-slate-800/70" />
+            </li>
+          ))}
+        </ul>
+      )}
       {/* Fixed columns need room: below this width the table scrolls sideways instead of crushing the Channel column. */}
-      <table className="w-full min-w-[1300px] border-collapse table-fixed">
+      {!phone && <table className="w-full min-w-[1300px] border-collapse table-fixed">
         <colgroup><col style={{ width: 40 }} /><col /><col style={{ width: 180 }} /><col style={{ width: 160 }} /><col style={{ width: 72 }} /><col style={{ width: 140 }} /><col style={{ width: 90 }} /><col style={{ width: 56 }} /><col style={{ width: 190 }} /></colgroup>
         <thead className="sticky top-0 z-10 bg-slate-950 shadow-[0_1px_0_0_rgb(30_41_59)]">
           <tr>
@@ -159,7 +175,7 @@ export default function CatalogTable({ c, onPreview, onPlay }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
       {!loading && rows.length === 0 && !c.error && (
         <div className="px-6 py-16 text-center">
           <p className="text-[14px] text-slate-300">No channels match.</p>

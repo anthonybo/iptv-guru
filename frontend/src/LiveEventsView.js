@@ -677,7 +677,7 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
           />
 
           {/* Side Panel */}
-          <div className="fixed right-0 top-0 bottom-0 w-[700px] bg-slate-900 border-l border-slate-800 shadow-2xl z-50 flex flex-col">
+          <div className="fixed right-0 top-0 bottom-0 w-full sm:w-[700px] bg-slate-900 border-l border-slate-800 shadow-2xl z-50 flex flex-col">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-slate-800 p-4">
               <div className="flex-1">
@@ -850,7 +850,7 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
 
       {/* PiP Player */}
       {showPipPlayer && pipChannel && (
-        <div className="fixed bottom-4 right-4 z-50 w-[500px] rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
+        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 z-50 w-[calc(100%-2rem)] sm:w-[500px] md:bottom-4 rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-3 py-2">
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">

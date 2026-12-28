@@ -52,7 +52,7 @@ const AutoTestPiPPlayer = React.memo(({ channel, sessionId, currentIndex, totalC
       className={`fixed z-[9999] transition-all duration-300 ${
         isMinimized
           ? 'bottom-4 right-4 w-16 h-16'
-          : 'bottom-4 right-4 w-[480px] h-[320px]'
+          : 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 w-[calc(100%-2rem)] aspect-video sm:w-[480px] sm:h-[320px] sm:aspect-auto md:bottom-4'
       }`}
       style={{
         boxShadow: '0 8px 32px rgba(0, 0, 0, 0.5)'

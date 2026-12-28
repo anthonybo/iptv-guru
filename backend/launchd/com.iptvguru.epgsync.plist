@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Background TV-guide (EPG) sync for IPTV Guru. Runs backend/workers/epgSync.js
-  every 30 minutes; the worker itself decides whether anything is due (each
+  every hour (30 minutes until 2026-11-26; 4 hours was tried, but with sources due every
+  4 hours a source just short of due waited 8). A run with nothing due takes about a minute (log, 2026-11-26); the
+  worker itself decides whether anything is due (each
   source is asked for changes every 4 hours, unchanged files are skipped) and
   skips scheduled runs on battery. launchd runs a missed interval after wake.
   Install:   cp backend/launchd/com.iptvguru.epgsync.plist ~/Library/LaunchAgents/
@@ -19,7 +21,7 @@
     <string>--schedule</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/anthonybo/projects/iptv-epg-matcher/backend</string>
-  <key>StartInterval</key><integer>1800</integer>
+  <key>StartInterval</key><integer>3600</integer>
   <key>RunAtLoad</key><false/>
   <!-- Not "Background": that policy also throttles network, and a download stalled
        for minutes under it (2026-10-27). The worker clamps itself to utility QoS

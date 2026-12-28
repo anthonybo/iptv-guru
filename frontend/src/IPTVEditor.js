@@ -347,15 +347,15 @@ const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sess
   return (
     <div className="flex h-full flex-col bg-slate-950">
       {/* Header */}
-      <div className="border-b border-slate-800 bg-slate-950/50 px-6 py-4">
-        <div className="flex items-center justify-between">
+      <div className="border-b border-slate-800 bg-slate-950/50 px-4 py-4 sm:px-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-100">IPTV Editor</h1>
             <p className="mt-1 text-sm text-slate-400">
               Customize channels, categories, and EPG data before publishing
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <span className="rounded-full bg-blue-500/20 px-3 py-1 text-sm font-semibold text-blue-300">
               {channels.length} channels
             </span>
@@ -439,9 +439,10 @@ const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sess
       </div>
 
       {/* Content */}
-      <div className="flex flex-1 overflow-hidden">
+      {/* Phones: categories stack above the list (capped, scrolls) instead of a 256px side column. */}
+      <div className="flex flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         {/* Sidebar - Categories */}
-        <div className="w-64 border-r border-slate-800 bg-slate-950/30">
+        <div className="max-h-56 w-full shrink-0 overflow-y-auto border-b border-slate-800 bg-slate-950/30 md:max-h-none md:w-64 md:border-b-0 md:border-r">
           <div className="p-4">
             <h3 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-500">
               Categories
@@ -482,9 +483,9 @@ const IPTVEditor = ({ matchedChannels, onUpdateMatches, onNavigateToPlayer, sess
         </div>
 
         {/* Main Content */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 md:overflow-y-auto">
           {viewMode === 'channels' && (
-            <div className="p-6">
+            <div className="p-4 sm:p-6">
               {/* Global Auto-Detect LIVE Toggle */}
               <div className="mb-6 rounded-lg border border-slate-700 bg-slate-900/50 p-4">
                 <label className="flex items-center justify-between cursor-pointer">

@@ -39,17 +39,14 @@ export function useAppEPG() {
         const matchesMap = response.data.channels.reduce((acc, channel) => {
           if (channel.id && channel.epgId) {
             acc[channel.id] = channel.epgId;
-            console.log(`[useEPG] Matched channel map: ${channel.id} -> ${channel.epgId}`);
           }
           if (channel.tvg?.id && channel.tvg.id !== channel.id && channel.epgId) {
             acc[channel.tvg.id] = channel.epgId;
-            console.log(`[useEPG] Matched channel map (tvg): ${channel.tvg.id} -> ${channel.epgId}`);
           }
           return acc;
         }, {});
 
         console.log(`[useEPG] Loaded ${response.data.channels.length} matched channels`);
-        console.log('[useEPG] Matches map:', matchesMap);
         setMatchedChannels(matchesMap);
         saveMatchedChannels(matchesMap);
         return matchesMap;

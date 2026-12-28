@@ -27,6 +27,12 @@
 }
 
 /* Movies & TV billboard (pages/VOD/home/Billboard.jsx): the backdrop eases in when the featured title changes. */
+/* Phone "More" sheet (components/layout/MobileNav.jsx). */
+@keyframes sheetup {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
 @keyframes vodfade {
   from { opacity: 0; }
   to   { opacity: 1; }

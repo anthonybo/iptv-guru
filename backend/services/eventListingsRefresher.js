@@ -187,7 +187,8 @@ async function refreshSource(source, { categoryRe = EVENT_CATEGORY_RE, deadline 
       const own = a.id === source.id ? rows : rows.map((r) => forAccount(r, source, a));
       const w0 = Date.now();
       try {
-        await postgresService.replaceChannelGroups(a.id, done, own);
+        // Background: an account being added gets the save slot first.
+        await postgresService.replaceChannelGroups(a.id, done, own, { background: true });
       } catch (err) {
         // One account's write failing must not lose the others.
         logger.warn(`[EventListings] Source ${a.id}: save failed after ${Date.now() - w0}ms — ${err.message}`);

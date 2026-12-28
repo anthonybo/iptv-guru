@@ -439,7 +439,7 @@ class MetricsService {
     this.queueWrite(
       `UPDATE metrics_sessions
        SET is_active = FALSE
-       WHERE last_seen < $1`,
+       WHERE last_seen < $1 AND is_active`,
       [fiveMinutesAgo]
     );
   }

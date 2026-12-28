@@ -37,7 +37,7 @@ import { ActivityBell } from './components/Toast';
  * theatre mode etc.
  */
 
-const NAV_ITEMS = [
+export const NAV_ITEMS = [
   { id: 'myiptvs',    label: 'My IPTVs',     countKey: 'userSourcesCount',   icon: <IconBox /> },
   { id: 'epg',        label: 'EPG Sources',  countKey: 'epgSourceCount',     icon: <IconTower /> },
   { id: 'channels',   label: 'Channels',     countKey: 'totalChannels',      icon: <IconMonitor /> },

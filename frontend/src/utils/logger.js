@@ -19,6 +19,9 @@ class FrontendLogger {
     // Start auto-flush
     if (this.enabled) {
       setInterval(() => this.flush(), this.flushInterval);
+      // A reload or closed tab used to drop up to 5 s of logs (2026-12-10: the lines that
+      // would have said which accounts a bulk add lost). keepalive lets this last send finish.
+      window.addEventListener('pagehide', () => this.flush());
       this.setupGlobalErrorHandlers();
 
       // Clean up old error counts every minute
@@ -362,10 +365,13 @@ class FrontendLogger {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
+      const body = JSON.stringify({ logs });
       const response = await fetch(`${this.endpoint}`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ logs })
+        body,
+        // Browsers cap keepalive bodies at 64 KB; a bigger batch goes as a normal request.
+        keepalive: body.length < 60000,
       });
 
       if (!response.ok) {

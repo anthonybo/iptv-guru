@@ -361,7 +361,7 @@ function LiveScoresTicker({ position = 'bottom', updateInterval = 60000, onEvent
   // Don't render if loading or no scores
   if (isLoading) {
     return (
-      <div className={`fixed left-0 right-0 z-[60] bg-slate-900/95 border-slate-800 ${position === 'top' ? 'top-0 border-b' : 'bottom-0 border-t'}`}>
+      <div className={`fixed left-0 right-0 z-[60] bg-slate-900/95 border-slate-800 ${position === 'top' ? 'top-0 border-b' : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom))] border-t md:bottom-0'}`}>
         <div className="flex items-center h-12 px-4">
           <span className="text-sm text-slate-400">Loading scores...</span>
         </div>
@@ -373,7 +373,7 @@ function LiveScoresTicker({ position = 'bottom', updateInterval = 60000, onEvent
     return null;
   }
 
-  const positionClass = position === 'top' ? 'top-0 border-b' : 'bottom-0 border-t';
+  const positionClass = position === 'top' ? 'top-0 border-b' : 'bottom-[calc(3.5rem+env(safe-area-inset-bottom))] border-t md:bottom-0';
 
   return (
     <div

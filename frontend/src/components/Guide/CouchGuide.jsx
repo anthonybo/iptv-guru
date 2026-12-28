@@ -3,6 +3,7 @@ import { showToast } from '../Toast';
 import { getToken } from '../MultiView/slateData';
 import { ensureFontsLoaded } from '../MultiView/slateFonts';
 import { addToMultiview } from '../../utils/multiviewManager';
+import useMediaQuery, { PHONE_QUERY } from '../../hooks/useMediaQuery';
 import './CouchGuide.css';
 
 /**
@@ -21,6 +22,11 @@ import './CouchGuide.css';
  * view gets near the end of what is loaded; a channel's feeds only on Watch.
  */
 const SPAN_MIN = 150;
+// Phones (2026-11-28): 150 min across ~260 px left 30-min cells ~50 px wide; 90 min reads.
+const PHONE_SPAN_MIN = 90;
+function useSpanMin() {
+  return useMediaQuery(PHONE_QUERY) ? PHONE_SPAN_MIN : SPAN_MIN;
+}
 const STEP_MIN = 30;
 const VISIBLE_ROWS = 5;
 const IDLE_SNAP_MS = 10 * 60 * 1000;
@@ -60,6 +66,7 @@ function isMatchup(p) {
 }
 
 export default function CouchGuide({ onChannelSelect }) {
+  const spanMin = useSpanMin();
   const [data, setData] = useState(null);          // { channels, guideUpdatedAt }
   const [programs, setPrograms] = useState({});    // channel key → listings, merged across chunks
   const [loadedTo, setLoadedTo] = useState(0);
@@ -174,7 +181,7 @@ export default function CouchGuide({ onChannelSelect }) {
     return m;
   }, [data]);
 
-  const winEnd = winStart + SPAN_MIN * MIN;
+  const winEnd = winStart + spanMin * MIN;
   useEffect(() => {
     if (loadedTo && winEnd + 60 * MIN > loadedTo) loadMore(loadedTo);
   }, [winEnd, loadedTo, loadMore]);
@@ -348,8 +355,8 @@ export default function CouchGuide({ onChannelSelect }) {
   // Listings past loadedTo haven't arrived yet; they shimmer until the chunk lands.
   const pendingFrom = loadedTo ? Math.max(loadedTo, winStart) : winEnd;
   wheelState.current = { first, count: channels.length };
-  const pct = (ms) => Math.max(0, Math.min(100, ((ms - winStart) / (SPAN_MIN * MIN)) * 100));
-  const ticks = [0, 30, 60, 90, 120].map(m => winStart + m * MIN);
+  const pct = (ms) => Math.max(0, Math.min(100, ((ms - winStart) / (spanMin * MIN)) * 100));
+  const ticks = [0, 30, 60, 90, 120].filter(m => m < spanMin).map(m => winStart + m * MIN);
   const updated = data?.guideUpdatedAt ? Math.round((now - t(data.guideUpdatedAt)) / MIN) : null;
 
   let body;

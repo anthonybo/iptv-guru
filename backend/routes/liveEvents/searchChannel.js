@@ -19,6 +19,7 @@ const { findChannelsByEpg } = require('../../utils/epgSearch');
 const { getAiringTitles } = require('../../services/epgAiringNowService');
 const { lookupSoccerBroadcasters } = require('../../utils/liveSoccerTvEnricher');
 const aiChannelMatcher = require('../../services/ai/aiChannelMatcher');
+const { slotsFor } = require('../../services/vodSlots');
 
 /**
  * POST /api/live-events/search-channel
@@ -610,9 +611,18 @@ router.post('/search-channel', async (req, res) => {
     const carrierGroupExpr = carrierGroupWhens.length > 0 ? `(CASE ${carrierGroupWhens.join(' ')} ELSE 0 END)` : '0';
     baseQueryParams.push(...orderParams);
 
+    // Working copies on accounts with a free connection first, then rank order.
+    const byRoom = (a, b) => (a.full ? 1 : 0) - (b.full ? 1 : 0) || a.index - b.index;
+
     // Helper function to test a single channel
     const testSingleChannel = async (channel, index) => {
       try {
+        // Accounts whose connections are all in use (2026-11-28): other people on a shared
+        // account can starve another stream (USA Reelz on two accounts at 2/2 lagged and was
+        // refreshed 30 times). Not skipped, since a full account can still play well (661 at
+        // 2/2 did), but a working copy on an account with room is preferred (byRoom).
+        const slot = (await slotsFor(userId, [channel.source_id]))[channel.source_id];
+        const full = slot?.state === 'full';
         let testUrl = channel.url;
 
         // Build proper URL for XTREAM sources
@@ -716,7 +726,7 @@ router.post('/search-channel', async (req, res) => {
 
         if (videoStream && videoPackets >= MIN_VIDEO_PACKETS) {
           const streamHeight = videoStream.height || 0;
-          return { success: true, height: streamHeight, hasAudio, channel, index };
+          return { success: true, height: streamHeight, hasAudio, channel, index, full };
         }
         if (videoStream) {
           return { success: false, reason: `Stream stalled — only ${videoPackets} video packets in 4s`, index };
@@ -902,7 +912,7 @@ router.post('/search-channel', async (req, res) => {
             note: 'epg-first'
           });
 
-          const successfulResults = results.filter(r => r.success).sort((a, b) => a.index - b.index);
+          const successfulResults = results.filter(r => r.success).sort(byRoom);
           for (const result of successfulResults) {
             const channel = result.channel;
             const streamHeight = result.height;
@@ -1428,7 +1438,7 @@ router.post('/search-channel', async (req, res) => {
         });
 
         // Check results for a working channel
-        const successfulResults = results.filter(r => r.success).sort((a, b) => a.index - b.index);
+        const successfulResults = results.filter(r => r.success).sort(byRoom);
 
         for (const result of successfulResults) {
           const channel = result.channel;

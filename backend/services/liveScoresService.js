@@ -262,7 +262,17 @@ async function updateAllScores() {
       const stypes     = allUpdates.map((u) => u.statusType);
       const isLives    = allUpdates.map((u) => Boolean(u.isLive));
 
+      // Only rows whose score, clock or status changed are written (every
+      // matched row was rewritten each 30 s: 19M updates on ~1k rows by
+      // 2026-11-26), so scores_updated_at now means "last changed". The live
+      // count still covers every matched event, changed or not.
       const result = await postgresService.query(`
+        WITH data AS (
+          SELECT * FROM unnest(
+            $1::text[], $2::int[], $3::int[], $4::text[],
+            $5::text[], $6::text[], $7::boolean[]
+          ) AS u(event_id, home_score, away_score, game_status, game_clock, status_type, is_live)
+        ), upd AS (
         UPDATE live_events AS le
         SET
           home_score        = data.home_score,
@@ -272,18 +282,20 @@ async function updateAllScores() {
           status_type       = data.status_type,
           is_live           = data.is_live,
           scores_updated_at = CURRENT_TIMESTAMP
-        FROM (
-          SELECT * FROM unnest(
-            $1::text[], $2::int[], $3::int[], $4::text[],
-            $5::text[], $6::text[], $7::boolean[]
-          ) AS u(event_id, home_score, away_score, game_status, game_clock, status_type, is_live)
-        ) AS data
+        FROM data
         WHERE le.event_id = data.event_id
-        RETURNING le.event_id, le.is_live
+          AND (le.home_score, le.away_score, le.game_status, le.game_clock, le.status_type, le.is_live)
+              IS DISTINCT FROM
+              (data.home_score, data.away_score, data.game_status, data.game_clock, data.status_type, data.is_live)
+        RETURNING 1
+        )
+        SELECT (SELECT count(*) FROM upd)::int AS changed,
+               count(DISTINCT data.event_id) FILTER (WHERE data.is_live)::int AS live
+          FROM data JOIN live_events le ON le.event_id = data.event_id
       `, [eventIds, homeScores, awayScores, statuses, clocks, stypes, isLives]);
 
-      totalUpdated = result.rowCount || 0;
-      liveGames = (result.rows || []).filter((r) => r.is_live === true).length;
+      totalUpdated = result.rows[0]?.changed || 0;
+      liveGames = result.rows[0]?.live || 0;
     }
 
     // ── Time-window is_live reconciliation ──────────────────────────
@@ -306,9 +318,10 @@ async function updateAllScores() {
     const matchedIds = (allUpdates || []).map((u) => u.eventId);
     let windowLive = 0;
     try {
+      // Computed for every event in the window, written only where it differs.
       const reconResult = await postgresService.query(`
-        UPDATE live_events le
-        SET is_live = (
+        WITH calc AS (
+        SELECT le.event_id, (
               -- A tennis tournament is live only while ESPN shows a match on
               -- (set above); its dates span a week of mostly no play.
               le.sport_type <> 'Tennis'
@@ -336,13 +349,20 @@ async function updateAllScores() {
                       ('Final','Full Time','Postponed','Canceled','Cancelled','Suspended','Completed')
                   )
               )
-            )
+            ) AS live
+          FROM live_events le
         WHERE le.event_start <= NOW() + INTERVAL '1 day'
           AND le.event_end   >= NOW() - INTERVAL '1 day'
           AND NOT (le.event_id = ANY($1::text[]))
-        RETURNING le.is_live
+        ), upd AS (
+          UPDATE live_events t SET is_live = calc.live
+            FROM calc
+           WHERE t.event_id = calc.event_id AND t.is_live IS DISTINCT FROM calc.live
+          RETURNING 1
+        )
+        SELECT count(*) FILTER (WHERE live)::int AS live FROM calc
       `, [matchedIds]);
-      windowLive = (reconResult.rows || []).filter((r) => r.is_live === true).length;
+      windowLive = reconResult.rows[0]?.live || 0;
       liveGames += windowLive;
     } catch (reconErr) {
       // Reconciliation is best-effort; a failure here must not abort

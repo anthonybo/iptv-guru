@@ -18,7 +18,8 @@ export const useCast = () => {
   const [isCasting, setIsCasting] = useState(false);
   const [castSession, setCastSession] = useState(null);
   const retryCountRef = useRef(0);
-  const MAX_RETRIES = 5; // Stop trying after 5 attempts (5 seconds)
+  // The SDK loads async (index.html), and on a slow connection arrives after 5 s: 30 s (review, 2026-11-26).
+  const MAX_RETRIES = 30;
 
   // Initialize Cast API (singleton - only one instance initializes)
   useEffect(() => {
