@@ -285,8 +285,8 @@ search-channel batch query and the EPG-first query both hit the 30s
 Do **not** answer this by changing `shared_buffers` again. On 2026-10-16, still
 at the 128MB default, the startup prewarm took **5,563s** and the day logged 22
 statement timeouts. Both settings have failed. This search had already been
-"fixed" four times by moving a knob: statement_timeout 5s -> 8s (a21ff08) -> 25s
-(4d0b425) -> 30s, then a prewarm (f285789), then this. Each fix held for a few
+"fixed" four times by moving a knob: statement_timeout 5s -> 8s (fa6f7b7) -> 25s
+(a7d2cec) -> 30s, then a prewarm (cdd7db6), then this. Each fix held for a few
 weeks while `iptv_channels_search` kept growing.
 
 **Also wrong along the way:** I quoted pg_stats' `n_distinct` for `name` as
@@ -563,3 +563,97 @@ and the request was wrong. The fix was `sort: opts.sort || undefined`
 
 **Lesson:** a ranking change isn't done until the page's own request is checked. Read the
 parameters the frontend actually sends, not the backend's default.
+
+## "Seamless" copy switch that restarted the copy anyway (2026-11-26, fixed same day)
+
+**Area:** `frontend/src/pages/VOD/detail/HandoffPlayer.jsx`
+
+**What was changed:** When playback switches copy, the next copy loads hidden and muted
+while the current one plays, and takes over on its `playing` event, so the picture never
+goes black. Shipped with a test that checked the visible `<video>`'s `src` after the swap.
+
+**What actually happened:** The hidden player was rendered inside its own wrapper `<div>`,
+and the visible one directly under the outer div. React keeps an element across a re-render
+only among siblings of one parent, so on the swap it unmounted the hidden (already playing)
+`<video>` and mounted a new one with the same URL. That meant a black cold start every time,
+plus a second connection to the provider, which a one-slot account can refuse. Also, A→B→A
+before B played left B loading forever, and it later replaced A.
+
+**What was measured:** A repro from the 2026-11-26 review: after `playing` on the hidden
+video, the visible `<video>` was a different node, and the old node was disconnected with
+src "". The shipped test passed because it only compared `src` strings.
+
+**Fix:** Both players are siblings under one parent, keyed by their own id, so the same
+element stays mounted. The test now asserts the element is the same node
+(`detail/handoff.test.jsx`). **Lesson:** to test "the same element survives", compare nodes,
+not attributes.
+
+## Repeats in "Recent" paging: per-title NOT EXISTS checks timed out (2026-11-26, fixed same day)
+
+**Area:** `backend/routes/vod/browseMovies.js`, `browseSeries.js` (one account, sort Recent)
+
+**What was changed:** A title whose newest copy was above the page cursor came back on a later
+page through its older copies. The first fix added two correlated `NOT EXISTS` checks per
+grouped title in the `HAVING`: "this account has a copy of it newer than the cursor", by
+`series_id` / `movie_id`, or by name key for unidentified titles.
+
+**Why it looked right:** It said exactly what was wrong, and the test fixture (a few rows)
+passed at once.
+
+**What actually happened:** On account 52 the TV shows page 3 timed out at 30 s. The checks
+were planned through the global `series_id` and name-key indexes, which cover every account,
+once per grouped title. `EXPLAIN` of the same page without them: 2.5 ms.
+
+**Fix:** One `shown` CTE, reading this account's copies above the cursor through the
+`(source_id, added_at/updated_at)` index, and a single anti-join against it. 8 pages: 4.5 s for
+shows, 0.7 s for movies, 0 repeats. **Lesson:** a correlated check per group is a query per
+group; build the excluded set once from the index that already scopes to the account.
+
+## Cutting a silent movie response "so the player can switch copies" (2026-11-25, found not working 2026-12-23)
+
+**Area:** `backend/routes/vodStream.js`, `frontend/vite.config.mjs`, `frontend/src/pages/VOD/detail/StreamPlayer.jsx`
+
+**What was changed:** When a provider goes silent for 10 s with the connection open, the server
+destroys the response, expecting the browser to raise an error and the player to move on.
+
+**What actually happened:** Movies load through the Vite proxy (:3000), which doesn't pass a cut
+response on: the browser's connection stays open with no error. The player's own watchdog hid
+this until it had already reported once with no other copy free. It reported once per player, so
+the next freeze was permanent (Tropic Thunder, 10:02).
+
+**What was measured:** Response cut after 1 s: seen at 1.0 s directly, still open at 8 s through
+the proxy. In the log, the 22:08:31 cut was followed by no new request at all. The test for the
+cut (`vodProxyIdle.test.js`) passed because it talks to Express without the proxy.
+
+**The cause underneath (same day):** the providers weren't failing. The Vite proxy never dropped a
+request the browser abandoned before its first byte (2.5 s on these providers, so most seeks and
+copy switches), and each held a provider connection. 7 were stuck at once, on accounts that allow
+2. Direct downloads ran at 3-6 MB/s meanwhile. Isolated test: 5 of 5 abandoned requests stayed
+open, 0 of 5 with the `proxyReq` hook in `vite.config.mjs`.
+
+**Lesson:** test a "the browser will notice" fix through the same path the browser uses. And before
+blaming a provider, count the connections already open to it.
+
+## Treating a freezing live tile as a starved account (2026-11-28, found wrong 2026-12-25)
+
+**Area:** `backend/routes/streamHls.js`, `backend/services/liveInputArgs.js`, `frontend/src/hooks/multiview/useStreamDeadRecovery.js`
+
+**What was changed:** A Reelz tile kept freezing on an account at 2/2 connections. It was put down
+to other people starving the account, so the playlist window grew from 24 s to 60 s, and a tile that
+died 3 times in 5 minutes went looking for another copy. The refresh in between only remounts the
+player: it rejoins the same ffmpeg, so it "succeeded" in 200-400 ms and changed nothing.
+
+**What actually happened:** The tile still froze (307 reconnects in about 70 minutes). The provider hangs up
+every few seconds and sends the last 20-40 s again on reconnect. ffmpeg kept the repeats and
+squeezed them in one tick apart: a "2 s" segment held 2,472 frames (12 MB), and the browser
+froze on it.
+
+**What was measured:** Frame times inside the segments, not the reconnect count. Fake provider, 5
+cuts: about 600 squeezed frames per cut before, 0 after, none missing. Real provider after the fix:
+10 reconnects, 0 squeezed, 0 gaps, largest segment 0.8 MB.
+
+**Rejected on the way:** the same filter with `+igndts` kept. It guesses decode times, and one
+frame went missing at every join.
+
+**Lesson:** a reconnect in the log looks like the provider's fault. Look at what we made of it
+(segment sizes and frame times) before saying it can't be fixed here.

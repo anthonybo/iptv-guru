@@ -80,3 +80,7 @@ backend/data/epg.db
 # Ad-hoc DB backups — these contain source credentials in plaintext columns.
 backend/data/backups/
 .impeccable/review/.test-account.json
+
+# Design mocks and review screenshots: built from real account data
+.impeccable/mocks/
+.impeccable/review/
