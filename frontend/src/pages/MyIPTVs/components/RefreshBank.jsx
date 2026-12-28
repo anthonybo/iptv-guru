@@ -92,7 +92,8 @@ const RefreshBank = ({
         role="group"
         aria-label="Refresh"
         className={[
-          'inline-flex items-stretch rounded-xl overflow-hidden',
+          // Phones: the four cells scroll sideways inside the bank instead of pushing the page wider.
+          'inline-flex max-w-full items-stretch rounded-xl overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
           'border border-emerald-500/40 bg-slate-950/30',
           'shadow-lg shadow-emerald-900/20',
           allDisabled ? 'opacity-40 pointer-events-none' : ''
@@ -119,7 +120,7 @@ const RefreshBank = ({
               aria-label={mode.title}
               aria-pressed={isActive}
               className={[
-                'group/cell relative inline-flex items-center gap-1.5 px-3 py-2.5',
+                'group/cell relative inline-flex shrink-0 items-center gap-1.5 px-3 py-2.5',
                 'transition-[background-color,color,opacity] duration-150 ease-[cubic-bezier(0.4,0,0.2,1)]',
                 idx > 0 ? 'border-l border-emerald-500/25' : '',
                 mode.minW,

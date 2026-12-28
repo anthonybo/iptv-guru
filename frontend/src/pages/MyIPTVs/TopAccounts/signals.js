@@ -50,17 +50,19 @@ export const SIGNALS = [
   },
   {
     key: 'conns', name: 'Streams at once', color: '#60a5fa',
-    label: (r) => (r.maxConnections ? `${r.maxConnections} stream${r.maxConnections === 1 ? '' : 's'} at once` : null),
-    unknown: 'Streams at once unknown',
-    about: (r) => (r.maxConnections
+    label: (r) => (r.connectionsAssumed ? '1 stream at once (MAC)' : r.maxConnections ? `${r.maxConnections} stream${r.maxConnections === 1 ? '' : 's'} at once` : null),
+    unknown: 'Streams at once not reported',
+    about: (r) => (r.connectionsAssumed
+      ? 'A portal (MAC) login never reports a limit and plays one stream at a time per MAC, so it counts as 1. 10 or more scores full marks.'
+      : r.maxConnections
       ? `The provider allows ${r.maxConnections} stream${r.maxConnections === 1 ? '' : 's'} at the same time on this account (its max connections). More means more Multi-View tiles from one account; 10 or more scores full marks.`
-      : 'The provider did not report how many streams this account may play at once.'),
+      : 'The provider does not say how many streams this account may play at once. This has nothing to do with stream testing: portal (MAC) logins never report it, and a few Xtream panels leave it out. Unknown counts neither for nor against it, but trims the score a little.'),
   },
   {
     key: 'time', name: 'Time left', color: '#fbbf24',
-    label: (r) => (r.daysLeft == null ? null : `${years(r.daysLeft)} left`),
+    label: (r) => (r.noExpiry ? 'Never expires' : r.daysLeft == null ? null : `${years(r.daysLeft)} left`),
     unknown: 'Expiry unknown',
-    about: (r) => (r.daysLeft == null ? 'The provider lists no expiry date for this account, so how long it lasts is unknown.' : `The subscription runs out in ${years(r.daysLeft)}. A year or more scores full marks.`),
+    about: (r) => (r.noExpiry ? 'The provider reports this account as active with no expiry date: it does not run out. Full marks.' : r.daysLeft == null ? 'The provider lists no expiry date for this account, so how long it lasts is unknown.' : `The subscription runs out in ${years(r.daysLeft)}. A year or more scores full marks.`),
   },
   {
     key: 'usa', name: 'USA channels', color: '#f472b6',
@@ -77,9 +79,11 @@ export const SIGNALS = [
 ];
 
 /** Why a signal has no reading, in words. */
-export const unknownWhy = (key) => (key === 'time' ? 'expiry not listed'
-  : key === 'conns' ? 'connections not reported'
-    : key === 'near' ? 'location unknown' : 'not stream-tested');
+export const unknownWhy = (key, tested = false) => (key === 'time' ? 'expiry not listed'
+  : key === 'conns' ? 'provider doesn\'t report connections'
+    : key === 'near' ? 'location unknown'
+      : tested && key === 'speed' ? 'start time not measured'
+        : tested && key === 'picture' ? 'picture not measured' : 'not stream-tested');
 
 export const scoreTone = (s) => (s >= 85 ? 'text-emerald-300' : s >= 70 ? 'text-cyan-300' : 'text-amber-300');
 

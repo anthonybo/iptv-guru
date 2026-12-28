@@ -2,6 +2,18 @@ import React from 'react';
 import { countInputSignals } from './bulkAddHelpers';
 import { FORMAT_EXAMPLES, FormatExampleCard } from './FormatExamples';
 
+// Decode lives in the window's header (AddSourceModal), easy to forget (2026-12-11). This
+// asks it to open, from where the paste is.
+export const OPEN_DECODE_EVENT = 'bulkadd:open-decode';
+const openDecode = () => window.dispatchEvent(new CustomEvent(OPEN_DECODE_EVENT));
+
+/** A paste.sh link, or one long base64-looking blob with no URLs: needs Decode, not Parse. */
+export const looksEncoded = (text) => {
+  const t = text.trim();
+  if (/paste\.sh\//i.test(t)) return true;
+  return t.length >= 120 && !/https?:\/\//i.test(t) && /^[A-Za-z0-9+/=\s]+$/.test(t);
+};
+
 // The paste box: format drawer, Default Server, the sources textarea and Parse / Check.
 const EditPanel = ({
   rawText, setRawText, defaultPortal, setDefaultPortal, parsed, hasPreview, parsing,
@@ -33,6 +45,10 @@ const EditPanel = ({
           </div>
           <div className="mt-1 text-[13px] text-slate-300">
             Paste any mix of Xtream accounts, MAG/Stalker portals, or bulk MAC lists. Each line is auto-detected.
+            {' '}
+            <button type="button" onClick={openDecode} className="text-amber-300 hover:text-amber-200 underline underline-offset-2 decoration-amber-400/50">
+              Encoded paste? Decode it
+            </button>
           </div>
         </div>
         <button
@@ -53,6 +69,15 @@ const EditPanel = ({
           </span>
         </button>
       </div>
+
+      {looksEncoded(rawText) && (
+        <div role="note" className="flex items-center gap-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
+          <span className="flex-1">This looks encoded (a paste.sh link or base64), so Parse won&apos;t find accounts in it. Decode turns it into a list.</span>
+          <button type="button" onClick={openDecode} className="h-7 px-3 rounded-md bg-amber-400/90 text-slate-950 font-semibold hover:bg-amber-300">
+            Open Decode
+          </button>
+        </div>
+      )}
 
       {/* ── FORMAT REFERENCE DRAWER ──────────────────────────────
           Bouncy slide-down using the existing `mv-anim-palette-in`

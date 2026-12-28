@@ -21,7 +21,7 @@ const state = (over = {}) => ({
 const width = () => [...document.querySelectorAll('[class*="max-w-"]')].find((el) => /max-w-(2xl|4xl)/.test(el.className)).className.match(/max-w-(2xl|4xl)/)[0];
 
 describe('Add IPTV Source window size (2026-11-24: it shrank and flashed as a bulk run finished)', () => {
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); });
 
   it('keeps the Bulk Add size whether or not a run is going, and is narrower on the single-account tabs', async () => {
     app.current = state();

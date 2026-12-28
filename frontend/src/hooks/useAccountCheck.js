@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import iptvSourcesService from '../services/iptvSourcesService';
+import { describeForLog } from '../components/BulkAdd/bulkDraft';
 
 // Bulk add's "Check accounts": looks up each pasted account without adding it.
 // Three passes, because they cost very different amounts:
@@ -75,28 +76,31 @@ export const meetsMinDays = (r, minDays, now = Date.now()) => {
 };
 
 /**
- * The connection checkboxes: each max-connections value among working accounts,
- * most first, with how many accounts have it. `null` = the portal didn't say
- * (Stalker never does).
+ * The "at least N connections" slider (2026-12-10, replacing one checkbox per exact value):
+ * 0 lets everything through; otherwise only working accounts allowing N or more pass.
+ * An account that doesn't say (Stalker never does) doesn't pass.
  */
-export function connectionOptions(entries, results) {
-  const counts = new Map();
-  entries.forEach((e) => {
-    const r = results[accountKey(e)];
-    if (!isWorking(r)) return;
-    const v = r.maxConnections ?? null;
-    counts.set(v, (counts.get(v) || 0) + 1);
-  });
-  return [...counts.entries()]
-    .map(([value, count]) => ({ value, count }))
-    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
-}
-
-/** Passes when nothing is ticked, or the account's max connections is ticked. */
-export const meetsConnections = (r, ticked) => {
-  if (!ticked || ticked.size === 0) return true;
-  return isWorking(r) && ticked.has(r.maxConnections ?? null);
+export const meetsMinConnections = (r, min) => {
+  if (!min) return true;
+  return isWorking(r) && (r.maxConnections ?? 0) >= min;
 };
+
+/**
+ * "Hide maxed out" (2026-12-10): with it on, an account whose connections are all in use
+ * (1/1, 2/2) doesn't pass. It can't be stream-tested either. Accounts that don't report
+ * connections pass; so does everything with the filter off.
+ */
+export const isMaxedOut = (r) => Boolean(r && r.maxConnections != null && r.maxConnections > 0
+  && (r.activeConnections ?? 0) >= r.maxConnections);
+export const meetsFreeConnection = (r, on) => !on || (isWorking(r) && !isMaxedOut(r));
+
+/** For the slider: the most connections any working account allows, and how many allow at least each n (index n). */
+export function connectionCounts(entries, results) {
+  const values = entries.map((e) => results[accountKey(e)]).filter(isWorking).map((r) => r.maxConnections ?? 0);
+  const max = Math.max(0, ...values);
+  const atLeast = Array.from({ length: max + 1 }, (_, n) => values.filter((v) => v >= n).length);
+  return { max, atLeast };
+}
 
 /** The first stream test in flight: its account and how far it has got. */
 function testingNow(results) {
@@ -111,11 +115,21 @@ const defaultCheck = (e, signal, part, opts) => iptvSourcesService.checkAccount(
 export function useAccountCheck({ check = defaultCheck } = {}) {
   const [results, setResults] = useState({});
   const runRef = useRef(null);
+  // Which accounts get a channel count and a stream test: the preview's filters (expiry,
+  // connections). Every account is still looked up, since the filters need its answer.
+  // The rest wait, marked `held`, and are tested if the filters change to include them.
+  const wantRef = useRef(() => true);
+  const pumpRef = useRef(null);
+  const setWanted = useCallback((fn) => {
+    wantRef.current = fn || (() => true);
+    pumpRef.current?.();
+  }, []);
 
   const stop = useCallback(() => {
     if (!runRef.current) return;
     runRef.current.abort();
     runRef.current = null;
+    pumpRef.current = null;
     // Unfinished rows become "stopped" so the summary doesn't read as still checking.
     setResults((prev) => {
       const next = { ...prev };
@@ -132,7 +146,9 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
     setResults({});
   }, [stop]);
 
-  const start = useCallback((entries) => {
+  // `keep`: check only these and leave the other accounts' results as they are
+  // (finishing a check a page reload cut short).
+  const start = useCallback((entries, { keep = false } = {}) => {
     stop();
     const ctrl = new AbortController();
     runRef.current = ctrl;
@@ -145,11 +161,31 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
       return true;
     });
     const queue = interleaveByHost(unique);
-    setResults(Object.fromEntries(queue.map((e) => [accountKey(e), { state: 'queued' }])));
+    // The latest result per account, readable right away by the filter (state lags a render).
+    const latest = Object.fromEntries(queue.map((e) => [accountKey(e), { state: 'queued' }]));
+    setResults((prev) => (keep ? { ...prev, ...latest } : { ...latest }));
 
     const put = (key, value) => {
       if (signal.aborted) return;
-      setResults((prev) => ({ ...prev, [key]: typeof value === 'function' ? value(prev[key]) : value }));
+      if (typeof value !== 'function') latest[key] = value;
+      setResults((prev) => {
+        const v = typeof value === 'function' ? value(prev[key]) : value;
+        latest[key] = v;
+        return { ...prev, [key]: v };
+      });
+    };
+    const want = (e) => {
+      try { return wantRef.current(e, latest[accountKey(e)]) !== false; } catch (_) { return true; }
+    };
+    // Index of the next job this server should run for a pass, or -1.
+    const nextJob = (h, part) => (part === 'info' ? (h.jobs.info.length ? 0 : -1) : h.jobs[part].findIndex(want));
+    // Waiting counts and tests the filters leave out read as held, not as still running.
+    const markHeld = () => {
+      hosts.forEach((h) => [...h.jobs.channels, ...h.jobs.stream].forEach((e) => {
+        const key = accountKey(e);
+        const held = !want(e);
+        if (Boolean(latest[key]?.held) !== held) put(key, (prev) => ({ ...prev, held }));
+      }));
     };
 
     // Per server: the jobs waiting for it, by pass, and whether one is in flight.
@@ -193,6 +229,7 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
         return;
       }
       put(key, { state: 'done', ...r });
+      console.info(`[BulkAdd] checked ${describeForLog(entry, r)}`);
       if (r?.hostRefusing) relabelRefused(h, r.hostRefusing);
       if (r?.channelsPending) {
         if (h.counted < COUNTS_PER_HOST) {
@@ -275,14 +312,16 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
       for (let n = 0; n < list.length && running.all < MAX_IN_FLIGHT; n += 1) {
         const i = (turn + n) % list.length;
         const h = list[i];
-        const pass = h.busy ? null : PASSES.find(([part]) => h.jobs[part].length && running[part] < (PART_LIMIT[part] ?? MAX_IN_FLIGHT));
+        const pass = h.busy ? null : PASSES.find(([part]) => running[part] < (PART_LIMIT[part] ?? MAX_IN_FLIGHT) && nextJob(h, part) !== -1);
         if (pass) {
           const [part, run] = pass;
+          const [job] = h.jobs[part].splice(nextJob(h, part), 1);
           h.busy = true;
           running.all += 1;
           running[part] += 1;
           last = i;
-          run(h, h.jobs[part].shift()).catch(() => {}).finally(() => {
+          if (latest[accountKey(job)]?.held) put(accountKey(job), (prev) => ({ ...prev, held: false }));
+          run(h, job).catch(() => {}).finally(() => {
             h.busy = false;
             running.all -= 1;
             running[part] -= 1;
@@ -291,7 +330,9 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
         }
       }
       if (last !== -1) turn = last + 1;
+      markHeld();
     };
+    pumpRef.current = pump;
     pump();
   }, [check, stop]);
 
@@ -308,9 +349,11 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
       problems: done.filter((r) => !isWorking(r) && !isNotChecked(r)).length,
       notChecked: done.filter(isNotChecked).length,
       running: values.some((r) => r.state === 'queued' || r.state === 'checking'),
-      counting: done.filter((r) => r.channelsPending).length,
+      counting: done.filter((r) => r.channelsPending && !r.held).length,
       counted: done.filter((r) => r.channelsCounted).length,
-      testing: done.filter((r) => r.streamPending).length,
+      testing: done.filter((r) => r.streamPending && !r.held).length,
+      // Waiting for a count or test that the filters leave out.
+      held: done.filter((r) => r.held && (r.channelsPending || r.streamPending)).length,
       tested: done.filter((r) => r.streamTested).length,
       // Channels done of the tests in flight, as a fraction of an account each.
       testingFraction: done.reduce((n, r) => n + (r.streamPending && r.streamProgress?.total
@@ -319,7 +362,10 @@ export function useAccountCheck({ check = defaultCheck } = {}) {
     };
   }, [results]);
 
-  return { results, start, stop, clear, summary };
+  // Results saved before a page reload (already settled: nothing reads as in flight).
+  const restore = useCallback((saved) => { stop(); setResults(saved || {}); }, [stop]);
+
+  return { results, start, stop, clear, restore, summary, setWanted };
 }
 
 // Sort choices for the preview. Each is a list of [field, direction] keys

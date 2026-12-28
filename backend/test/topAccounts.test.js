@@ -55,7 +55,8 @@ test('expired, nothing played, disabled and not-Active accounts are left out and
 
 test('unknown is not zero, but a fully measured account beats an equal guessed one', () => {
     const measured = top.signalsOf(acct(), NOW);
-    const noExpiry = top.signalsOf(acct({ exp_date: null }), NOW);
+    // Never refreshed (no status): the expiry is truly unknown. (Null + Active means never expires.)
+    const noExpiry = top.signalsOf(acct({ exp_date: null, account_status: null }), NOW);
     assert.strictEqual(noExpiry.time, null);
     const a = top.scoreOf(measured), b = top.scoreOf(noExpiry);
     assert.strictEqual(a.known, 1);
@@ -120,6 +121,26 @@ test('the verifier tests would-be top accounts whose test is missing or old, and
     ];
     const picked = verifier._test.candidates(rows, 5, new Set([rows[3].id]), NOW).map((a) => a.url);
     assert.deepStrictEqual(picked.sort(), ['http://never.tv', 'http://old.tv']);
+});
+
+test("the verifier retests a Bulk Add check that saved no start time, and only that kind", () => {
+    const rows = [
+        acct({ url: 'http://check.tv', origin: 'check', median_ms: null, tested_at: new Date(NOW - 3600e3) }),
+        acct({ url: 'http://timed.tv', origin: 'check', tested_at: new Date(NOW - 3600e3) }),
+        acct({ url: 'http://test.tv', origin: 'test', median_ms: null, tested_at: new Date(NOW - 3600e3) }),
+    ];
+    const picked = verifier._test.candidates(rows, 5, new Set(), NOW).map((a) => a.url);
+    assert.deepStrictEqual(picked, ['http://check.tv']);
+});
+
+test('an Xtream account with no expiry date and status Active never expires; a portal without one is unknown', () => {
+    const forever = top.signalsOf(acct({ exp_date: null }), NOW);
+    assert.strictEqual(forever.time, 1);
+    assert.strictEqual(top.signalsOf(acct({ exp_date: '', account_status: null }), NOW).time, null, 'never refreshed: unknown');
+    assert.strictEqual(top.signalsOf(acct({ type: 'stalker', exp_date: null }), NOW).time, null);
+    const r = top.rank([acct({ url: 'http://portal5458.com', exp_date: null })], { n: 1, now: NOW });
+    assert.strictEqual(r.top[0].readings.noExpiry, true);
+    assert.strictEqual(r.top[0].known, 100);
 });
 
 test("what the verifier keeps: plays and no-video, a refused login as a fail; not rate limits or full connections", async () => {

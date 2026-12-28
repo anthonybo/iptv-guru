@@ -67,6 +67,14 @@ function summarizeTest(results, { passed, tested } = {}) {
     };
 }
 
+/**
+ * An Xtream panel that answers with exp_date null and status Active is saying the
+ * account never expires (2026-12-11: portal5458.com, read from player_api). Same
+ * reading as Bulk Add's check. A portal (MAC) with no date says nothing either way.
+ */
+const noExpiry = (a) => a.type === 'xtream' && (a.exp_date == null || a.exp_date === '')
+    && /^active$/i.test(a.account_status || '');
+
 /** The account's seven readings as 0..1 (null = never measured). */
 function signalsOf(a, now = Date.now()) {
     const days = daysLeft(a.exp_date, now);
@@ -77,7 +85,7 @@ function signalsOf(a, now = Date.now()) {
         picture: tested ? pictureValue(a.best_height) : null,
         speed: tested && a.median_ms ? clamp((6000 - a.median_ms) / 5000) : null,
         conns: mc ? clamp((Math.log2(Math.min(mc, 10)) / Math.log2(10)) * 0.85 + (mc >= 2 ? 0.15 : 0)) : null,
-        time: days == null ? null : clamp(days / 365),
+        time: noExpiry(a) ? 1 : days == null ? null : clamp(days / 365),
         usa: clamp(Math.log10(1 + (a.usa_channels || 0)) / Math.log10(1 + 3000)),
         near: !a.server_country ? null : NEAR.test(a.server_country) ? 1 : EUROPE.test(a.server_country) ? 0.6 : 0.35,
     };
@@ -230,6 +238,7 @@ function rank(accounts, { n = 5, spread = true, weights = WEIGHTS, now = Date.no
             medianMs: a.median_ms ?? null,
             maxConnections: a.max_connections > 0 && a.max_connections <= MAX_REAL_CONNECTIONS ? a.max_connections : null,
             daysLeft: daysLeft(a.exp_date, now),
+            noExpiry: noExpiry(a),
             usaChannels: a.usa_channels || 0,
             uhdChannels: a.uhd_channels || 0,
             city: a.server_city || null,
@@ -325,7 +334,22 @@ async function importTests(userId, entries, origin = 'browser') {
     return { saved };
 }
 
+/**
+ * loadAccounts, reused for up to maxAgeMs (2026-11-26). The sources map polls /source-stats
+ * every 2 minutes per open tab, and each load runs a regex over every category (~60k rows,
+ * 260 ms warm, logged slow 64 times in 2 days). A minute-old score is fine there.
+ */
+const accountsCache = new Map(); // userId -> { at, promise }
+function loadAccountsCached(userId, maxAgeMs = 60 * 1000) {
+    const hit = accountsCache.get(userId);
+    if (hit && Date.now() - hit.at < maxAgeMs) return hit.promise;
+    const promise = loadAccounts(userId);
+    accountsCache.set(userId, { at: Date.now(), promise });
+    promise.catch(() => accountsCache.delete(userId)); // a failure isn't kept
+    return promise;
+}
+
 module.exports = {
     WEIGHTS, USA_CATEGORY, summarizeTest, signalsOf, scoreOf, freshnessOf, gateOf, serverKeys, rank,
-    loadAccounts, topAccounts, recordStreamTest, importTests, hostOf,
+    loadAccounts, loadAccountsCached, topAccounts, recordStreamTest, importTests, hostOf,
 };

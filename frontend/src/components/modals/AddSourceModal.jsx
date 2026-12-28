@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAppContext } from '../../contexts/AppContext';
 import DecodeTool from '../DecodeTool';
+import { OPEN_DECODE_EVENT } from '../BulkAdd/EditPanel';
 import { showToast } from '../Toast';
 import Configuration from '../../Configuration';
 import iptvSourcesService from '../../services/iptvSourcesService';
@@ -37,6 +38,12 @@ export default function AddSourceModal() {
 
   // Decode sits apart from the three tabs; its result goes to Bulk Add.
   const [decodeOpen, setDecodeOpen] = useState(false);
+  // Bulk Add's "Decode it" links open it from where the paste is.
+  useEffect(() => {
+    const open = () => setDecodeOpen(true);
+    window.addEventListener(OPEN_DECODE_EVENT, open);
+    return () => window.removeEventListener(OPEN_DECODE_EVENT, open);
+  }, []);
   const [bulkPaste, setBulkPaste] = useState(null); // { text, nonce } until Bulk Add takes it
   const [tab, setTab] = useState(null); // the Configuration tab showing
   useEffect(() => {
@@ -137,10 +144,11 @@ export default function AddSourceModal() {
               onClick={() => setDecodeOpen((v) => !v)}
               aria-pressed={decodeOpen}
               title="Decode base64 or an encrypted paste.sh link"
-              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border transition ${
+              // Amber, unlike anything else in the window, so it's findable (2026-12-11).
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md border transition ${
                 decodeOpen
-                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100'
-                  : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:bg-slate-900 hover:text-slate-100'
+                  ? 'border-amber-300 bg-amber-400 text-slate-950'
+                  : 'border-amber-400/60 bg-amber-400/15 text-amber-100 hover:bg-amber-400/25 hover:border-amber-300'
               }`}
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">

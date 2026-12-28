@@ -370,6 +370,24 @@ describe('parseBulkSources — one server, a list of user:pass lines', () => {
     expect(r.entries).toEqual([xtream('http://srv.tv:8080', 'alice', 'hunter2')]);
   });
 
+  it('reads "User X" / "Pass X" labels written with a space, one block per account', () => {
+    // 2026-12-09: a seller's list used "User abc" and "Pass xyz" (no colon), three blocks under the same server.
+    const r = clean(parseBulkSources(
+      'http://srv.tv:2086\nUser alice\nPass hunter2\n\nhttp://srv.tv:2086\nUser Trial\nPass Trial123\n\nhttp://srv.tv:2086\nUsername e7sn2ps4\nPassword 0000',
+    ));
+    expect(r.entries).toEqual([
+      xtream('http://srv.tv:2086', 'alice', 'hunter2'),
+      xtream('http://srv.tv:2086', 'Trial', 'Trial123'),
+      xtream('http://srv.tv:2086', 'e7sn2ps4', '0000'),
+    ]);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('does not read a sentence that starts with "user" as a login', () => {
+    const r = clean(parseBulkSources('http://srv.tv:2086\nUser accounts expire monthly\nPass it on'));
+    expect(r.entries).toEqual([]);
+  });
+
   it('says where to put the server when a list of accounts has none', () => {
     const r = clean(parseBulkSources('alice:hunter2'));
     expect(r.entries).toEqual([]);

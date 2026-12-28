@@ -98,7 +98,9 @@ it('makes the same partition as CREATE TABLE ... PARTITION OF, and rows route to
     assert.strictEqual(await pg.ensureChannelsPartition(NEW), `iptv_channels_p_${NEW}`);
     const a = await shape(OLD);
     const b = await shape(NEW);
-    assert.ok(a.indexes.length >= 10, 'the parent has its indexes');
+    // The parent's indexes are there (fewer since migration 084 dropped unused ones), including
+    // the name trigram index the save path flushes by name.
+    assert.ok(a.indexes.length >= 5 && a.indexes.some((r) => r.includes('gin_trgm_ops')), 'the parent has its indexes');
     assert.ok(b.indexes.every((r) => !r.endsWith('| ')), 'every index is attached to a parent index');
     assert.deepStrictEqual(b, a);
 

@@ -57,7 +57,7 @@ describe('BulkAddSources progress stream', () => {
       json: async () => ({ timestamp: new Date().toISOString(), uptime: 100000 }),
     })));
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); vi.unstubAllGlobals(); });
 
   it('keeps loading through a connection error (no data)', async () => {
     const onAllDone = vi.fn();

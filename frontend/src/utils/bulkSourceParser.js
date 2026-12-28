@@ -51,10 +51,16 @@ const foldStyled = (text) => arrowToColon(text).replace(/([^\s:=|,]+)(\s*[:=])/g
 
 const normalizeMac = (mac) => mac.toUpperCase();
 
+// "User abc" / "Pass xyz" with only a space (2026-12-09, a seller's list). Only a line that is
+// exactly the label and one value, so a sentence starting with "User" or "Pass" isn't a login.
+const SPACED_USERNAME_RE = /^user(?:name)?\s+(\S+)$/i;
+const SPACED_PASSWORD_RE = /^pass(?:word)?\s+(\S+)$/i;
+
 const extractUserPass = (line) => {
   const cleaned = line.replace(URL_RE, ' ');
-  const uMatch = cleaned.match(USERNAME_LABEL_RE);
-  const pMatch = cleaned.match(PASSWORD_LABEL_RE);
+  const bare = cleaned.trim();
+  const uMatch = cleaned.match(USERNAME_LABEL_RE) || bare.match(SPACED_USERNAME_RE);
+  const pMatch = cleaned.match(PASSWORD_LABEL_RE) || bare.match(SPACED_PASSWORD_RE);
   if (!uMatch && !pMatch) return null;
   return {
     username: uMatch ? stripTrailingPunctuation(uMatch[1]) : null,

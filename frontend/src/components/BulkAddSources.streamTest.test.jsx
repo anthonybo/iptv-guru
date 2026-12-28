@@ -93,7 +93,7 @@ async function check(users) {
 }
 
 describe('BulkAddSources "Check accounts" stream test', () => {
-  afterEach(() => { cleanup(); vi.clearAllMocks(); hold.streams = null; });
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); vi.clearAllMocks(); hold.streams = null; });
 
   it('shows each row\'s stream result, with the stream pass in the pinned progress bar until it is done', async () => {
     let release;
@@ -140,7 +140,7 @@ describe('BulkAddSources "Check accounts" stream test', () => {
 });
 
 describe('BulkAddSources "Check accounts" runs the IPTV page\'s stream test', () => {
-  afterEach(() => { cleanup(); vi.clearAllMocks(); hold.streams = null; });
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); vi.clearAllMocks(); hold.streams = null; });
 
   it('shows how many of the page\'s five picks played, each channel on hover, and the pass can be stopped', async () => {
     let release;
@@ -162,7 +162,7 @@ describe('BulkAddSources "Check accounts" runs the IPTV page\'s stream test', ()
 });
 
 describe('BulkAddSources "Check accounts" stream test progress', () => {
-  afterEach(() => { cleanup(); vi.clearAllMocks(); hold.streams = null; });
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); vi.clearAllMocks(); hold.streams = null; });
 
   it('moves the bar and the row per channel while an account is being tested, pulsing until it is done', async () => {
     let release;
@@ -182,7 +182,7 @@ describe('BulkAddSources "Check accounts" stream test progress', () => {
 });
 
 describe('BulkAddSources "Check accounts" on one server', () => {
-  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+  afterEach(() => { cleanup(); window.sessionStorage.clear(); window.localStorage.removeItem('bulkAddTodo'); vi.clearAllMocks(); });
 
   it('counts two accounts per server up front; the rest get their count from their own stream test', async () => {
     render(<BulkAddSources />);

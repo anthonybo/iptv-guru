@@ -68,6 +68,29 @@ describe('Top accounts dock', () => {
     expect(screen.getByText('stream test 73 days old · score trimmed 20% for it')).toBeTruthy();
   });
 
+  it('a tested account missing only its start time does not read as untested', async () => {
+    svc.get.mockReset().mockResolvedValue({ ...DATA, top: [acct(1086, '193.109.108.18', 81, { known: 90, signals: { ...DATA.top[0].signals, speed: null }, readings: { ...DATA.top[0].readings, medianMs: null, testedAt: new Date().toISOString() } })] });
+    render(<TopAccountsDock changeKey="a" />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Top \d+/ }));
+    expect(screen.getByText('start time not measured · score trimmed 10% for it')).toBeTruthy();
+    expect(screen.queryByText(/not stream-tested/)).toBeNull();
+  });
+
+  it('an account that never expires says so instead of "Expiry unknown"', async () => {
+    svc.get.mockReset().mockResolvedValue({ ...DATA, top: [acct(1038, 'portal5458.com', 95, { readings: { ...DATA.top[0].readings, daysLeft: null, noExpiry: true } })] });
+    render(<TopAccountsDock changeKey="a" />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Top \d+/ }));
+    expect(screen.getByText('Never expires')).toBeTruthy();
+    expect(screen.queryByText('Expiry unknown')).toBeNull();
+  });
+
+  it('a MAC login says its one stream is assumed', async () => {
+    svc.get.mockReset().mockResolvedValue({ ...DATA, top: [acct(1024, 'nxtbox.uk', 71, { type: 'stalker', readings: { ...DATA.top[0].readings, maxConnections: 1, connectionsAssumed: true } })] });
+    render(<TopAccountsDock changeKey="a" />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Top \d+/ }));
+    expect(screen.getByText('1 stream at once (MAC)')).toBeTruthy();
+  });
+
   it('Escape closes the drawer, and 10 asks for ten (remembered)', async () => {
     render(<TopAccountsDock changeKey="a" />);
     fireEvent.click(await screen.findByRole('button', { name: /^Top \d+/ }));

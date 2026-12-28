@@ -17,7 +17,7 @@ const known = (s) => {
 // score (only accounts verified this week have one), for the "Smart" sizing.
 router.get('/', authMiddleware, requireAuth, async (req, res) => {
     try {
-        const [stats, accounts] = await Promise.all([contentStats.forUser(req.user.id), top.loadAccounts(req.user.id)]);
+        const [stats, accounts] = await Promise.all([contentStats.forUser(req.user.id), top.loadAccountsCached(req.user.id)]);
         const ranked = top.rank(accounts, { n: 100000, spread: false, verifiedOnly: true }).top;
         const scores = Object.fromEntries(ranked.map((a) => [a.id, a.score]));
         res.json({

@@ -29,6 +29,9 @@ const classify = (passed, tested) => {
 const toDiagnostics = (r) => {
   const results = (r.streamResults || []).map((x) => ({
     channelName: x.name, category: x.category, status: x.status, error: x.error, resolution: x.resolution,
+    // Start time and the 4K flag feed Top accounts' "start time" and "best picture" (2026-12-11:
+    // dropping them left every Bulk Add-tested account at "Start time unknown").
+    responseTime: x.responseTime ?? null, uhd: !!x.uhd,
   }));
   const tested = r.streamSamples || results.length;
   const passed = r.streamPasses ?? results.filter((x) => x.status === 'passed').length;

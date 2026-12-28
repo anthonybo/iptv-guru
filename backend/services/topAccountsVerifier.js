@@ -67,13 +67,21 @@ async function noteTry(sourceId, outcome) {
     );
 }
 
-/** Who to test next: would-be top n (plus a few) whose test is missing or old. */
+/**
+ * Bulk Add's check saved its tests without start times until 2026-12-11, so those
+ * accounts showed "Start time unknown" and scored 10 points short. One test
+ * here fills it in (its origin becomes 'test', so it isn't asked again).
+ */
+const missingStart = (a) => a.origin === 'check' && a.passed > 0 && !a.median_ms;
+
+/** Who to test next: would-be top n (plus a few) whose test is missing, old, or lacks a start time. */
 function candidates(rows, n, skip, now) {
     const ranked = top.rank(rows, { n: n + BUFFER, now }).top;
     const byId = new Map(rows.map((a) => [a.id, a]));
     return ranked
         .map((t) => byId.get(t.id))
-        .filter((a) => a && !skip.has(a.id) && !(a.tested > 0 && now - new Date(a.tested_at).getTime() < RETEST_AFTER_MS));
+        .filter((a) => a && !skip.has(a.id)
+            && !(a.tested > 0 && now - new Date(a.tested_at).getTime() < RETEST_AFTER_MS && !missingStart(a)));
 }
 
 const entryOf = (a) => (a.type === 'stalker'

@@ -6,7 +6,8 @@ import useTestResults, { storeTestResults } from './useTestResults';
 
 const portal = (mac) => ({ type: 'stalker', server: 'http://nxtbox.uk:80/c/', mac });
 const plays = { stream: 'plays', streamPasses: 4, streamSamples: 5, streamResults: [
-  { name: 'BBC One', status: 'passed', resolution: '1080p' },
+  { name: 'BBC One', status: 'passed', resolution: '1080p', responseTime: 1400 },
+  { name: 'Sky 4K', status: 'passed', resolution: '2160p', responseTime: 2100, uhd: true },
   { name: 'ITV', status: 'failed', error: 'HTTP 404' },
 ] };
 
@@ -32,7 +33,9 @@ describe("Bulk Add's stream test carries onto the added account", () => {
     const out = carryCheckResults(entries, (e) => checks[e.mac || e.username], sources);
     expect(Object.keys(out).sort()).toEqual(['11', '13', '14']);
     expect(out[11]).toMatchObject({ status: 'partial', passed: 4, tested: 5 });
-    expect(out[11].diagnostics.results[0]).toMatchObject({ channelName: 'BBC One', status: 'passed' });
+    expect(out[11].diagnostics.results[0]).toMatchObject({ channelName: 'BBC One', status: 'passed', responseTime: 1400, uhd: false });
+    // Start time and the 4K flag are what Top accounts scores "start time" and "best picture" from.
+    expect(out[11].diagnostics.results[1]).toMatchObject({ responseTime: 2100, uhd: true });
     expect(out[13]).toMatchObject({ status: 'failed', passed: 0, tested: 5, error: 'HTTP 444' });
     expect(out[14]).toMatchObject({ status: 'passed', passed: 5, tested: 5 });
   });

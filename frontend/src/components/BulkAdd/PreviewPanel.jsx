@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  SORTS, accountKey, connectionOptions, isExpired, isNotWorking, isWorking, sortedIndexes,
+  SORTS, accountKey, connectionCounts, isExpired, isMaxedOut, isNotWorking, isWorking, sortedIndexes,
 } from '../../hooks/useAccountCheck';
 import { renderPreviewRow } from './PreviewRow';
 
@@ -8,15 +8,30 @@ import { renderPreviewRow } from './PreviewRow';
 // filters, the rows, and the Add button.
 const PreviewPanel = ({
   preview, parsed, accountCheck, checkingExisting, passesFilters,
-  sortMode, setSortMode, minDays, setMinDays, connFilter, setConnFilter, toggleConn,
+  sortMode, setSortMode, minDays, setMinDays, minConns, setMinConns, hideFull = false, setHideFull,
   setAllSelection, toggleEntry, handleRemove, handleRemoveExpired, handleRemoveNotWorking, handleSubmit,
+  unfinishedCount = 0, finishChecking, batchSize = 100, setBatchSize, splitBatch,
 }) => {
   const total = preview.length;
   const existingCount = preview.filter((e) => e.alreadyExists).length;
   const newCount = total - existingCount;
   const selectedCount = preview.filter((e) => e.selected && passesFilters(e)).length;
   const shown = sortedIndexes(preview, accountCheck.results, sortMode).filter((i) => passesFilters(preview[i]));
-  const connChoices = connectionOptions(preview, accountCheck.results);
+  const conns = connectionCounts(preview, accountCheck.results);
+  // The batch is always smaller than the list, so Split always has something to park.
+  const batchN = Math.max(1, Math.min(batchSize, total - 1));
+  const maxedCount = preview.filter((e) => { const r = accountCheck.results[accountKey(e)]; return isWorking(r) && isMaxedOut(r); }).length;
+  // The expiry slider reaches the longest-lasting working account (2026-12-10: it stopped
+  // at 1 year while accounts ran 2+ years), in whole months, at least a year, at most 10.
+  const nowMs = Date.now();
+  const longest = preview.reduce((m, e) => {
+    const r = accountCheck.results[accountKey(e)];
+    return isWorking(r) && r.expDate ? Math.max(m, (r.expDate * 1000 - nowMs) / 86400000) : m;
+  }, 0);
+  const dayMax = Math.min(3650, Math.max(365, Math.ceil(longest / 30) * 30));
+  const dayStops = [30, 90, 180, 365, 730, 1095, 1460].filter((d) => d <= dayMax);
+  const daysLabel = (d) => (d >= 365 ? `${+(d / 365).toFixed(1)} yr` : `${d}d`);
+  const connStops = [1, 2, 3, 4, 5].filter((n) => n <= conns.max);
   const { summary } = accountCheck;
   const countTotal = summary.counting + summary.counted;
   const testTotal = summary.testing + summary.tested;
@@ -196,6 +211,16 @@ const PreviewPanel = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+        {unfinishedCount > 0 && (
+          <button
+            type="button"
+            onClick={finishChecking}
+            title="The page reloaded before these were checked. Checks only these; the results you already have stay."
+            className="h-8 px-3 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-colors"
+          >
+            Finish checking ({unfinishedCount})
+          </button>
+        )}
         {expiredCount > 0 && (
           <button
             type="button"
@@ -256,6 +281,32 @@ const PreviewPanel = ({
         </div>
       )}
 
+      {/* Any list over 10 (2026-12-11: 75 accounts showed no bar while it needed more than the default 100). */}
+      {total > 10 && splitBatch && (
+        <div className="flex items-center gap-2 flex-wrap rounded-lg border border-cyan-500/25 bg-cyan-500/5 px-3 py-2 text-xs text-slate-300">
+          <span>Try a batch first: work on</span>
+          <input
+            type="number"
+            min={10}
+            max={total - 1}
+            step={10}
+            value={batchN}
+            onChange={(e) => setBatchSize(Math.max(1, Math.min(total - 1, Number(e.target.value) || 1)))}
+            aria-label="Batch size"
+            className="w-20 h-7 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs text-slate-100 tabular-nums"
+          />
+          <span>of {total.toLocaleString()} now and park the other {(total - batchN).toLocaleString()} on the to-do list, by server.</span>
+          <button
+            type="button"
+            onClick={() => splitBatch(batchN)}
+            title="Keeps the accounts passing your filters first. Accounts already added or found not working aren't parked."
+            className="h-7 px-3 rounded-md border border-cyan-500/40 bg-cyan-500/10 font-semibold text-cyan-100 hover:bg-cyan-500/20"
+          >
+            Split
+          </button>
+        </div>
+      )}
+
       {accountCheck.summary.done > 0 && (
         <div className="flex items-center gap-3 flex-wrap rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2">
           <label htmlFor="bulk-min-days" className="text-xs text-slate-400 shrink-0">Expires in at least</label>
@@ -263,19 +314,19 @@ const PreviewPanel = ({
             id="bulk-min-days"
             type="range"
             min={0}
-            max={365}
+            max={dayMax}
             step={5}
-            value={minDays}
+            value={Math.min(minDays, dayMax)}
             onChange={(e) => setMinDays(Number(e.target.value))}
             aria-label="Minimum days until expiry"
             aria-valuetext={minDays ? `${minDays} days` : 'any'}
             className="flex-1 min-w-[10rem] accent-cyan-400 cursor-pointer"
           />
           <span className="text-xs font-semibold text-slate-100 tabular-nums w-20 text-right">
-            {minDays ? `${minDays}+ days` : 'Any'}
+            {minDays ? (minDays >= 365 ? `${daysLabel(minDays)}+` : `${minDays}+ days`) : 'Any'}
           </span>
           <div className="flex gap-1">
-            {[30, 90, 180, 365].map((d) => (
+            {dayStops.map((d) => (
               <button
                 key={d}
                 type="button"
@@ -284,38 +335,58 @@ const PreviewPanel = ({
                   minDays === d ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
                 }`}
               >
-                {d === 365 ? '1 yr' : `${d}d`}
+                {daysLabel(d)}
               </button>
             ))}
           </div>
-          {connChoices.length > 1 && (
-            <div className="w-full flex items-center gap-2 flex-wrap pt-1" role="group" aria-label="Max connections">
-              <span className="text-xs text-slate-400 shrink-0">Max connections</span>
-              {connChoices.map(({ value, count }) => {
-                const on = connFilter.has(value);
-                return (
-                  <label
-                    key={String(value)}
-                    className={`inline-flex items-center gap-1.5 h-6 px-2 rounded border text-[11px] font-semibold cursor-pointer select-none transition-colors ${
-                      on ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100' : 'border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+          {conns.max > 1 && (
+            <div className="w-full flex items-center gap-3 flex-wrap pt-1">
+              <label htmlFor="bulk-min-conns" className="text-xs text-slate-400 shrink-0">At least</label>
+              <input
+                id="bulk-min-conns"
+                type="range"
+                min={0}
+                max={conns.max}
+                step={1}
+                value={Math.min(minConns, conns.max)}
+                onChange={(e) => setMinConns(Number(e.target.value))}
+                aria-label="Minimum connections"
+                aria-valuetext={minConns ? `${minConns} or more connections` : 'any'}
+                className="flex-1 min-w-[10rem] accent-cyan-400 cursor-pointer"
+              />
+              <span className="text-xs font-semibold text-slate-100 tabular-nums w-28 text-right">
+                {minConns ? `${minConns}+ conn (${conns.atLeast[minConns] ?? 0})` : 'Any conn'}
+              </span>
+              <div className="flex gap-1">
+                {connStops.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setMinConns(minConns === n ? 0 : n)}
+                    title={`${conns.atLeast[n]} working accounts allow ${n} or more`}
+                    className={`h-6 px-2 rounded text-[11px] font-semibold transition-colors ${
+                      minConns === n ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
                     }`}
                   >
-                    <input type="checkbox" checked={on} onChange={() => toggleConn(value)} className="accent-cyan-400" />
-                    {value == null ? 'Unknown' : `${value} conn`}
-                    <span className="text-slate-500 font-normal">({count})</span>
-                  </label>
-                );
-              })}
-              {connFilter.size > 0 && (
-                <button type="button" onClick={() => setConnFilter(new Set())} className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2">
-                  Show all
-                </button>
-              )}
+                    {n}+
+                  </button>
+                ))}
+              </div>
             </div>
           )}
-          {(minDays > 0 || connFilter.size > 0) && (
+          {setHideFull && (
+            <label className="w-full inline-flex items-center gap-2 pt-1 text-xs text-slate-400 cursor-pointer select-none">
+              <input type="checkbox" checked={hideFull} onChange={(e) => setHideFull(e.target.checked)} className="accent-cyan-400" />
+              Hide maxed out
+              <span className="text-slate-500">
+                (all connections in use, like 1/1{maxedCount ? ` · ${maxedCount} now` : ''})
+              </span>
+            </label>
+          )}
+          {(minDays > 0 || minConns > 0 || hideFull) && (
             <span className="w-full text-[11px] text-slate-500">
-              Showing {shown.length} of {total}. Hidden accounts don't match the filters, are expired, or failed the check, and won't be added.
+              Showing {shown.length} of {total}. Hidden accounts don't match the filters, are expired, or failed the check, and won't be added or stream-tested
+              {summary.held > 0 ? ` (${summary.held} waiting; they're tested if you loosen the filters)` : ''}.
             </span>
           )}
         </div>

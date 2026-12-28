@@ -2,7 +2,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import {
-  accountKey, connectionOptions, interleaveByHost, isExpired, isNotWorking, isWorking, meetsConnections, meetsMinDays, sortedIndexes, useAccountCheck,
+  accountKey, connectionCounts, interleaveByHost, isMaxedOut, meetsFreeConnection, isExpired, isNotWorking, isWorking, meetsMinConnections, meetsMinDays, sortedIndexes, useAccountCheck,
 } from './useAccountCheck';
 
 const acct = (host, user) => ({ type: 'xtream', server: `http://${host}`, username: user, password: 'p' });
@@ -289,6 +289,28 @@ describe('useAccountCheck', () => {
     expect(maxPerServer).toBe(1);
   });
 
+  it('with a filter on, counts and tests only the accounts it keeps; loosening it tests the rest', async () => {
+    // 2026-12-10: the user filtered to 2+ connections and the tests still ran on every account.
+    const d = deferredCheck();
+    const entries = [1, 2, 3].map((n) => acct(`h${n}.tv`, `u${n}`));
+    const { result } = renderHook(() => useAccountCheck({ check: d.check }));
+    act(() => { result.current.setWanted((_e, r) => meetsMinConnections(r, 2)); });
+    act(() => { result.current.start(entries); });
+    await flush();
+    const of = (part) => d.pending.filter((p) => p.part === part);
+    for (const [i, p] of of('info').entries()) {
+      await act(async () => { p.resolve({ ok: true, status: 'Active', activeConnections: 0, maxConnections: i + 1, channelsPending: true }); });
+      await flush();
+    }
+    expect(of('channels').map((p) => p.entry.username)).toEqual(['u2', 'u3']);
+    expect(result.current.summary).toMatchObject({ counting: 2, held: 1 });
+
+    act(() => { result.current.setWanted(null); });
+    await flush();
+    expect(of('channels').map((p) => p.entry.username)).toEqual(['u2', 'u3', 'u1']);
+    expect(result.current.summary).toMatchObject({ counting: 3, held: 0 });
+  });
+
   it('stop() during stream tests leaves nothing reading as testing', async () => {
     const d = deferredCheck();
     const box = { type: 'stalker', server: 'http://p.tv/c/', mac: '00:1A:79:00:00:01' };
@@ -315,11 +337,11 @@ describe('a tested no-video account', () => {
     expect(isWorking(r({ streamPending: true }))).toBe(true);
     expect(meetsMinDays(r({ stream: 'noVideo' }), 30, now)).toBe(false);
     expect(meetsMinDays(r({ stream: 'plays' }), 30, now)).toBe(true);
-    expect(meetsConnections(r({ stream: 'noVideo' }), new Set([3]))).toBe(false);
-    expect(meetsConnections(r({ stream: 'plays' }), new Set([3]))).toBe(true);
+    expect(meetsMinConnections(r({ stream: 'noVideo' }), 3)).toBe(false);
+    expect(meetsMinConnections(r({ stream: 'plays' }), 3)).toBe(true);
     const entries = ['a', 'b'].map((u) => acct(`${u}.tv`, u));
     const results = { [accountKey(entries[0])]: r({ stream: 'noVideo' }), [accountKey(entries[1])]: r({ stream: 'plays', maxConnections: 2 }) };
-    expect(connectionOptions(entries, results)).toEqual([{ value: 2, count: 1 }]);
+    expect(connectionCounts(entries, results)).toEqual({ max: 2, atLeast: [1, 1, 1] });
     expect(sortedIndexes(entries, results, 'conns')).toEqual([1, 0]);
   });
 });
@@ -396,6 +418,21 @@ describe('meetsMinDays', () => {
   });
 });
 
+describe('Hide maxed out', () => {
+  const r = (active, max, extra) => ({ state: 'done', ok: true, status: 'Active', activeConnections: active, maxConnections: max, ...extra });
+  it('is every connection in use; unreported connections and free ones are not', () => {
+    expect([r(1, 1), r(2, 2), r(3, 2), r(0, 1), r(1, 2), r(0, null), r(undefined, 1)].map(isMaxedOut))
+      .toEqual([true, true, true, false, false, false, false]);
+  });
+  it('with the filter on, only working accounts with a free connection pass; off, everything does', () => {
+    expect(meetsFreeConnection(r(1, 1), true)).toBe(false);
+    expect(meetsFreeConnection(r(0, 1), true)).toBe(true);
+    expect(meetsFreeConnection(r(0, 1, { status: 'Expired' }), true)).toBe(false);
+    expect(meetsFreeConnection(r(1, 1), false)).toBe(true);
+    expect(meetsFreeConnection(undefined, false)).toBe(true);
+  });
+});
+
 describe('connection filter', () => {
   const entries = ['a', 'b', 'c', 'd', 'e', 'f'].map((u) => acct(`${u}.tv`, u));
   const on = (max) => ({ state: 'done', ok: true, status: 'Active', maxConnections: max });
@@ -407,16 +444,14 @@ describe('connection filter', () => {
     [accountKey(entries[4])]: { state: 'done', ok: true, status: 'Expired', maxConnections: 9 },
     // f: not checked yet
   };
-  it('offers each value the working accounts have, most first, with counts', () => {
-    expect(connectionOptions(entries, results)).toEqual([
-      { value: 5, count: 2 }, { value: 3, count: 1 }, { value: null, count: 1 },
-    ]);
+  it('counts the working accounts allowing at least each number of connections, up to the most any allows', () => {
+    // a 5, b 3, c 5, d unknown (counts as 0); the expired and unchecked ones aren't counted.
+    expect(connectionCounts(entries, results)).toEqual({ max: 5, atLeast: [4, 3, 3, 3, 2, 2] });
   });
-  it('nothing ticked shows everything; ticked values show only those accounts', () => {
-    expect(meetsConnections(results[accountKey(entries[1])], new Set())).toBe(true);
-    expect(meetsConnections(undefined, new Set())).toBe(true);
-    const five = new Set([5]);
-    expect(entries.map((e) => meetsConnections(results[accountKey(e)], five))).toEqual([true, false, true, false, false, false]);
-    expect(meetsConnections(results[accountKey(entries[3])], new Set([null]))).toBe(true);
+  it('0 shows everything; N shows working accounts allowing N or more; unknown is left out', () => {
+    expect(meetsMinConnections(results[accountKey(entries[1])], 0)).toBe(true);
+    expect(meetsMinConnections(undefined, 0)).toBe(true);
+    expect(entries.map((e) => meetsMinConnections(results[accountKey(e)], 3))).toEqual([true, true, true, false, false, false]);
+    expect(entries.map((e) => meetsMinConnections(results[accountKey(e)], 4))).toEqual([true, false, true, false, false, false]);
   });
 });

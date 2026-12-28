@@ -36,6 +36,22 @@ const MAX_CONCURRENT_SAVES = 1;
 const TRUNCATE_LOCK_WAIT_MS = parseInt(process.env.TRUNCATE_LOCK_WAIT_MS, 10) || 2000;
 let _activeSaves = 0;
 const _saveWaiters = [];
+// Background saves (the live-event name refresh) give way to an account being added
+// (2026-12-10): during a bulk add of 7, its saves of a few thousand rows took 85-233 s
+// each under memory pressure and held the one slot while added accounts waited 3.5 min.
+// A background save starts only when no foreground save is running or queued and none
+// has finished for BACKGROUND_QUIET_MS: a bulk add spends a few seconds fetching the next
+// account's channels between saves, and that gap is where the refresh used to get in.
+let _foregroundActive = 0;
+let _lastForegroundAt = 0;
+const BACKGROUND_QUIET_MS = parseInt(process.env.BACKGROUND_QUIET_MS, 10) || 60000;
+const BACKGROUND_POLL_MS = parseInt(process.env.BACKGROUND_POLL_MS, 10) || 2000;
+const _foregroundBusy = () => _foregroundActive > 0 || _saveWaiters.length > 0
+    || Date.now() - _lastForegroundAt < BACKGROUND_QUIET_MS;
+/** For a background save: resolves once no foreground save needs the slot. */
+async function _waitForForegroundQuiet() {
+    while (_foregroundBusy()) await new Promise((r) => setTimeout(r, BACKGROUND_POLL_MS));
+}
 const SAVE_WAIT_REPORT_MS = parseInt(process.env.SAVE_WAIT_REPORT_MS, 10) || 10000;
 /**
  * @param {Function} [onWait] called every SAVE_WAIT_REPORT_MS while queued with
@@ -43,7 +59,18 @@ const SAVE_WAIT_REPORT_MS = parseInt(process.env.SAVE_WAIT_REPORT_MS, 10) || 100
  *   add queues every account behind the first; without this the UI heard
  *   nothing for the whole wait (339 s on 2026-11-02) and its stall detector fired.
  */
-async function _acquireSaveSlot(onWait) {
+async function _acquireSaveSlot(onWait, { background = false } = {}) {
+    if (background) {
+        // Background saves never queue in front of anyone: they wait for a quiet,
+        // free slot (checked every BACKGROUND_POLL_MS) and take it only then.
+        for (;;) {
+            await _waitForForegroundQuiet();
+            if (_activeSaves < MAX_CONCURRENT_SAVES) { _activeSaves += 1; return; }
+            await new Promise((r) => setTimeout(r, BACKGROUND_POLL_MS));
+        }
+    }
+    _foregroundActive += 1;
+    _lastForegroundAt = Date.now();
     if (_activeSaves < MAX_CONCURRENT_SAVES) {
         _activeSaves += 1;
         return;
@@ -145,7 +172,11 @@ function savesInFlight() {
     return _activeSaves + _saveWaiters.length;
 }
 
-function _releaseSaveSlot() {
+function _releaseSaveSlot({ background = false } = {}) {
+    if (!background) {
+        _foregroundActive = Math.max(0, _foregroundActive - 1);
+        _lastForegroundAt = Date.now();
+    }
     _activeSaves = Math.max(0, _activeSaves - 1);
     const next = _saveWaiters.shift();
     if (next) next();
@@ -449,6 +480,7 @@ module.exports = {
     savesInFlight,
     _acquireSaveSlot,
     _releaseSaveSlot,
+    _waitForForegroundQuiet,
     _raiseSaveFlag,
     _lowerSaveFlag,
 };

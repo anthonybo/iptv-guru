@@ -3,7 +3,7 @@
 const logger = require('../../utils/logger');
 const { queryWithRetry, transaction } = require('./core');
 const { ensureChannelsPartition } = require('./sources');
-const { _acquireSaveSlot, _releaseSaveSlot, _raiseSaveFlag, _lowerSaveFlag } = require('./channelSave');
+const { _acquireSaveSlot, _releaseSaveSlot, _raiseSaveFlag, _lowerSaveFlag, _waitForForegroundQuiet } = require('./channelSave');
 
 // Names longer than this stay out of iptv_channel_names and its expansion
 // index (migration 056): a btree entry is capped near 2.7kB, and one oversize
@@ -43,10 +43,13 @@ async function recountSourceCategories(client, sourceIds) {
     );
 }
 
-async function replaceChannelGroups(sourceId, groupTitles, channels) {
+// `background`: the live-event refresh. It gives way to accounts being added (see
+// BACKGROUND_QUIET_MS in channelSave.js), and doesn't raise the save flag while it waits.
+async function replaceChannelGroups(sourceId, groupTitles, channels, { background = false } = {}) {
     if (!Array.isArray(groupTitles) || groupTitles.length === 0) return { saved: 0, removed: 0 };
+    if (background) await _waitForForegroundQuiet();
     await _raiseSaveFlag();
-    await _acquireSaveSlot();
+    await _acquireSaveSlot(null, { background });
     try {
         await ensureChannelsPartition(sourceId);
         const partitionName = `iptv_channels_p_${parseInt(sourceId, 10)}`;
@@ -104,7 +107,7 @@ async function replaceChannelGroups(sourceId, groupTitles, channels) {
         await addChannelNames(sourceId);
         return { saved: rows.length, removed };
     } finally {
-        _releaseSaveSlot();
+        _releaseSaveSlot({ background });
         _lowerSaveFlag();
     }
 }

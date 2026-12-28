@@ -21,7 +21,7 @@ const PageHeader = ({
     {/* Wraps rather than overflowing: the refresh bank grew a scope label,
         and this cluster (sort + refresh + add) is ~970px on its own. Without
         wrapping it pushes the whole page sideways on a narrow window. */}
-    <div className="flex flex-wrap items-center justify-end gap-3">
+    <div className="flex w-full flex-wrap items-center justify-start gap-3 sm:w-auto sm:justify-end">
       <SortMenu
         label="Sort all"
         value={globalSortKey}

@@ -2,16 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseBulkSources } from '../utils/bulkSourceParser';
 import iptvSourcesService from '../services/iptvSourcesService';
 import {
-  accountKey, isExpired, isNotWorking, isWorking, meetsConnections, meetsMinDays, useAccountCheck,
+  accountKey, isExpired, isNotWorking, isWorking, meetsFreeConnection, meetsMinConnections, meetsMinDays, useAccountCheck,
 } from '../hooks/useAccountCheck';
 import { MAX_CONCURRENT, matchExisting } from './BulkAdd/bulkAddHelpers';
 import { useBulkLoadQueue } from './BulkAdd/useBulkLoadQueue';
+import { clearDraft, describeForLog, loadDraft, saveDraft, settleResults } from './BulkAdd/bulkDraft';
+import { addToTodo, hostOf, loadTodo, takeFromTodo, toLine } from './BulkAdd/bulkTodo';
+import TodoPanel from './BulkAdd/TodoPanel';
 import EditPanel from './BulkAdd/EditPanel';
 import PreviewPanel from './BulkAdd/PreviewPanel';
 import ProgressPanel from './BulkAdd/ProgressPanel';
 
 const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, incomingText, onIncomingTextUsed }) => {
-  const [rawText, setRawText] = useState('');
+  // What this tab had before a page reload, if anything (see BulkAdd/bulkDraft.js).
+  const [draft] = useState(() => loadDraft());
+  const [rawText, setRawText] = useState(draft?.rawText || '');
   // Text sent from the window's Decode goes below what is already there, once:
   // StrictMode runs this twice on mount, and the window clears it once taken.
   const takenText = useRef(null);
@@ -22,8 +27,8 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
     if (onIncomingTextUsed) onIncomingTextUsed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingText?.nonce]);
-  const [defaultPortal, setDefaultPortal] = useState('');
-  const [parsed, setParsed] = useState(null);
+  const [defaultPortal, setDefaultPortal] = useState(draft?.defaultPortal || '');
+  const [parsed, setParsed] = useState(draft?.parsed || null);
   const accountCheck = useAccountCheck();
   // ─── Progress-panel view state ─────────────────────────────────────
   // The user is staring at 39 rows in a modal — they need filters,
@@ -61,46 +66,62 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
   // Bumps whenever a new parse starts so a slow in-flight getUserSources call
   // from the previous click can't clobber a fresh preview when it finally returns.
   const parseTokenRef = useRef(0);
-  const [sortMode, setSortMode] = useState('pasted');
-  const [minDays, setMinDays] = useState(0);
-  // Max-connection values the user ticked; empty = show every account.
-  const [connFilter, setConnFilter] = useState(() => new Set());
-  // Accounts hidden by the expiry slider or the connection boxes are not added.
-  const passesFilters = (entry) => {
-    const r = accountCheck.results[accountKey(entry)];
-    return meetsMinDays(r, minDays) && meetsConnections(r, connFilter);
-  };
-  const toggleConn = (value) => setConnFilter((prev) => {
-    const next = new Set(prev);
-    if (next.has(value)) next.delete(value); else next.add(value);
-    return next;
-  });
+  const [sortMode, setSortMode] = useState(draft?.sortMode || 'pasted');
+  const [minDays, setMinDays] = useState(draft?.minDays || 0);
+  // At least this many connections; 0 = any.
+  const [minConns, setMinConns] = useState(draft?.minConns || 0);
+  // Hide accounts whose connections are all in use (kept across parses).
+  const [hideFull, setHideFull] = useState(Boolean(draft?.hideFull));
+  // Accounts hidden by the expiry or connection slider are not added, and not tested.
+  const passes = (r) => meetsMinDays(r, minDays) && meetsMinConnections(r, minConns) && meetsFreeConnection(r, hideFull);
+  const passesFilters = (entry) => passes(accountCheck.results[accountKey(entry)]);
+  const { setWanted } = accountCheck;
+  useEffect(() => {
+    setWanted((minDays || minConns || hideFull)
+      ? (_entry, r) => meetsMinDays(r, minDays) && meetsMinConnections(r, minConns) && meetsFreeConnection(r, hideFull)
+      : null);
+  }, [setWanted, minDays, minConns, hideFull]);
 
-  const handleParse = () => {
-    accountCheck.clear();
-    setMinDays(0);
-    setConnFilter(new Set());
-    setParsing(true);
-    // Phase 1: synchronous regex parse. Renders immediately — no waiting on
-    // the existing-sources HTTP call (which can queue behind backend DB work
-    // during a bulk load and make Parse feel stuck).
-    const result = parseBulkSources(rawText, { defaultPortal });
-    const token = parseTokenRef.current + 1;
-    parseTokenRef.current = token;
-    setParsed({
-      ...result,
-      entries: result.entries.map((entry) => ({
-        ...entry,
-        alreadyExists: false,
-        existingSource: null,
-        selected: true,
-      })),
-    });
-    setParsing(false);
+  // After a reload: put the saved check results back and look again at which accounts
+  // already exist, so any added just before the reload come back unticked.
+  useEffect(() => {
+    if (!draft?.parsed) return;
+    const settled = settleResults(draft.results);
+    console.info(`[BulkAdd] restored after reload: ${draft.parsed.entries.length} accounts, `
+      + `${Object.values(settled).filter((r) => r.state === 'done').length} checked, `
+      + `${draft.parsed.entries.filter((e) => e.selected).length} ticked`);
+    accountCheck.restore(settled);
+    parseTokenRef.current += 1;
+    markExisting(parseTokenRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    // Phase 2: background existing-source check. When it lands, merge the
-    // alreadyExists / existingSource flags and flip selected off for dupes —
-    // unless a newer parse has started in the meantime.
+  // Keep the draft current, at most once a second: a running check changes results
+  // several times a second, so waiting for a quiet moment could mean never saving.
+  // A finished add clears it.
+  const draftRef = useRef(null);
+  const saveTimer = useRef(null);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  draftRef.current = { rawText, defaultPortal, parsed, results: accountCheck.results, sortMode, minDays, minConns, hideFull };
+  useEffect(() => {
+    if (phase === 'finished') { clearTimeout(saveTimer.current); saveTimer.current = null; clearDraft(); return; }
+    if (saveTimer.current) return;
+    saveTimer.current = setTimeout(() => { saveTimer.current = null; saveDraft(draftRef.current); }, 1000);
+  }, [phase, rawText, defaultPortal, parsed, accountCheck.results, sortMode, minDays, minConns, hideFull]);
+  useEffect(() => () => {
+    clearTimeout(saveTimer.current);
+    if (draftRef.current && phaseRef.current !== 'finished') saveDraft(draftRef.current);
+  }, []);
+
+  // Accounts whose check a reload cut short: check just those, keeping the rest.
+  const unfinished = preview.filter((e) => accountCheck.results[accountKey(e)]?.state === 'stopped');
+  const finishChecking = () => accountCheck.start(unfinished, { keep: true });
+
+  // Phase 2: background existing-source check. When it lands, merge the
+  // alreadyExists / existingSource flags and flip selected off for dupes —
+  // unless a newer parse has started in the meantime.
+  const markExisting = (token) => {
     setCheckingExisting(true);
     iptvSourcesService.getUserSources()
       .then((existing) => {
@@ -128,6 +149,33 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
       .finally(() => {
         if (parseTokenRef.current === token) setCheckingExisting(false);
       });
+  };
+
+  // `text`: parse this instead of the box (a batch just loaded from the to-do list).
+  const handleParse = (text) => {
+    const source = typeof text === 'string' ? text : rawText;
+    accountCheck.clear();
+    setMinDays(0);
+    setMinConns(0);
+    setParsing(true);
+    // Phase 1: synchronous regex parse. Renders immediately — no waiting on
+    // the existing-sources HTTP call (which can queue behind backend DB work
+    // during a bulk load and make Parse feel stuck).
+    const result = parseBulkSources(source, { defaultPortal });
+    const token = parseTokenRef.current + 1;
+    parseTokenRef.current = token;
+    setParsed({
+      ...result,
+      entries: result.entries.map((entry) => ({
+        ...entry,
+        alreadyExists: false,
+        existingSource: null,
+        selected: true,
+      })),
+    });
+    setParsing(false);
+
+    markExisting(token);
     return result.entries;
   };
 
@@ -200,6 +248,9 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
   const handleSubmit = () => {
     const selected = preview.filter((entry) => entry.selected && passesFilters(entry));
     if (!selected.length) return;
+    // The picks, in the server log: a reload mid-add once lost the 2 still waiting, unrecorded.
+    console.info(`[BulkAdd] adding ${selected.length}: ${selected
+      .map((e) => describeForLog(e, accountCheck.results[accountKey(e)])).join(' | ')}`);
     // Adding is the heavier job; don't keep querying providers alongside it.
     accountCheck.stop();
     completedNotifiedRef.current = false;
@@ -297,8 +348,60 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
     });
   };
 
+  // ─── Batches and the to-do list (BulkAdd/bulkTodo.js) ─────────────
+  const [todo, setTodo] = useState(() => loadTodo());
+  const [batchSize, setBatchSize] = useState(100);
+  const todoBusy = accountCheck.summary.running || phase === 'running';
+
+  // Keep a batch (the accounts passing the filters first, then pasted order) and park the
+  // rest on the to-do list. Accounts already added or found not working aren't parked.
+  const splitBatch = (n = batchSize) => {
+    const results = accountCheck.results;
+    const order = preview.map((_, i) => i).sort((a, b) => Number(!passesFilters(preview[a])) - Number(!passesFilters(preview[b])) || a - b);
+    const keep = new Set(order.slice(0, n));
+    const kept = preview.filter((_, i) => keep.has(i));
+    const rest = preview.filter((_, i) => !keep.has(i));
+    const parked = rest.filter((e) => !e.alreadyExists && !isNotWorking(results[accountKey(e)]));
+    const wasChecking = accountCheck.summary.running || accountCheck.summary.testing > 0 || accountCheck.summary.counting > 0;
+    accountCheck.stop();
+    setTodo(addToTodo(parked));
+    setParsed((prev) => (prev ? { ...prev, entries: kept } : prev));
+    setRawText(kept.map(toLine).join('\n'));
+    console.info(`[BulkAdd] batch of ${kept.length}; ${parked.length} saved to the to-do list; ${rest.length - parked.length} left out (already added or not working)`);
+    // Carry on checking the batch where the check had got to.
+    if (wasChecking) {
+      const unchecked = kept.filter((e) => results[accountKey(e)]?.state !== 'done');
+      if (unchecked.length) accountCheck.start(unchecked, { keep: true });
+    }
+  };
+
+  // Load a batch from the to-do list into the box (replacing it) and parse it.
+  const loadBatch = (host, n) => {
+    const items = loadTodo();
+    const sizes = new Map();
+    items.forEach((i) => sizes.set(hostOf(i.server), (sizes.get(hostOf(i.server)) || 0) + 1));
+    const pool = host
+      ? items.filter((i) => hostOf(i.server) === host)
+      : items.map((i, idx) => ({ i, idx })).sort((a, b) => sizes.get(hostOf(b.i.server)) - sizes.get(hostOf(a.i.server)) || a.idx - b.idx).map(({ i }) => i);
+    const chosen = new Set(pool.slice(0, n).map(accountKey));
+    const { taken, items: left } = takeFromTodo((i) => chosen.has(accountKey(i)));
+    setTodo(left);
+    handleReparse();
+    const text = taken.map(toLine).join('\n');
+    setRawText(text);
+    console.info(`[BulkAdd] loaded ${taken.length} from the to-do list${host ? ` (${host})` : ''}; ${left.length} left`);
+    handleParse(text);
+  };
+
+  const discardHost = (host) => {
+    const { taken, items } = takeFromTodo((i) => hostOf(i.server) === host);
+    console.info(`[BulkAdd] removed ${taken.length} accounts on ${host} from the to-do list`);
+    setTodo(items);
+  };
+
   return (
     <div className="mt-8 space-y-8">
+      <TodoPanel items={todo} batchSize={batchSize} busy={todoBusy} onLoad={loadBatch} onDiscard={discardHost} />
       {phase === 'edit' && (
         <EditPanel
           rawText={rawText} setRawText={setRawText}
@@ -314,10 +417,12 @@ const BulkAddSources = ({ onSourceCompleted, onAllDone, onBulkProgressChange, in
           checkingExisting={checkingExisting} passesFilters={passesFilters}
           sortMode={sortMode} setSortMode={setSortMode}
           minDays={minDays} setMinDays={setMinDays}
-          connFilter={connFilter} setConnFilter={setConnFilter} toggleConn={toggleConn}
+          minConns={minConns} setMinConns={setMinConns} hideFull={hideFull} setHideFull={setHideFull}
           setAllSelection={setAllSelection} toggleEntry={toggleEntry} handleRemove={handleRemove}
           handleRemoveExpired={handleRemoveExpired} handleRemoveNotWorking={handleRemoveNotWorking}
           handleSubmit={handleSubmit}
+          unfinishedCount={accountCheck.summary.running ? 0 : unfinished.length} finishChecking={finishChecking}
+          batchSize={batchSize} setBatchSize={setBatchSize} splitBatch={splitBatch}
         />
       )}
       {(phase === 'running' || phase === 'finished') && (
