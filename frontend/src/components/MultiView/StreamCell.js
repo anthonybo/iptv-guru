@@ -212,7 +212,7 @@ export const SortableStreamCell = ({
   const dragHandleProps = { ...attributes, ...listeners };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={setNodeRef} style={style} data-tile={`${stream.sourceId}_${stream.id}`}>
       <StreamCellInner
         stream={stream}
         streamKey={streamKey}

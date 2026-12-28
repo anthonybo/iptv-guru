@@ -3,10 +3,11 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const logger = require('../config/logger');
 const { authMiddleware } = require('../middleware/authMiddleware');
 const { resolveChannel, resolveStreamUrl, buildFfmpegHttpHeaders } = require('./streamHelpers');
+const { liveInputArgs } = require('../services/liveInputArgs');
 
 /**
  * Live HLS pipeline for the player (NOT for Chromecast — that one lives
@@ -27,45 +28,90 @@ const { resolveChannel, resolveStreamUrl, buildFfmpegHttpHeaders } = require('./
  *   - First playlist GET spawns ffmpeg + waits up to 10s for the first
  *     segment, then serves the playlist.
  *   - Each subsequent playlist or segment fetch updates lastAccess.
- *   - Idle sweep every 30s tears down ffmpeg + tmp dir if no fetch in 30s.
+ *   - Idle sweep every 30s tears down ffmpeg + tmp dir if no fetch in 90s.
+ *   - POST .../release (a tile was closed or replaced) ends it within seconds, unless it is still
+ *     being fetched: many accounts allow one stream at a time.
+ *   - ffmpeg running but writing nothing for 25s is replaced. One that exits is started again by the
+ *     next playlist fetch. Both carry on in the same folder, so segment numbers never go back.
  */
 
 const FFMPEG_BINARY = process.env.FFMPEG_PATH || 'ffmpeg';
 const HLS_ROOT = path.join(os.tmpdir(), 'iptv-hls-player');
 const MAX_CONCURRENT_HLS = parseInt(process.env.MAX_HLS_PLAYER_SESSIONS, 10) || 24;
 const FIRST_SEGMENT_WAIT_MS = 10000;
-const IDLE_TIMEOUT_MS = 30000;
+// Browsers slow a hidden, muted tab to about one request a minute. At 30 s a wall tile was stopped
+// behind a hidden tab and was frozen on return (2026-12-25).
+const IDLE_TIMEOUT_MS = 90000;
 const SWEEP_INTERVAL_MS = 30000;
+// Twice the longest gap measured between segments (11 s, source 994).
+const STALL_MS = Number(process.env.HLS_STALL_MS) || 25000;
+const RELEASE_MS = Number(process.env.HLS_RELEASE_MS) || 8000;
+// Segments older than this are not live any more: start the folder afresh.
+const STALE_DIR_MS = 60000;
 
 if (!fs.existsSync(HLS_ROOT)) {
     fs.mkdirSync(HLS_ROOT, { recursive: true });
 }
 
-const sessions = new Map(); // key -> { proc, dir, lastAccess, started, channelName }
+const sessions = new Map(); // key -> { proc, dir, lastAccess, started, stalls, channelName }
+const starting = new Map(); // key -> promise, so two requests at once share one ffmpeg
+const keptDirs = new Map(); // key -> { dir, at }: ffmpeg ended by itself, its folder waits for the next
+
+const mtime = (file) => { try { return fs.statSync(file).mtimeMs; } catch (_) { return 0; } };
+const lastWrite = (dir) => mtime(path.join(dir, 'index.m3u8'));
+
+function removeDir(dir) {
+    try {
+        fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+        logger.warn(`[HLS] Failed to remove dir ${dir}: ${e.message}`);
+    }
+}
+
+/** An ffmpeg that outlived a crashed server: it holds the account and writes into this folder. */
+function killOrphan(dir) {
+    let pid;
+    try { pid = parseInt(fs.readFileSync(path.join(dir, 'pid'), 'utf8'), 10); } catch (_) { return; }
+    if (!pid) return;
+    try {
+        const [, parent, command] = /^\s*(\d+)\s+(.*)/.exec(execFileSync('ps', ['-ww', '-o', 'ppid=,command=', '-p', String(pid)]).toString()) || [];
+        // Orphaned (parent 1) and writing here; anything else is somebody else's process.
+        if (parent === '1' && command.includes(dir)) {
+            process.kill(pid, 'SIGKILL');
+            logger.info(`[HLS] Stopped a leftover ffmpeg (${pid})`);
+        }
+    } catch (_) { /* already gone */ }
+}
+
+// After a crash: stop what it left running, and drop folders nobody came back for.
+for (const name of fs.readdirSync(HLS_ROOT)) {
+    const dir = path.join(HLS_ROOT, name);
+    killOrphan(dir);
+    if (Date.now() - Math.max(lastWrite(dir), mtime(dir)) > 10 * 60000) removeDir(dir);
+}
+
+process.on('exit', () => {
+    for (const { proc } of sessions.values()) {
+        try { proc.kill('SIGKILL'); } catch (_) { /* gone */ }
+    }
+});
 
 function sessionKey(sessionId, channelId, sourceId) {
     return `${sessionId}__${channelId}__${sourceId || 'default'}`;
 }
 
-function cleanupSession(key, reason = 'cleanup') {
+/** `proc`: only if this process is still the session's. `keepDir`: another ffmpeg may carry on there. */
+function cleanupSession(key, reason = 'cleanup', { proc = null, keepDir = false } = {}) {
     const sess = sessions.get(key);
-    if (!sess) return;
+    if (!sess || (proc && sess.proc !== proc)) return;
     sessions.delete(key);
 
     logger.info(`[HLS ${key}] Cleanup (${reason})`);
     if (sess.proc && !sess.proc.killed) {
         try { sess.proc.kill('SIGKILL'); } catch (_) { /* gone */ }
     }
-    if (sess.dir && fs.existsSync(sess.dir)) {
-        try {
-            for (const f of fs.readdirSync(sess.dir)) {
-                try { fs.unlinkSync(path.join(sess.dir, f)); } catch (_) { /* skip */ }
-            }
-            fs.rmdirSync(sess.dir);
-        } catch (e) {
-            logger.warn(`[HLS ${key}] Failed to remove dir ${sess.dir}: ${e.message}`);
-        }
-    }
+    if (keepDir) keptDirs.set(key, { dir: sess.dir, at: Date.now() });
+    else removeDir(sess.dir);
 }
 
 setInterval(() => {
@@ -75,7 +121,13 @@ setInterval(() => {
             cleanupSession(key, 'idle');
         }
     }
-}, SWEEP_INTERVAL_MS);
+    for (const [key, { dir, at }] of keptDirs.entries()) {
+        if (now - at > IDLE_TIMEOUT_MS && !starting.has(key)) {
+            keptDirs.delete(key);
+            removeDir(dir);
+        }
+    }
+}, SWEEP_INTERVAL_MS).unref();
 
 function spawnFfmpeg({ key, dir, streamUrl, channel }) {
     const playlistPath = path.join(dir, 'index.m3u8');
@@ -99,8 +151,7 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
         '-reconnect_on_http_error', '4xx,5xx',
         '-reconnect_delay_max', '30',
         '-rw_timeout', '15000000',
-        '-fflags', '+genpts+igndts+discardcorrupt',
-        '-err_detect', 'ignore_err',
+        ...liveInputArgs(),
         '-i', streamUrl,
         // Video passthrough — no transcoding cost, every IPTV upstream
         // we've seen ships H.264/HEVC which the browser MSE handles
@@ -131,10 +182,11 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
         '-muxdelay', '0',
         '-f', 'hls',
         '-hls_time', '2',
-        // 12 segments × 2s = 24s playlist window. delete_segments keeps
-        // each file on disk for an extra (segment + playlist) seconds
-        // after it rolls off, giving a real ~50s grace period.
-        '-hls_list_size', '12',
+        // 30 segments × 2s = 60s playlist window (2026-11-28; was 12 = 24s). The multi-view
+        // player may sit up to 40s behind live before it jumps (initHls.js
+        // liveMaxLatencyDurationCount 20 × 2s); with 24s, a tile slowed by a starved account
+        // asked for segments already deleted (404), froze, and was restarted whole.
+        '-hls_list_size', '30',
         '-hls_segment_filename', segmentPattern,
         // delete_segments + append_list + omit_endlist is the canonical
         // rolling-live combo per the FFmpeg HLS muxer docs.
@@ -156,6 +208,9 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
     logger.info(`[HLS ${key}] Spawning ffmpeg → ${dir}`);
     const proc = spawn(FFMPEG_BINARY, args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
+    // Some providers hang up every few seconds: count those instead of a line for each.
+    let reconnects = 0;
+    let reconnectsSince = Date.now();
     let stderrTail = '';
     proc.stderr.on('data', (chunk) => {
         const text = chunk.toString();
@@ -163,6 +218,15 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
         text.split('\n').forEach((line) => {
             const trimmed = line.trim();
             if (!trimmed) return;
+            if (trimmed.includes('Will reconnect')) {
+                reconnects += 1;
+                if (Date.now() - reconnectsSince >= 60000) {
+                    logger.info(`[HLS ${key}] provider hung up ${reconnects} time(s) in the last ${Math.round((Date.now() - reconnectsSince) / 1000)}s`);
+                    reconnects = 0;
+                    reconnectsSince = Date.now();
+                }
+                return;
+            }
             if (/error|fatal|invalid|failed/i.test(trimmed)) {
                 logger.warn(`[HLS ${key}] ${trimmed}`);
             }
@@ -171,7 +235,7 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
 
     proc.on('error', (err) => {
         logger.error(`[HLS ${key}] ffmpeg process error: ${err.message}`);
-        cleanupSession(key, 'process_error');
+        cleanupSession(key, 'process_error', { proc });
     });
 
     proc.on('exit', (code, signal) => {
@@ -182,26 +246,52 @@ function spawnFfmpeg({ key, dir, streamUrl, channel }) {
         } else {
             logger.warn(`[HLS ${key}] ffmpeg exited code=${code}. stderr tail: ${stderrTail.split('\n').slice(-3).join(' | ')}`);
         }
-        cleanupSession(key, `exit_${code ?? signal}`);
+        cleanupSession(key, `exit_${code ?? signal}`, { proc, keepDir: true });
     });
 
     return proc;
 }
 
-async function ensureSession({ sessionId, channelId, sourceId, userId }) {
-    const key = sessionKey(sessionId, channelId, sourceId);
-    let sess = sessions.get(key);
-    if (sess) {
-        sess.lastAccess = Date.now();
-        return { key, sess };
-    }
+/** Running, but nothing written for a while. Each restart that doesn't help doubles the wait. */
+function isStuck(sess) {
+    const wrote = lastWrite(sess.dir);
+    if (wrote > sess.started) sess.stalls = 0;
+    return Date.now() - Math.max(wrote, sess.started) > STALL_MS * 2 ** Math.min(sess.stalls, 3);
+}
 
-    if (sessions.size >= MAX_CONCURRENT_HLS) {
+async function ensureSession(request) {
+    const key = sessionKey(request.sessionId, request.channelId, request.sourceId);
+    if (starting.has(key)) return starting.get(key);
+
+    const sess = sessions.get(key);
+    if (sess) sess.lastAccess = Date.now();
+    if (sess && !isStuck(sess)) return { key, sess };
+
+    if (!sess && sessions.size + starting.size >= MAX_CONCURRENT_HLS) {
         const err = new Error('Too many active HLS sessions');
         err.status = 503;
         throw err;
     }
 
+    const start = (async () => {
+        let stalls = 0;
+        if (sess) {
+            stalls = sess.stalls + 1;
+            const gone = new Promise((r) => { sess.proc.once('exit', r); setTimeout(r, 2000); });
+            cleanupSession(key, 'nothing written, starting again', { keepDir: true });
+            await gone; // the account may allow only one connection
+        }
+        return startSession(key, request, stalls);
+    })();
+    starting.set(key, start);
+    try {
+        return await start;
+    } finally {
+        starting.delete(key);
+    }
+}
+
+async function startSession(key, { sessionId, channelId, sourceId, userId }, stalls) {
     const channel = await resolveChannel({ sessionId, channelId, sourceId, userId });
     if (!channel) {
         const err = new Error('Channel not found');
@@ -216,14 +306,20 @@ async function ensureSession({ sessionId, channelId, sourceId, userId }) {
 
     const streamUrl = await resolveStreamUrl(channel);
     const dir = path.join(HLS_ROOT, key);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    killOrphan(dir);
+    // Fresh segments are carried on from; old ones would be shown as if they were live.
+    if (Date.now() - lastWrite(dir) > STALE_DIR_MS) removeDir(dir);
+    fs.mkdirSync(dir, { recursive: true });
+    keptDirs.delete(key);
 
     const proc = spawnFfmpeg({ key, dir, streamUrl, channel });
-    sess = {
+    if (proc.pid) fs.writeFileSync(path.join(dir, 'pid'), String(proc.pid));
+    const sess = {
         proc,
         dir,
         lastAccess: Date.now(),
         started: Date.now(),
+        stalls,
         channelName: channel.name,
     };
     sessions.set(key, sess);
@@ -290,7 +386,9 @@ router.get('/:sessionId/:channelId/seg-:n.ts', authMiddleware, (req, res) => {
     const sourceId = req.query.source_id ? parseInt(req.query.source_id, 10) : null;
     const key = sessionKey(sessionId, channelId, sourceId);
     const sess = sessions.get(key);
-    if (!sess) {
+    // Between two ffmpegs the segments already written are still good.
+    const dir = sess?.dir || keptDirs.get(key)?.dir;
+    if (!dir) {
         // Log explicitly — hls.js sees this as a fatal fragLoadError
         // and stops polling, which is exactly the "stream froze a few
         // seconds in" symptom. Visibility into when this happens is
@@ -299,9 +397,9 @@ router.get('/:sessionId/:channelId/seg-:n.ts', authMiddleware, (req, res) => {
         logger.warn(`[HLS ${key}] seg-${n}.ts requested but session is gone`);
         return res.status(404).json({ error: 'HLS session not found' });
     }
-    sess.lastAccess = Date.now();
+    if (sess) sess.lastAccess = Date.now();
 
-    const segPath = path.join(sess.dir, `seg-${n}.ts`);
+    const segPath = path.join(dir, `seg-${n}.ts`);
     if (!fs.existsSync(segPath)) {
         // Same logic — hls.js has fallen behind ffmpeg's rolling window
         // and is asking for a segment that's already been deleted. Log
@@ -314,6 +412,21 @@ router.get('/:sessionId/:channelId/seg-:n.ts', authMiddleware, (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.sendFile(segPath);
+});
+
+// POST /:sessionId/:channelId/release: the tile was closed or replaced. Ends the stream unless a
+// player still fetches it, such as the same channel opened again.
+router.post('/:sessionId/:channelId/release', authMiddleware, (req, res) => {
+    const { sessionId, channelId } = req.params;
+    const key = sessionKey(sessionId, channelId, req.query.source_id ? parseInt(req.query.source_id, 10) : null);
+    const sess = sessions.get(key);
+    if (sess) {
+        const quietFrom = Date.now() + RELEASE_MS / 4; // requests already on their way
+        setTimeout(() => {
+            if (sess.lastAccess < quietFrom) cleanupSession(key, 'released', { proc: sess.proc });
+        }, RELEASE_MS).unref();
+    }
+    res.json({ success: true });
 });
 
 // GET /status — diagnostics

@@ -89,7 +89,10 @@ const EXPORTS = {
         "sameTitleKeys",
         "linkSameTitle",
         "markFailed",
-        "cleanProviderTitle"
+        "cleanProviderTitle",
+        "upsertCanonicalMovie",
+        "upsertCanonicalSeries",
+        "lastsForRow"
     ],
     "./services/vodCatalogService": [
         "getStatus",

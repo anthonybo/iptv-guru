@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { showToast } from '../../components/Toast';
-import { addToMultiview, removeFromMultiview, updateMutedState } from '../../utils/multiviewManager';
+import { channelSearchName, channelSearchRequest, planChannelSearch } from '../../utils/channelSearch';
+import { consumeNdjson, parseJsonSafely } from '../../utils/ndjson';
 import { blacklistChannel, getBlacklistedChannelIds } from '../../utils/streamBlacklist';
+import useTileRetry from './useTileRetry';
+import useTileSwap from './useTileSwap';
+
+const SOON_MS = 4000; // just past the pause between automatic searches
+
+/** Picked by the user (a game or a channel), so never swapped for some other game. */
+const isPicked = (stream) => Boolean(stream.searchQuery || stream.espnEventId);
 
 function getToken() {
   return (
@@ -15,18 +23,6 @@ function streamKeyOf(stream) {
   return `${stream.sourceId}_${stream.id}_${stream._refreshKey || ''}`;
 }
 
-async function parseJsonSafely(response) {
-  // A nodemon restart or dev-proxy timeout can return an empty body with a
-  // 5xx, which turns `response.json()` into a confusing
-  // `SyntaxError: Unexpected end of JSON input`. Always read text first.
-  const rawText = await response.text();
-  try {
-    return { data: rawText ? JSON.parse(rawText) : {}, rawText };
-  } catch {
-    return { data: null, rawText };
-  }
-}
-
 // Push a live progress line out to any listening IPTVPlayer via a window
 // event. Using an event (rather than prop-drilling state through 4
 // components) keeps the existing hook/grid/cell/player interface stable
@@ -36,49 +32,6 @@ function emitSearchProgress(streamKey, message) {
   window.dispatchEvent(
     new CustomEvent('iptv:searchProgress', { detail: { streamKey, message } })
   );
-}
-
-// Stream the NDJSON body of a search-channel / random-working-stream
-// request and invoke `onMessage` for each JSON object the backend emits.
-// Returns the final `done` / `error` message (the terminal record in the
-// stream), or null if the body wasn't readable.
-async function consumeNdjson(response, onMessage) {
-  if (!response.body || !response.body.getReader) return null;
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let terminal = null;
-
-  const handleLine = (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    let msg;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      console.warn('[Find Alternative] Bad NDJSON line:', trimmed);
-      return;
-    }
-    if (msg.type === 'done' || msg.type === 'error') terminal = msg;
-    onMessage(msg);
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    let newlineIndex;
-    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      handleLine(line);
-    }
-  }
-  if (buffer.trim()) handleLine(buffer);
-
-  return terminal;
 }
 
 /**
@@ -110,8 +63,12 @@ export function useFindAlternative({
   // propagate the dead slot's mute state to its replacement so the
   // user's chosen audio doesn't silently mute on every auto-find.
   mutedStreams,
-  autoFillSettings
+  autoFillSettings,
+  refreshStream
 }) {
+  const { swapStream, tileNow, busyAccounts, isTaken } = useTileSwap({ streams, setStreams, setStreamQualities, mutedStreams });
+  const retry = useTileRetry(tileNow);
+  const findRef = useRef(null); // the current handleFindAlternative, for retries that run later
   const [findingAlternativeFor, setFindingAlternativeFor] = useState(() => new Set());
 
   // Track exhausted searches — when a search exhausts, reset offset to 0
@@ -147,7 +104,7 @@ export function useFindAlternative({
 
   const chainKeyForStream = (stream) => {
     const raw = stream.searchQuery || stream.espnEventName || stream.name || '';
-    return String(raw).toLowerCase().trim();
+    return channelSearchName(raw).toLowerCase();
   };
 
   // Returns true when this chain has not yet exceeded the rapid-swap
@@ -199,7 +156,7 @@ export function useFindAlternative({
     const onPlaying = (e) => {
       const d = e?.detail || {};
       const raw = d.searchQuery || d.espnEventName || d.name || '';
-      const key = String(raw).toLowerCase().trim();
+      const key = channelSearchName(raw).toLowerCase();
       if (!key) return;
       if (swapChainRef.current.has(key)) {
         console.log(`[Find Alternative] Chain "${key}" reset — stream reached playing state`);
@@ -272,27 +229,17 @@ export function useFindAlternative({
   };
 
   // Build the search query + starting offset for handleFindAlternative.
-  // Priority: stream.searchQuery > stream.espnEventName > cleaned channel name.
+  // A game is searched by its title. A channel is searched by its name without the provider's
+  // prefix and tags: "US | Reelz" as is only ever finds itself (see utils/channelSearch.js).
   const buildSearchForStream = (stream) => {
-    let searchName = stream.searchQuery || stream.espnEventName;
-    let searchOffset = stream.searchOffset || 0;
-
-    if (!searchName) {
-      // Extract a cleaner search term from the channel name — strip the
-      // provider prefix, quality markers, and parentheticals.
-      searchName = stream.name
-        .replace(/^[^|]+\|\s*/gi, '') // "Peacock Live | ", "SLING| "
-        .replace(/^[A-Z]{2,}\s+TEAM\s*[\|:]?\s*/gi, '') // "NHL TEAM| "
-        .replace(/\s*(ᴿᴬᵂ|ᴴᴰ|ᶠᴴᴰ|HD|FHD|SD|4K|UHD)\s*/gi, '')
-        .replace(/\s*ALTERNATE\s*/gi, '')
-        .replace(/\s*\(.*?\)\s*/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-
-      if (searchName.length < 3) searchName = stream.name;
-      // Start from beginning when no stored offset.
-      searchOffset = 0;
-    }
+    const title = stream.espnEventId ? (stream.searchQuery || stream.espnEventName) : null;
+    const request = title
+      ? { query: title, isChannel: false, mode: 'event' }
+      : channelSearchRequest(stream.searchQuery || stream.espnEventName || stream.name);
+    const searchName = request.query;
+    // A stored offset counts places in the list it came from; a channel's list is planned afresh
+    // each time and the blacklist already skips copies that died.
+    let searchOffset = request.isChannel ? 0 : (stream.searchOffset || 0);
 
     const searchKey = searchName.toLowerCase();
     if (exhaustedSearchesRef.current.has(searchKey)) {
@@ -303,67 +250,15 @@ export function useFindAlternative({
       exhaustedSearchesRef.current.delete(searchKey);
     }
 
-    return { searchName, searchOffset, searchKey };
+    return { request, searchName, searchOffset, searchKey };
   };
 
-  // Swap a dead stream for a fresh channel in local state + backend.
-  // Shared by both handlers below so replacement behaviour stays in sync.
-  //
-  // CRITICAL: the search-channel response does not include espnEventId,
-  // espnEventName or searchQuery — those were stamped onto the original
-  // ticker-click stream by handleTickerEventClick. If we don't carry
-  // them across the swap, every subsequent find-alternative call on
-  // this slot loses the event context: backend can't resolve sport /
-  // league, broadcaster fallback doesn't fire, the cross-sport penalty
-  // can't reject "Adelaide-something" / "Brisbane-something" channels
-  // that happen to share a city name with the team — and after a few
-  // swaps the player ends up on a 24/7 movie channel that just has
-  // "Adelaide" or "Lions" somewhere in its name. Propagate the
-  // identity onto the replacement so the chain stays anchored.
-  const swapStream = async (deadStream, newChannel) => {
-    // Capture the dead slot's CURRENT mute state (from the live Set,
-    // not deadStream.muted which is the stale persisted-at-load value)
-    // so we can replicate it on the replacement. The default muted
-    // policy in useMultiViewStreams treats new streams as muted unless
-    // the backend row says muted=false, so without this carryover the
-    // user's chosen audio gets silently re-muted on every auto-find.
-    const deadKey = `${deadStream.sourceId}_${deadStream.id}_${deadStream._refreshKey || ''}`;
-    const wasMuted = mutedStreams ? mutedStreams.has(deadKey) : true;
-
-    const removeSuccess = await removeFromMultiview(deadStream.id, deadStream.sourceId);
-    if (removeSuccess) {
-      setStreams((prevStreams) =>
-        prevStreams.filter(
-          (s) => !(s.id === deadStream.id && s.sourceId === deadStream.sourceId)
-        )
-      );
-      const oldKey = `${deadStream.sourceId}_${deadStream.id}`;
-      setStreamQualities((prev) => {
-        const { [oldKey]: _removed, ...rest } = prev;
-        return rest;
-      });
-    }
-    const enriched = {
-      ...newChannel,
-      espnEventId:   newChannel.espnEventId   ?? deadStream.espnEventId   ?? null,
-      espnEventName: newChannel.espnEventName ?? deadStream.espnEventName ?? null,
-      searchQuery:   newChannel.searchQuery   ?? deadStream.searchQuery   ?? null,
-    };
-    const addSuccess = await addToMultiview(enriched);
-    // Persist the carried-over mute state BEFORE the multiviewUpdate
-    // event reloads streams from the backend — otherwise the reload
-    // sees the row's default muted=true and re-mutes the slot.
-    if (addSuccess && enriched.id && enriched.sourceId) {
-      try {
-        await updateMutedState(enriched.id, enriched.sourceId, wasMuted);
-      } catch (e) {
-        console.warn('[Find Alternative] Failed to carry over mute state', e);
-      }
-    }
-    return addSuccess;
-  };
-
-  const handleFindAlternative = async (stream, isAutomatic = false) => {
+  const handleFindAlternative = async (stream, isAutomatic = false, { unlessPlaying = false } = {}) => {
+    const startedAt = Date.now();
+    const searchAgainSoon = () => retry.later(stream, SOON_MS, (tile) => findRef.current(tile, isAutomatic, { unlessPlaying }));
+    // Refresh rather than search: if the cause has passed, the tile's own channel comes back.
+    const refreshLater = () => retry.afterFailure(stream, (tile) => refreshStream?.(tile.id, tile.sourceId));
+    const minutes = (n) => (n === 1 ? 'a minute' : `${n} minutes`);
     const streamKey = streamKeyOf(stream);
 
     // The current stream is being declared dead — blacklist it so the
@@ -381,6 +276,11 @@ export function useFindAlternative({
     // the different-game endpoint is one request (not a ffprobe loop)
     // so it doesn't worsen network pressure.
     if (isAutomatic && !shouldAllowAutomaticFind()) {
+      if (isPicked(stream)) {
+        emitSearchProgress(streamKey, 'Waiting to look for another copy…');
+        searchAgainSoon();
+        return;
+      }
       emitSearchProgress(
         streamKey,
         'Auto-recovery paused (too many recent failures) — switching to a different live game...'
@@ -400,6 +300,10 @@ export function useFindAlternative({
     // versions reset the chain on manual clicks; that defeated the
     // breaker entirely whenever a frustrated user took over.
     if (!allowChainSwap(stream)) {
+      if (isPicked(stream)) {
+        emitSearchProgress(streamKey, `Several "${chainKeyForStream(stream)}" copies just failed. Trying again in ${minutes(refreshLater())}.`);
+        return;
+      }
       emitSearchProgress(
         streamKey,
         `Multiple "${chainKeyForStream(stream)}" streams failed in quick succession — switching to a different live game...`
@@ -425,6 +329,8 @@ export function useFindAlternative({
     // completes successfully — errors, terminal failures, and
     // NDJSON-read-returned-null all leave it `false`.
     let replaced = false;
+    // Closed meanwhile, or a slow refresh got there first: leave things as they are.
+    const stillWanted = () => tileNow(stream) && !(unlessPlaying && retry.playedSince(stream, startedAt));
 
     markSearching(streamKey);
 
@@ -432,13 +338,7 @@ export function useFindAlternative({
       // Exclude the failing source + every other source in the grid so the
       // replacement respects the one-stream-per-account rule (Stalker in
       // particular only allows one concurrent connection per account).
-      let excludeSourceIds = [];
-      if (stream.sourceId) excludeSourceIds.push(stream.sourceId);
-      const otherSourceIds = streams
-        .filter((s) => s.id !== stream.id || s.sourceId !== stream.sourceId)
-        .map((s) => s.sourceId)
-        .filter((id) => id && !excludeSourceIds.includes(id));
-      excludeSourceIds = [...excludeSourceIds, ...otherSourceIds];
+      const excludeSourceIds = [...new Set([stream.sourceId, ...busyAccounts(stream)].filter(Boolean))];
 
       // Merge the dead-stream blacklist so the backend doesn't return a
       // channel we already know is broken. Use a Set to dedupe against
@@ -457,7 +357,7 @@ export function useFindAlternative({
       if (!token) {
         showToast('Authentication required', 'error');
       } else {
-        const { searchName, searchOffset, searchKey } = buildSearchForStream(stream);
+        const { request, searchName, searchOffset, searchKey } = buildSearchForStream(stream);
 
         console.log(
           `[Find Alternative] Stream data: searchQuery="${stream.searchQuery}", espnEventName="${stream.espnEventName}", name="${stream.name}"`
@@ -466,29 +366,45 @@ export function useFindAlternative({
 
         emitSearchProgress(streamKey, `Searching for "${searchName}"...`);
 
-        const response = await fetch('/api/live-events/search-channel', {
+        const postSearch = (body) => fetch('/api/live-events/search-channel', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
             Accept: 'application/x-ndjson'
           },
-          body: JSON.stringify({
+          body: JSON.stringify({ excludeSourceIds, excludeChannelIds, ...body })
+        });
+
+        let ask;
+        if (request.isChannel) {
+          // Lists only, no stream opened: finds what to ask for so the search tests copies of
+          // this channel and not a sister channel. Copies under this exact name count too; the
+          // dead one is excluded by its account and id.
+          ask = await planChannelSearch(request, async (body) => {
+            const listed = await consumeNdjson(await postSearch({ ...body, listOnly: true, listLimit: 100 }), () => {});
+            if (!listed || listed.type === 'error') throw new Error(listed?.error || 'Search failed');
+            return listed.candidates || [];
+          });
+          console.log(`[Find Alternative] Plan for "${stream.name}": ${ask
+            ? `ask "${ask.query}", skipping ${ask.excludeChannelNames.length} other channel name(s)`
+            : 'no other copy in your accounts'}`);
+          // Nothing planned: ask plainly, so the failure is reported the usual way.
+          ask = ask || { query: searchName, mode: request.mode };
+        } else {
+          ask = {
             query: searchName,
-            excludeSourceIds,
-            excludeChannelIds,
-            // Exclude by current channel name too so find-alternative
-            // won't just return "MLS TEAM | LAFC" from a different
-            // source when that's exactly what's already in the slot.
+            // Exclude the current name so a game search won't just return "MLS TEAM | LAFC"
+            // from a different source when that's what's already in the slot.
             excludeChannelNames: stream.name ? [stream.name] : [],
-            minQuality: autoFillSettings.minQuality,
             searchOffset,
-            // If we know the event id, the backend can look up sport /
-            // league and apply the cross-sport scoring penalty that
+            // Lets the backend look up sport / league and apply the cross-sport penalty that
             // pushes e.g. AHL channels below minScore for MLS searches.
             espnEventId: stream.espnEventId || null
-          })
-        });
+          };
+        }
+
+        const response = await postSearch({ ...ask, minQuality: autoFillSettings.minQuality });
 
         if (!response.body || !response.body.getReader) {
           // Buffered fallback for environments without stream.getReader.
@@ -509,7 +425,7 @@ export function useFindAlternative({
               error: data.error,
               message: data.message
             };
-            replaced = await handleSearchTerminal(stream, terminal, searchKey, searchName);
+            replaced = await handleSearchTerminal(stream, terminal, searchKey, searchName, { stillWanted, searchAgainSoon });
           }
         } else {
           const terminal = await consumeNdjson(response, (msg) => {
@@ -537,7 +453,7 @@ export function useFindAlternative({
             showToast(msg, 'error');
             emitSearchProgress(streamKey, isAutomatic ? `${msg} — trying a different game...` : msg);
           } else {
-            replaced = await handleSearchTerminal(stream, terminal, searchKey, searchName);
+            replaced = await handleSearchTerminal(stream, terminal, searchKey, searchName, { stillWanted, searchAgainSoon });
           }
         }
       }
@@ -549,35 +465,14 @@ export function useFindAlternative({
       unmarkSearching(streamKey);
     }
 
-    // Escalate — but only on automatic triggers and only when the
-    // same-game search did not produce a working replacement. The
-    // previous version of this block had `return` statements inside
-    // the try that caused early function exit after `finally`, so
-    // this escalation never actually ran when the stream was
-    // `Search ended unexpectedly` or `type === 'error'`. That's why
-    // the modal would freeze on "trying a different game..." and no
-    // different game ever arrived.
-    if (!replaced && isAutomatic) {
-      // Auto-escalate to a different live game — but ONLY when this
-      // slot was a "find me anything" auto-fill, not a specific event
-      // the user picked from the ticker OR a specific channel brand
-      // they searched for in the header.
-      //
-      // Two anchors block escalation:
-      //   espnEventId  — set by ticker clicks (handleTickerEventClick).
-      //                  User wanted THIS GAME.
-      //   searchQuery  — set by header-search picks. User wanted THIS
-      //                  CHANNEL BRAND ("reelz", "espn", etc.). Without
-      //                  this guard, an exhausted reelz alt-search
-      //                  silently swapped the slot to a random sport
-      //                  channel, which is exactly the "ticker games
-      //                  swapped to junk" pattern f9bff6f tried to
-      //                  fix for ESPN-event streams but never extended
-      //                  to brand picks.
+    // Escalate, but only on automatic triggers and only when the search found no replacement.
+    if (!replaced && isAutomatic && stillWanted()) {
+      // To a different live game only for a slot auto-filled with anything: a game picked from the
+      // ticker (espnEventId) or a channel picked by name (searchQuery) waits and tries again.
       if (stream.espnEventId) {
         emitSearchProgress(
           streamKey,
-          `Couldn't find a working channel for ${stream.espnEventName || 'this game'}. Try another game from the ticker.`
+          `Couldn't find a working channel for ${stream.espnEventName || 'this game'}. Trying again in ${minutes(refreshLater())}.`
         );
         showToast('No working stream for that game right now', 'error');
         return;
@@ -585,9 +480,9 @@ export function useFindAlternative({
       if (stream.searchQuery) {
         emitSearchProgress(
           streamKey,
-          `No more working "${stream.searchQuery}" channels right now. Try the alternate-sources picker, or pick a different channel.`
+          `None of the other "${channelSearchName(stream.searchQuery)}" channels are working right now. Trying again in ${minutes(refreshLater())}, or open Other feeds on this tile.`
         );
-        showToast(`No working "${stream.searchQuery}" alternatives right now`, 'error');
+        showToast(`No working "${channelSearchName(stream.searchQuery)}" alternatives right now`, 'error');
         return;
       }
       emitSearchProgress(
@@ -603,14 +498,24 @@ export function useFindAlternative({
   // the current player was successfully replaced with a new channel —
   // the caller uses this to decide whether to escalate to
   // handleFindDifferentGame.
-  const handleSearchTerminal = async (stream, terminal, searchKey, searchName) => {
+  const handleSearchTerminal = async (stream, terminal, searchKey, searchName, { stillWanted, searchAgainSoon }) => {
     const streamKey = streamKeyOf(stream);
+    if (!stillWanted()) return true;
     if (terminal.success && terminal.channel) {
       exhaustedSearchesRef.current.delete(searchKey);
+      if (isTaken(terminal.channel)) {
+        // Another tile picked this copy a moment ago.
+        searchAgainSoon();
+        return true;
+      }
       // swapStream will unmount the current player, so the error modal
       // disappears with the component — no need to emit a terminal
       // message for the success path.
-      const success = await swapStream(stream, terminal.channel);
+      // A channel keeps the name it was picked by, not the wording this search happened to use.
+      const success = await swapStream(stream, stream.espnEventId ? terminal.channel : {
+        ...terminal.channel,
+        searchQuery: stream.searchQuery || stream.espnEventName || stream.name
+      });
       if (success) {
         window.dispatchEvent(new Event('multiviewUpdate'));
         const qualityText = terminal.channel.quality ? ` (${terminal.channel.quality}p)` : '';
@@ -678,7 +583,7 @@ export function useFindAlternative({
       // Exclude every event + source currently on the grid so the
       // replacement is genuinely new content.
       const excludeEventIds = streams.map((s) => s.espnEventId).filter(Boolean);
-      const excludeSourceIds = streams.map((s) => s.sourceId).filter(Boolean);
+      const excludeSourceIds = [...new Set([stream.sourceId, ...busyAccounts(stream)].filter(Boolean))];
 
       const response = await fetch('/api/live-events/random-working-stream', {
         method: 'POST',
@@ -707,6 +612,7 @@ export function useFindAlternative({
         return;
       }
 
+      if (!tileNow(stream)) return; // closed meanwhile
       // swapStream unmounts the current player so the error modal
       // disappears with it — no need to update the progress on success.
       const success = await swapStream(stream, data.channel);
@@ -726,6 +632,8 @@ export function useFindAlternative({
       unmarkSearching(streamKey);
     }
   };
+
+  findRef.current = handleFindAlternative;
 
   return {
     findingAlternativeFor,

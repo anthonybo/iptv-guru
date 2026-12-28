@@ -188,7 +188,7 @@ const MultiViewGrid = ({
       onAlternateSources: onAlternateSources ? () => onAlternateSources(stream) : null,
       onShowFeeds: onShowFeeds ? () => onShowFeeds(stream) : null,
       liveEvent: stream.espnEventId && slateEventsById ? slateEventsById.get(stream.espnEventId) || null : null,
-      onStreamDead: onStreamDead ? () => onStreamDead(stream) : () => onFindAlternative(stream, true),
+      onStreamDead: onStreamDead ? (reason) => onStreamDead(stream, reason) : () => onFindAlternative(stream, true),
       onBlacklist: () => onBlacklist(stream.name),
       onRemove: () => onRemove(stream.id, stream.sourceId),
       onToggleFavorite: onToggleFavorite ? () => onToggleFavorite(stream) : null,

@@ -98,7 +98,8 @@ const TileOSD = ({
           working with this tile" state. */}
       <div
         {...(dragHandleProps || {})}
-        className="pointer-events-auto flex items-center gap-1.5 min-w-0 max-w-[70%] cursor-grab active:cursor-grabbing select-none px-1.5 py-1 rounded-md bg-slate-950/55 backdrop-blur-sm ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)] opacity-75 group-hover/cell:opacity-100 transition-opacity duration-200"
+        // No blur: over playing video the browser has to redo it for every frame.
+        className="pointer-events-auto flex items-center gap-1.5 min-w-0 max-w-[70%] cursor-grab active:cursor-grabbing select-none px-1.5 py-1 rounded-md bg-slate-950/70 ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)] opacity-75 group-hover/cell:opacity-100 transition-opacity duration-200"
       >
         {/* Source-type marker — tiny solid dot, no ping animation
             (motion at every tile corner was visually noisy and
@@ -160,7 +161,7 @@ const TileOSD = ({
             listeners — buttons stay clickable. Volume + overflow
             popovers open DOWNWARD into the video area so they don't
             get clipped at the top of the tile. */}
-        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100 transition-opacity duration-200 bg-zinc-950/55 backdrop-blur-sm ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
+        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100 transition-opacity duration-200 bg-zinc-950/70 ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
           <VolumeControl
             isMuted={isMuted}
             volume={volume}

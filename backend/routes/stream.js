@@ -991,12 +991,13 @@ router.get('/xtream/:sessionId/:type/:id', async (req, res) => {
 //     downstream demuxer never sees the gap. This is what every production
 //     IPTV-on-web project (NodeCast TV, IPTV-Restream, Threadfin, xTeVe,
 //     Dispatcharr) does.
-//   - Plus +genpts+igndts+discardcorrupt absorbs PCR/PTS discontinuities
-//     between reconnects so mpegts.js doesn't choke on them.
+//   - liveInputArgs (services/) drops the part a provider sends again on
+//     reconnect, so mpegts.js doesn't choke on it.
 //
 // `-c copy` means no transcoding — ffmpeg just rewraps bytes, ~3-5% of one
 // core per stream.
 
+const { liveInputArgs } = require('../services/liveInputArgs');
 const FFMPEG_BINARY = process.env.FFMPEG_PATH || 'ffmpeg';
 
 /**
@@ -1075,9 +1076,8 @@ function createFfmpegStreamConnection(streamUrl, streamKey, channel, res, req, l
         '-reconnect_max_retries', '4',
         // Read timeout per fetch attempt (microseconds). 8s.
         '-rw_timeout', '8000000',
-        // Discontinuity tolerance.
-        '-fflags', '+genpts+igndts+discardcorrupt',
-        '-err_detect', 'ignore_err',
+        // Discontinuity tolerance, and drops what a reconnect sends again.
+        ...liveInputArgs(),
         '-i', streamUrl,
         // Stream copy — no decode/encode.
         '-c', 'copy',

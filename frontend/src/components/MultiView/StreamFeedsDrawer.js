@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { channelSearchName } from '../../utils/channelSearch';
 import { ensureFontsLoaded, FONT_DISPLAY, FONT_BODY, FONT_MONO } from './slateFonts';
 
 /**
@@ -191,7 +192,9 @@ const StreamFeedsDrawer = ({ stream, streams = [], canAdd = true, onSwap, onAdd,
   // What the list is for: the game, or the channel's search query. A Swap
   // changes the playing feed but not this, so results survive a swap and
   // only the "playing here" marker moves.
-  const query = stream ? String(stream.searchQuery || stream.espnEventName || stream.name || '').trim() : '';
+  const picked = stream ? String(stream.searchQuery || stream.espnEventName || stream.name || '').trim() : '';
+  // A channel is looked up without the provider's prefix: "US | Reelz" as is only finds itself.
+  const query = stream?.espnEventId ? picked : channelSearchName(picked);
   const anchor = stream ? `${stream.espnEventId || ''}|${query.toLowerCase()}` : null;
   const onScreen = useMemo(() => new Set(streams.map(keyOf)), [streams]);
   const busyAccounts = useMemo(() => new Set(streams.map((s) => String(s.sourceId))), [streams]);

@@ -2,6 +2,8 @@ import Hls from 'hls.js';
 import { addAuthToStreamUrl } from '../streamAuth';
 import { detectVideoQuality } from '../videoQuality';
 import { streamBase } from '../streamBase';
+import { createHealthReport, liveReserveConfig, secondsAhead } from './liveReserve';
+import { createUnsticker } from './unstick';
 
 /**
  * hls.js playback for IPTVPlayer. Used in tandem with the backend's
@@ -130,6 +132,8 @@ export function initializeHlsPlayer(ctx) {
         // `hlsRef.current` is null on the Safari (native HLS) path —
         // assigned below for the hls.js path.
         const hlsRef = { current: null };
+        const health = createHealthReport(videoEl, tag);
+        const unstick = createUnsticker({ getHls: () => hlsRef.current, video: videoEl, tag });
         let lastMediaRecoveryAt = 0;
         let mediaRecoveryAttempts = 0;
 
@@ -140,6 +144,9 @@ export function initializeHlsPlayer(ctx) {
             setRecoveryStatus(null);
             isInitializingRef.current = false;
             hasCalledOnStreamDeadRef.current = false;
+            // Declaring a stream dead stops the watchdog. If no replacement was found and this
+            // stream comes back, watch it again, or its next freeze would last forever.
+            startWatchdog();
             // Successful playback proves the previous recovery (if any)
             // worked — reset the burst counter so the next isolated
             // demuxer error gets the full retry budget instead of
@@ -177,7 +184,10 @@ export function initializeHlsPlayer(ctx) {
             if (sinceMount() > 2000) console.warn(`${tag} <video> stalled (no data) at t=${videoEl.currentTime.toFixed(1)}s`);
         });
         addTrackedListener(videoEl, 'waiting', () => {
-            if (sinceMount() > 2000) console.warn(`${tag} <video> waiting (buffering) at t=${videoEl.currentTime.toFixed(1)}s`);
+            if (sinceMount() <= 2000) return;
+            health.paused();
+            // Nothing ahead: video arrived late. Plenty ahead: this computer can't keep up.
+            console.warn(`${tag} <video> waiting (buffering) at t=${videoEl.currentTime.toFixed(1)}s, ${secondsAhead(videoEl).toFixed(1)}s loaded ahead`);
         });
         addTrackedListener(videoEl, 'error', () => {
             const err = videoEl.error;
@@ -253,12 +263,17 @@ export function initializeHlsPlayer(ctx) {
         // ever recovered.
         let lastObservedTime = 0;
         let lastProgressAt = Date.now();
+        let lastCheckAt = Date.now();
         let watchdogId = null;
         const STALL_TIMEOUT_MS = 30000;
         const startWatchdog = () => {
             if (watchdogId) return;
+            lastObservedTime = videoElementRef.current?.currentTime || 0;
+            lastProgressAt = Date.now();
+            lastCheckAt = Date.now();
             watchdogId = setInterval(() => {
                 try {
+                    health.tick();
                     const el = videoElementRef.current;
                     if (!el || !el.parentElement) {
                         clearInterval(watchdogId);
@@ -271,19 +286,28 @@ export function initializeHlsPlayer(ctx) {
                         return;
                     }
                     const ct = el.currentTime || 0;
-                    if (ct > lastObservedTime + 0.1) {
-                        lastObservedTime = ct;
+                    // Playing moves the clock by about the time that passed. A jump, back or forward,
+                    // is a restarted decoder or a skip: measure from there, but it isn't playing yet.
+                    // (Compared with the old time, a playing tile looked frozen and was replaced;
+                    // counted as playing, a stuck one was restarted for ever.)
+                    const moved = ct - lastObservedTime;
+                    const passed = (Date.now() - lastCheckAt) / 1000;
+                    lastCheckAt = Date.now();
+                    lastObservedTime = ct;
+                    if (moved > 0.1 && moved < passed + 3) {
                         lastProgressAt = Date.now();
                         return;
                     }
                     const idleMs = Date.now() - lastProgressAt;
+                    if (idleMs < STALL_TIMEOUT_MS && !document.hidden) unstick(idleMs);
                     if (idleMs >= STALL_TIMEOUT_MS) {
                         console.error(`${tag} watchdog: no playback progress for ${Math.round(idleMs / 1000)}s — declaring dead`);
                         clearInterval(watchdogId);
                         watchdogId = null;
                         if (!hasCalledOnStreamDeadRef.current) {
                             setError('Stream not playing. Finding alternative…');
-                            notifyStreamDead('hls_no_progress');
+                            // Video to play but no picture: this computer, or a stream it can't draw.
+                            notifyStreamDead(secondsAhead(el) > 3 ? 'local_stall' : 'hls_no_progress');
                         }
                     }
                 } catch (e) {
@@ -336,30 +360,8 @@ export function initializeHlsPlayer(ctx) {
         // ============================================================
         console.log(`${tag} taking HLS.JS path — recoverMediaError available`);
         const hls = new Hls({
-            // Per hls.js docs: liveSyncDurationCount default is 3.
-            //   "Decreasing this value is likely to cause playback
-            //   stalls."
-            // Our previous value of 2 was below the documented floor
-            // and was almost certainly contributing to the "froze a
-            // few seconds in" symptom — hls.js was trying to play
-            // within 4s of the live edge while ffmpeg was still
-            // writing fragment N+1.
-            // Measured against the real upstreams: ffmpeg writes 2s segments,
-            // but providers deliver in bursts — segment gaps of +10s, +10s
-            // followed by four segments inside one second are typical. A
-            // cushion of 4 segments is 8s, i.e. SMALLER than the observed
-            // gap, so every burst drained the buffer and surfaced as
-            // bufferStalledError with the picture freezing. 6 segments (12s)
-            // clears the gaps actually seen. The cost is sitting further
-            // behind the live edge, which for watching a channel is a fair
-            // trade against a stutter every ten seconds.
-            liveSyncDurationCount: theatreMode ? 4 : 6,
-            // Must be strictly > liveSyncDurationCount per docs.
-            // Default is Infinity — we set explicit ceilings so a
-            // long stall triggers a recovery seek instead of getting
-            // stuck.
-            // Must stay strictly greater than liveSyncDurationCount.
-            liveMaxLatencyDurationCount: theatreMode ? 12 : 20,
+            // How far behind live to sit (liveReserve.js).
+            ...liveReserveConfig,
             // Always run the demuxer in a Web Worker. Disabling it in
             // multi-view (the previous "save memory" tradeoff) caused
             // simultaneous DEMUXER_ERROR_COULD_NOT_PARSE failures: with
