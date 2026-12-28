@@ -68,6 +68,10 @@ backend/cache/temp/*
 *.json
 !/package.json
 !/package-lock.json
+# Settings the server needs to start (public guide links and channel lists)
+!backend/config/epg_sources.json
+!backend/config/trending_channels.json
+!backend/config/wikidata_broadcasters.json
 backend/uploads/*
 backend/uploads/*.xml
 backend/cache/*/*

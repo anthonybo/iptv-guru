@@ -1,0 +1,156 @@
+{
+  "sources": [
+    {
+      "url": "https://epg.pw/xmltv/epg_US.xml.gz",
+      "name": "EPG.pw - US",
+      "enabled": true,
+      "verified": true,
+      "notes": "US-focused EPG. Gzipped since 2026-10-27 (was 160 MB uncompressed every refresh). Channel ids are bare numbers, so few IPTV tvg-ids point at it."
+    },
+    {
+      "url": "https://www.open-epg.com/files/unitedstates1.xml.gz",
+      "name": "Open EPG - United States",
+      "enabled": false,
+      "verified": false,
+      "notes": "Disabled 2026-06-12 — dead: 302-redirects to an HTML page and serves a 0-byte body (parses to 0 channels)."
+    },
+    {
+      "url": "https://open-epg.com/files/sports1.xml",
+      "name": "Open EPG - Sports",
+      "enabled": true,
+      "verified": true,
+      "notes": "Sports channels EPG",
+      "keep": "all"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/acidjesuz/epgtalk/master/guide.xml",
+      "name": "EPG Talk Guide",
+      "enabled": true,
+      "verified": true,
+      "notes": "Community-maintained EPG guide"
+    },
+    {
+      "url": "https://i.mjh.nz/PlutoTV/us.xml.gz",
+      "name": "Pluto TV - US",
+      "enabled": true,
+      "verified": true,
+      "notes": "Pluto TV US channels"
+    },
+    {
+      "url": "https://strongepg.ip-ddns.com/epg/w-8k-epg.xml.gz",
+      "name": "Strong EPG - 8K",
+      "enabled": false,
+      "verified": false,
+      "notes": "Currently unavailable - server appears to be down"
+    },
+    {
+      "url": "https://epg.starlite.best/utc.xml.gz",
+      "name": "Starlite EPG - UTC",
+      "enabled": false,
+      "verified": false,
+      "notes": "Disabled 2026-10-27 — dead: Last-Modified 2026-03-02, programmes end 2026-03-08."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_ALL_SOURCES1.xml.gz",
+      "name": "EPG Share 01 - All Sources",
+      "enabled": false,
+      "verified": true,
+      "notes": "Every epgshare01 file in one: 198 MB gz, ~3M programmes, 28k channels; parsing it took 48 min on 2026-10-27 to keep ~1.8k channels. — Disabled 2026-10-27: replaced by the US_LOCALS1, US2 and US_SPORTS1 files below, which carry the same channel ids and cover every guide channel (1,329/1,329 locals, 457/457 cable checked) in 63 MB and ~0.67M programmes.",
+      "keep": "referenced",
+      "keepPattern": "\\.(us2|us|us_sports1)$"
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_US_LOCALS1.xml.gz",
+      "name": "EPG Share - US Locals",
+      "enabled": true,
+      "verified": true,
+      "notes": "US local broadcast stations by call letters (KPHO-DT.us_locals1). 56 MB gz, ~4.5k stations, 580k programmes. Kept only for stations the guide links, a match or an IPTV tvg-id refers to.",
+      "keep": "referenced"
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+      "name": "EPG Share - US Cable",
+      "enabled": true,
+      "verified": true,
+      "notes": "US cable and sports networks, RSNs (NHL.Network.HD.us2). 6.6 MB gz, ~785 channels, 83k programmes. Kept whole.",
+      "keep": "all"
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz",
+      "name": "EPG Share - US Sports",
+      "enabled": true,
+      "verified": true,
+      "notes": "US sports channels (.us_sports1). 0.8 MB gz. Kept whole.",
+      "keep": "all"
+    },
+    {
+      "url": "https://i.mjh.nz/all/epg.xml.gz",
+      "name": "i.mjh.nz - All AU/NZ",
+      "enabled": true,
+      "verified": true,
+      "notes": "Matt Huisman's aggregated AU/NZ EPG: ~10,870 programs, 2,935 channel mappings — best AU/NZ sports coverage including Fox Sports 1-7, Fox League, Fox Footy, Channel 9 regional feeds."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_AU1.xml.gz",
+      "name": "EPGShare AU",
+      "enabled": false,
+      "verified": true,
+      "notes": "Australia-focused EPG: AFL, NRL, Big Bash, Aussie Super Netball, A-League. Covers Fox Sports AU, Channel 7/9/10, Optus Sport, Kayo. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz",
+      "name": "EPGShare India",
+      "enabled": false,
+      "verified": true,
+      "notes": "India-focused EPG: IPL cricket, Star Sports, Sony Sports, Sports18, JioCinema-tagged broadcasts. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_BR1.xml.gz",
+      "name": "EPGShare Brazil",
+      "enabled": false,
+      "verified": true,
+      "notes": "Brazil EPG: Brasileirão (Premiere, SporTV, Globo Esporte) + Conmebol Libertadores/Sudamericana. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_AR1.xml.gz",
+      "name": "EPGShare Argentina",
+      "enabled": false,
+      "verified": true,
+      "notes": "Argentine Primera + LatAm sports — TyC Sports, ESPN Argentina, TNT Sports Argentina, Fox Sports Premium. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+      "name": "EPGShare UK",
+      "enabled": false,
+      "verified": true,
+      "notes": "UK EPG: Premier League, EFL, F1, Cricket — Sky Sports, BBC, BT Sport / TNT Sports, Channel 4. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_NZ1.xml.gz",
+      "name": "EPGShare New Zealand",
+      "enabled": false,
+      "verified": true,
+      "notes": "NZ EPG: Sky Sport NZ for Aussie + UK + cricket coverage. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_ZA1.xml.gz",
+      "name": "EPGShare South Africa",
+      "enabled": false,
+      "verified": true,
+      "notes": "ZA EPG: SuperSport for African + cricket + rugby. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    },
+    {
+      "url": "https://epgshare01.online/epgshare01/epg_ripper_JP1.xml.gz",
+      "name": "EPGShare Japan",
+      "enabled": false,
+      "verified": true,
+      "notes": "Japan EPG: J League — DAZN Japan, NHK BS, WOWOW. — Disabled 2026-10-27: a subset of EPG Share 01 - All Sources with the same channel ids (checked), so it was a duplicate import."
+    }
+  ],
+  "metadata": {
+    "lastUpdated": "2026-10-27",
+    "version": "1.1.0",
+    "description": "EPG source configuration - single source of truth for both Python and Node.js",
+    "keepHelp": "keep: \"referenced\" (default) keeps programmes only for channels referenced by an IPTV tvg-id, an EPG match or a guide link; \"all\" keeps every channel. keepPattern (regex on channel id) always keeps matching channels."
+  }
+}

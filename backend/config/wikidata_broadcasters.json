@@ -1,0 +1,138 @@
+{
+  "_metadata": {
+    "fetched_at": "2026-04-26T05:46:08.866Z",
+    "source": "Wikidata P3301",
+    "query_url": "https://query.wikidata.org/sparql",
+    "league_count": 23,
+    "note": "Hand-curated entries in broadcasterAliases.LEAGUE_BROADCASTER_FALLBACKS take precedence at runtime. Re-run weekly: node backend/scripts/fetchWikidataBroadcasters.js"
+  },
+  "leagues": {
+    "Liga ASOBAL": [
+      "GOL PLAY",
+      "LALIGA+"
+    ],
+    "Basketball Super League": [
+      "Tivibu Spor HD",
+      "BeIN Sports (Türkiye)",
+      "TRT Spor",
+      "NTV Spor",
+      "Tivibu Spor"
+    ],
+    "2023 Catalan Basketball League (women's basketball)": [
+      "Esport3"
+    ],
+    "OK Liga": [
+      "Televisión de Galicia",
+      "FORTA",
+      "Esport3"
+    ],
+    "Catalan Roller Hockey League": [
+      "TV3",
+      "La Xarxa de Comunicació Local"
+    ],
+    "Korea Senior Baduk League": [
+      "Badook TV"
+    ],
+    "Kunlun Combat Professional League": [
+      "Shandong Radio and Television",
+      "Xigua Video"
+    ],
+    "Catalan Roller Hockey Female League": [
+      "Esport3",
+      "La Xarxa+"
+    ],
+    "2019 Catalan Basketball League (women's basketball)": [
+      "Esport3"
+    ],
+    "Liga MX Femenil": [
+      "Fox Deportes",
+      "ESPN Deportes",
+      "TV Azteca",
+      "ESPN (Latin America)",
+      "Telemundo Deportes",
+      "Universo",
+      "TVC Deportes",
+      "ESPN+",
+      "TVP",
+      "TUDN",
+      "Star+",
+      "Fox Sports Mexico",
+      "Vix"
+    ],
+    "Liga MX": [
+      "Telemundo",
+      "Grupo Televisa",
+      "Fox Sports",
+      "Fox Deportes",
+      "ESPN Deportes",
+      "Univision",
+      "TV Azteca",
+      "ESPN (Latin America)",
+      "Claro Sports",
+      "ESPN+",
+      "Claro video",
+      "TUDN",
+      "Afizzionados",
+      "Star+",
+      "Fox Sports Mexico",
+      "Vix",
+      "Universo"
+    ],
+    "Liga Portugal 2": [
+      "Sport TV",
+      "Benfica TV",
+      "Porto Canal"
+    ],
+    "TFF Third League": [
+      "TRT Kurdî",
+      "TRT Spor"
+    ],
+    "Segunda División B": [
+      "LaOtra",
+      "tvG2",
+      "IB3",
+      "ETB 1",
+      "Televisión del Principado de Asturias",
+      "La 7"
+    ],
+    "League of Legends EMEA Championship": [
+      "Twitch"
+    ],
+    "Cypriot First Division": [
+      "Cablenet Communication Systems Ltd",
+      "Cytavision",
+      "PrimeTel"
+    ],
+    "Super League Greece": [
+      "Cosmote TV",
+      "Nova Sports"
+    ],
+    "Premiership Rugby": [
+      "TNT Sports"
+    ],
+    "TFF First League": [
+      "TRT Spor"
+    ],
+    "Nippon Professional Baseball": [
+      "professional baseball broadcast"
+    ],
+    "TFF Second League": [
+      "TRT Spor"
+    ],
+    "Auroraliiga": [
+      "Ruutu"
+    ],
+    "European League of Football": [
+      "Puls 24",
+      "More Than Sports TV",
+      "Polsat Sport 1",
+      "ran",
+      "Esport3",
+      "ProSieben Maxx",
+      "iQIYI",
+      "Eleven Sports Network",
+      "Eleven Sports",
+      "S Sport"
+    ]
+  }
+}

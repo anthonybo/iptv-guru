@@ -1,0 +1,457 @@
+{
+  "_metadata": {
+    "purpose": "Maps real-world TV channels to discovery handles on YouTube/Twitch/Reddit/Bluesky so we can derive a live popularity score (concurrent viewers + mention velocity). Hand-curated; expand as needed. Each entry is a single broadcast brand — multiple feeds (e.g. BBC News HD vs SD) collapse into one logical row.",
+    "fields": {
+      "id": "Stable slug used as the row key in the trending response",
+      "name": "Display label",
+      "region": "ISO-ish region code (US/UK/AU/IN/MENA/CN/JP/INTL/DE/FR/IT/ES/BR/MX) used for region-filtered surfaces",
+      "category": "news | sports | entertainment | weather | music | finance",
+      "youtube_channel_id": "UCxxxx — official live broadcast channel; null if no 24/7 YT live presence",
+      "twitch_match": "regex against stream.title (case-insensitive) — for restream pirate viewer counts; null to skip",
+      "reddit_terms": "lowercase substrings — match against thread title in news/sports subs to attribute comment velocity",
+      "bsky_handle": "did:plc:... or full handle — match against firehose mentions; null to skip"
+    }
+  },
+  "channels": [
+    {
+      "id": "bbc-news",
+      "name": "BBC News",
+      "region": "UK",
+      "category": "news",
+      "youtube_channel_id": "UC16niRr50-MSBwiO3YDb3RA",
+      "twitch_match": "(bbc[ -]?news|bbc world)",
+      "reddit_terms": ["bbc news", "bbc world"],
+      "bsky_handle": "bbc.com"
+    },
+    {
+      "id": "sky-news",
+      "name": "Sky News",
+      "region": "UK",
+      "category": "news",
+      "youtube_channel_id": "UCoMdktPbSTixAyNGwb-UYkQ",
+      "twitch_match": "(sky[ -]?news)",
+      "reddit_terms": ["sky news"],
+      "bsky_handle": "skynews.com"
+    },
+    {
+      "id": "al-jazeera-english",
+      "name": "Al Jazeera English",
+      "region": "MENA",
+      "category": "news",
+      "youtube_channel_id": "UCNye-wNBqNL5ZzHSJj3l8Bg",
+      "twitch_match": "(al[ -]?jazeera)",
+      "reddit_terms": ["al jazeera", "aje live"],
+      "bsky_handle": "aljazeera.com"
+    },
+    {
+      "id": "france24-english",
+      "name": "France 24 English",
+      "region": "FR",
+      "category": "news",
+      "youtube_channel_id": "UCQfwfsi5VrQ8yKZ-UWmAEFg",
+      "twitch_match": "(france[ -]?24)",
+      "reddit_terms": ["france 24"],
+      "bsky_handle": "france24.com"
+    },
+    {
+      "id": "dw-english",
+      "name": "DW News",
+      "region": "DE",
+      "category": "news",
+      "youtube_channel_id": "UCknLrEdhRCp1aegoMqRaCZg",
+      "twitch_match": "(dw[ -]?news|deutsche welle)",
+      "reddit_terms": ["dw news", "deutsche welle"],
+      "bsky_handle": "dw.com"
+    },
+    {
+      "id": "cna",
+      "name": "Channel News Asia",
+      "region": "INTL",
+      "category": "news",
+      "youtube_channel_id": "UCWuISHJTdcz1dyok29SYzNg",
+      "twitch_match": "(channel[ -]?news[ -]?asia|cna)",
+      "reddit_terms": ["channel news asia"],
+      "bsky_handle": null
+    },
+    {
+      "id": "abc-news-live",
+      "name": "ABC News Live",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": "UCBi2mrWuNuyYy4gbM6fU18Q",
+      "twitch_match": "(abc[ -]?news)",
+      "reddit_terms": ["abc news"],
+      "bsky_handle": "abcnews.com"
+    },
+    {
+      "id": "nbc-news-now",
+      "name": "NBC News NOW",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": "UCeY0bbntWzzVIaj2z3QigXg",
+      "twitch_match": "(nbc[ -]?news[ -]?now)",
+      "reddit_terms": ["nbc news"],
+      "bsky_handle": "nbcnews.com"
+    },
+    {
+      "id": "cbs-news",
+      "name": "CBS News",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": "UC8p1vwvWtl6T73JiExfWs1g",
+      "twitch_match": "(cbs[ -]?news)",
+      "reddit_terms": ["cbs news"],
+      "bsky_handle": "cbsnews.com"
+    },
+    {
+      "id": "cnn",
+      "name": "CNN",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": null,
+      "twitch_match": "(\\bcnn\\b)",
+      "reddit_terms": ["cnn"],
+      "bsky_handle": "cnn.com"
+    },
+    {
+      "id": "fox-news",
+      "name": "Fox News",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": null,
+      "twitch_match": "(fox[ -]?news)",
+      "reddit_terms": ["fox news"],
+      "bsky_handle": null
+    },
+    {
+      "id": "msnbc",
+      "name": "MSNBC",
+      "region": "US",
+      "category": "news",
+      "youtube_channel_id": null,
+      "twitch_match": "(msnbc)",
+      "reddit_terms": ["msnbc"],
+      "bsky_handle": "msnbc.com"
+    },
+    {
+      "id": "bloomberg-tv",
+      "name": "Bloomberg TV",
+      "region": "US",
+      "category": "finance",
+      "youtube_channel_id": "UCIALMKvObZNtJ6AmdCLP7Lg",
+      "twitch_match": "(bloomberg)",
+      "reddit_terms": ["bloomberg"],
+      "bsky_handle": "bloomberg.com"
+    },
+    {
+      "id": "cnbc",
+      "name": "CNBC",
+      "region": "US",
+      "category": "finance",
+      "youtube_channel_id": "UCrp_UI8XtuYfpiqluWLD7Lw",
+      "twitch_match": "(cnbc)",
+      "reddit_terms": ["cnbc"],
+      "bsky_handle": "cnbc.com"
+    },
+    {
+      "id": "reuters",
+      "name": "Reuters",
+      "region": "INTL",
+      "category": "news",
+      "youtube_channel_id": "UChqUTb7kYRX8-EiaN3XFrSQ",
+      "twitch_match": "(reuters)",
+      "reddit_terms": ["reuters"],
+      "bsky_handle": "reuters.com"
+    },
+    {
+      "id": "rt-international",
+      "name": "RT International",
+      "region": "INTL",
+      "category": "news",
+      "youtube_channel_id": "UCpwvZwUam-URkxB7g4USKpg",
+      "twitch_match": "(\\brt\\b news|russia today)",
+      "reddit_terms": ["russia today"],
+      "bsky_handle": null
+    },
+    {
+      "id": "cgtn",
+      "name": "CGTN",
+      "region": "CN",
+      "category": "news",
+      "youtube_channel_id": "UCozuThWWWV3ssHwEI1pleNA",
+      "twitch_match": "(cgtn)",
+      "reddit_terms": ["cgtn"],
+      "bsky_handle": null
+    },
+    {
+      "id": "nhk-world",
+      "name": "NHK World",
+      "region": "JP",
+      "category": "news",
+      "youtube_channel_id": "UCSPEjw8F2nQDtmUKPFNF7_A",
+      "twitch_match": "(nhk[ -]?world)",
+      "reddit_terms": ["nhk world"],
+      "bsky_handle": null
+    },
+    {
+      "id": "abc-australia",
+      "name": "ABC News Australia",
+      "region": "AU",
+      "category": "news",
+      "youtube_channel_id": "UCVgO39Bk5sMo66-6o6Aj2BQ",
+      "twitch_match": "(abc[ -]?(news[ -]?)?australia)",
+      "reddit_terms": ["abc news australia"],
+      "bsky_handle": "abc.net.au"
+    },
+    {
+      "id": "wion",
+      "name": "WION",
+      "region": "IN",
+      "category": "news",
+      "youtube_channel_id": "UC_gUM8rL-Lrg6O3adPW9K1g",
+      "twitch_match": "(\\bwion\\b)",
+      "reddit_terms": ["wion"],
+      "bsky_handle": null
+    },
+    {
+      "id": "globo-news",
+      "name": "Globo News",
+      "region": "BR",
+      "category": "news",
+      "youtube_channel_id": null,
+      "twitch_match": "(globo)",
+      "reddit_terms": ["globo news"],
+      "bsky_handle": null
+    },
+    {
+      "id": "sky-sports",
+      "name": "Sky Sports",
+      "region": "UK",
+      "category": "sports",
+      "youtube_channel_id": "UCNAf1k0yIjyGu3k9BwAg3lg",
+      "twitch_match": "(sky[ -]?sports)",
+      "reddit_terms": ["sky sports"],
+      "bsky_handle": "skysports.com"
+    },
+    {
+      "id": "espn",
+      "name": "ESPN",
+      "region": "US",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(\\bespn\\b)",
+      "reddit_terms": ["espn"],
+      "bsky_handle": "espn.com"
+    },
+    {
+      "id": "tnt-sports-uk",
+      "name": "TNT Sports",
+      "region": "UK",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(tnt[ -]?sports|bt[ -]?sport)",
+      "reddit_terms": ["tnt sports", "bt sport"],
+      "bsky_handle": null
+    },
+    {
+      "id": "fox-sports-au",
+      "name": "Fox Sports AU",
+      "region": "AU",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(fox[ -]?sports.*(?:afl|nrl|aus))",
+      "reddit_terms": ["fox sports", "kayo"],
+      "bsky_handle": null
+    },
+    {
+      "id": "weather-channel",
+      "name": "The Weather Channel",
+      "region": "US",
+      "category": "weather",
+      "youtube_channel_id": "UCGTUbwceCMibvpbd2NaIP7A",
+      "twitch_match": "(weather[ -]?channel)",
+      "reddit_terms": ["weather channel"],
+      "bsky_handle": "weather.com"
+    },
+    {
+      "id": "mtv",
+      "name": "MTV",
+      "region": "US",
+      "category": "entertainment",
+      "youtube_channel_id": null,
+      "twitch_match": "(\\bmtv\\b)",
+      "reddit_terms": ["mtv"],
+      "bsky_handle": "mtv.com"
+    },
+    {
+      "id": "discovery",
+      "name": "Discovery",
+      "region": "US",
+      "category": "entertainment",
+      "youtube_channel_id": null,
+      "twitch_match": "(discovery channel)",
+      "reddit_terms": ["discovery channel"],
+      "bsky_handle": null
+    },
+    {
+      "id": "national-geographic",
+      "name": "National Geographic",
+      "region": "INTL",
+      "category": "entertainment",
+      "youtube_channel_id": null,
+      "twitch_match": "(nat[ -]?geo|national geographic)",
+      "reddit_terms": ["nat geo", "national geographic"],
+      "bsky_handle": "natgeo.com"
+    },
+    {
+      "id": "history",
+      "name": "History Channel",
+      "region": "US",
+      "category": "entertainment",
+      "youtube_channel_id": null,
+      "twitch_match": "(history channel)",
+      "reddit_terms": ["history channel"],
+      "bsky_handle": null
+    },
+    {
+      "id": "sky-sports-news",
+      "name": "Sky Sports News",
+      "region": "UK",
+      "category": "sports",
+      "youtube_channel_id": "UCNAf1k0yIjyGu3k9BwAg3lg",
+      "twitch_match": "(sky[ -]?sports[ -]?news)",
+      "reddit_terms": ["sky sports", "ssn"],
+      "bsky_handle": "skysports.com"
+    },
+    {
+      "id": "bein-sports",
+      "name": "beIN Sports",
+      "region": "MENA",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(bein[ -]?sports?)",
+      "reddit_terms": ["bein sports", "bein sport"],
+      "bsky_handle": null
+    },
+    {
+      "id": "tycsports",
+      "name": "TyC Sports",
+      "region": "INTL",
+      "category": "sports",
+      "youtube_channel_id": "UCNXSrEsUg6JGBAtFvilOzCQ",
+      "twitch_match": "(tyc[ -]?sports)",
+      "reddit_terms": ["tyc sports"],
+      "bsky_handle": null
+    },
+    {
+      "id": "espn-deportes",
+      "name": "ESPN Deportes",
+      "region": "US",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(espn[ -]?deportes)",
+      "reddit_terms": ["espn deportes"],
+      "bsky_handle": null
+    },
+    {
+      "id": "nasa-tv",
+      "name": "NASA TV",
+      "region": "INTL",
+      "category": "entertainment",
+      "youtube_channel_id": "UCLA_DiR1FfKNvjuUpBHmylQ",
+      "twitch_match": "(nasa[ -]?tv|nasa live)",
+      "reddit_terms": ["nasa", "nasa tv"],
+      "bsky_handle": "nasa.gov"
+    },
+    {
+      "id": "gb-news",
+      "name": "GB News",
+      "region": "UK",
+      "category": "news",
+      "youtube_channel_id": "UC0intLFzLaudFG-xAvUEO-A",
+      "twitch_match": "(gb[ -]?news)",
+      "reddit_terms": ["gb news"],
+      "bsky_handle": null
+    },
+    {
+      "id": "sky-news-australia",
+      "name": "Sky News Australia",
+      "region": "AU",
+      "category": "news",
+      "youtube_channel_id": "UCwqusr8YDwM-3mEYTDeJHzw",
+      "twitch_match": "(sky[ -]?news[ -]?(australia|au))",
+      "reddit_terms": ["sky news australia"],
+      "bsky_handle": null
+    },
+    {
+      "id": "ndtv",
+      "name": "NDTV",
+      "region": "IN",
+      "category": "news",
+      "youtube_channel_id": "UCZFMm1mMw0F81Z37aaEzTUA",
+      "twitch_match": "(\\bndtv\\b)",
+      "reddit_terms": ["ndtv"],
+      "bsky_handle": null
+    },
+    {
+      "id": "republic-tv",
+      "name": "Republic TV",
+      "region": "IN",
+      "category": "news",
+      "youtube_channel_id": "UCwqusr8YDwM-3mEYTDeJHzw",
+      "twitch_match": "(republic[ -]?(tv|world|bharat))",
+      "reddit_terms": ["republic tv", "republic world"],
+      "bsky_handle": null
+    },
+    {
+      "id": "eurosport",
+      "name": "Eurosport",
+      "region": "INTL",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(eurosport)",
+      "reddit_terms": ["eurosport"],
+      "bsky_handle": "eurosport.com"
+    },
+    {
+      "id": "dazn",
+      "name": "DAZN",
+      "region": "INTL",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(\\bdazn\\b)",
+      "reddit_terms": ["dazn"],
+      "bsky_handle": "dazn.com"
+    },
+    {
+      "id": "tnt-sports-br",
+      "name": "TNT Sports Brasil",
+      "region": "BR",
+      "category": "sports",
+      "youtube_channel_id": "UCnz_XyP0e5e4_NfRD-YBOqg",
+      "twitch_match": "(tnt[ -]?sports[ -]?(brasil|br))",
+      "reddit_terms": ["tnt sports brasil"],
+      "bsky_handle": null
+    },
+    {
+      "id": "willow-cricket",
+      "name": "Willow Cricket",
+      "region": "INTL",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(willow[ -]?cricket)",
+      "reddit_terms": ["willow cricket", "willow tv"],
+      "bsky_handle": null
+    },
+    {
+      "id": "star-sports-india",
+      "name": "Star Sports India",
+      "region": "IN",
+      "category": "sports",
+      "youtube_channel_id": null,
+      "twitch_match": "(star[ -]?sports)",
+      "reddit_terms": ["star sports", "hotstar sports"],
+      "bsky_handle": null
+    }
+  ]
+}
