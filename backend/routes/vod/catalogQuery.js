@@ -43,7 +43,7 @@ async function catalogPage(kind, userId, q, { extras = false } = {}) {
   const yearTo = parseInt(q.yearTo, 10) || null;
   const pageSize = Math.min(PAGE_MAX, Math.max(5, parseInt(q.pageSize, 10) || PAGE_DEFAULT));
   // A search defaults to best match: titles starting with it first, then the most widely carried.
-  const sortKey = ['recent', 'title', 'rating', 'popular', 'relevance'].includes(q.sort) ? q.sort : (search.length >= 2 ? 'relevance' : 'recent');
+  const sortKey = ['recent', 'title', 'rating', 'popular', 'relevance', 'newest'].includes(q.sort) ? q.sort : (search.length >= 2 ? 'relevance' : 'recent');
   const cursor = decodeCursor(q.cursor);
   const working = q.all === '1' || q.all === true ? null : await workingSources(userId);
 
@@ -76,12 +76,20 @@ async function catalogPage(kind, userId, q, { extras = false } = {}) {
     const exact = `$${params.length - 1}`, prefix = `$${params.length}`;
     orderBy = `(lower(c.title) IN (${exact}, 'the ' || ${exact})) DESC, (lower(c.title) LIKE ${prefix} OR lower(c.title) LIKE 'the ' || ${prefix}) DESC, c.source_count DESC, c.dedup_key`;
     offset = cursor && cursor.k === 'o' ? Math.max(0, parseInt(cursor.i, 10) || 0) : 0;
+  } else if (sortKey === 'newest') {
+    // Newest releases (by year), then newest on the accounts. Pages by offset: a year can be
+    // missing, and this sort is offered on short lists (a collection such as stand-up).
+    orderBy = 'c.year DESC NULLS LAST, c.max_added_at DESC NULLS LAST, c.dedup_key DESC';
+    offset = cursor && cursor.k === 'o' ? Math.max(0, parseInt(cursor.i, 10) || 0) : 0;
   } else if (sortKey === 'title') {
     orderBy = 'lower(c.title) ASC, c.dedup_key ASC';
     if (cursor) { params.push(cursor.k, cursor.i); where.push(`(lower(c.title), c.dedup_key) > ($${params.length - 1}, $${params.length})`); }
   } else if (sortKey === 'rating') {
     orderBy = 'c.rating DESC NULLS LAST, c.dedup_key DESC';
-    if (cursor) { params.push(cursor.k, cursor.i); where.push(`(c.rating, c.dedup_key) < ($${params.length - 1}::numeric, $${params.length})`); }
+    // Unrated titles last, in a phase of their own: a row comparison with NULL is never true, so
+    // pages stopped at the last rated title (2026-11-26 review: 18,464 of 38,721 shows unrated).
+    if (cursor && cursor.k === 'null') { params.push(cursor.i); where.push(`c.rating IS NULL AND c.dedup_key < $${params.length}`); }
+    else if (cursor) { params.push(cursor.k, cursor.i); where.push(`((c.rating, c.dedup_key) < ($${params.length - 1}::numeric, $${params.length}) OR c.rating IS NULL)`); }
   } else if (sortKey === 'popular') {
     // Carried by the most accounts: the closest thing to popularity the catalog knows.
     orderBy = 'c.source_count DESC, c.dedup_key DESC';
@@ -109,9 +117,9 @@ async function catalogPage(kind, userId, q, { extras = false } = {}) {
   let nextCursor = null;
   if (hasMore && rows.length) {
     const last = rows[rows.length - 1];
-    if (sortKey === 'relevance' && search.length >= 2) nextCursor = encodeCursor('o', offset + pageSize);
+    if ((sortKey === 'relevance' && search.length >= 2) || sortKey === 'newest') nextCursor = encodeCursor('o', offset + pageSize);
     const keyValue = nextCursor ? null : sortKey === 'title' ? (last.title || '').toLowerCase()
-      : sortKey === 'rating' ? (last.rating != null ? String(last.rating) : null)
+      : sortKey === 'rating' ? (last.rating != null ? String(last.rating) : 'null')
         : sortKey === 'popular' ? last.source_count
           : (last.sort_added ? new Date(last.sort_added).toISOString() : null);
     if (keyValue != null) nextCursor = encodeCursor(keyValue, last.dedup_key);

@@ -21,6 +21,7 @@ const useVodDetail = ({ kind, id }) => {
   const userPickedSourceRef = useRef(false);
   const [playingEpisodeStreamId, setPlayingEpisodeStreamId] = useState(null);
   const [streamSrc, setStreamSrc] = useState(null);
+  const playSeq = useRef(0); // see startPlayback
   const streamSrcRef = useRef(null);
   streamSrcRef.current = streamSrc;
   // Human-readable label for the current playback tier — shown as a
@@ -52,6 +53,8 @@ const useVodDetail = ({ kind, id }) => {
   const [episodesLoading, setEpisodesLoading] = useState(false);
   const [episodesError, setEpisodesError] = useState(null);
   const [seasons, setSeasons] = useState([]);
+  // The account the episode list above came from: a switch of account shows the old list until the new one arrives.
+  const [seasonsFor, setSeasonsFor] = useState(null);
   const [activeSeason, setActiveSeason] = useState(null);
 
   // Collapse/expand the per-source list. Default collapsed so the
@@ -192,17 +195,20 @@ const useVodDetail = ({ kind, id }) => {
     let cancelled = false;
     setEpisodesLoading(true);
     setEpisodesError(null);
-    vodService.getSeriesEpisodes(id, { sourceId: activeSourceId })
+    const from = activeSourceId;
+    vodService.getSeriesEpisodes(id, { sourceId: from })
       .then((d) => {
         if (cancelled) return;
         const list = d.seasons || [];
         setSeasons(list);
+        setSeasonsFor(from);
         if (list.length > 0) setActiveSeason(list[0].season_number);
         setEpisodesLoading(false);
       })
       .catch((e) => {
         if (cancelled) return;
         setEpisodesError(e.response?.data?.error || e.message);
+        setSeasonsFor(from);
         setEpisodesLoading(false);
       });
     return () => { cancelled = true; };
@@ -245,8 +251,12 @@ const useVodDetail = ({ kind, id }) => {
   // quiet (2026-11-26): a switch mid-playback. Skip the optimistic direct URL and the
   // "probing" placeholder, so the player only sees the final URL once (HandoffPlayer keeps
   // the old copy playing meanwhile).
+  // Only the latest call may set the stream: a slow probe for an earlier choice (an
+  // automatic switch, a quick episode click) must not land over a newer one (review, 2026-11-26).
   const startPlayback = async (kindLocal, streamId, containerExt, overrideHeight, { quiet = false } = {}) => {
     if (!streamId) return;
+    playSeq.current += 1;
+    const seq = playSeq.current;
     setTrailerYtId(null);
     const directBuilder = kindLocal === 'movie'
       ? vodService.buildMovieStreamUrl
@@ -287,11 +297,13 @@ const useVodDetail = ({ kind, id }) => {
         pickPlaybackTier,
         { height: effectiveHeight || 0 }
       );
+      if (seq !== playSeq.current) return;
       setStreamSrc(decision.url);
       setStreamTier(formatTierLabel(decision));
       setStreamProbe(decision.probe || null);
       setStreamVlcUrl(buildAbsoluteUrl(directBuilder(streamId)));
     } catch (e) {
+      if (seq !== playSeq.current) return;
       // Probe failed — fall back to direct so something plays, and
       // let the <video> surface its own error if the codec doesn't
       // work.
@@ -307,10 +319,12 @@ const useVodDetail = ({ kind, id }) => {
   // doesn't read the stale `qualityHeight` state from its closure.
   const handleQualityChange = (newHeight) => {
     setQualityHeight(newHeight);
+    // While playing, quietly: the current picture stays until the new one is ready (HandoffPlayer).
+    const quiet = !!streamSrc;
     if (kind === 'movie' && activeSource) {
-      startPlayback('movie', activeSource.movie_stream_id, activeSource.container_extension, newHeight);
+      startPlayback('movie', activeSource.movie_stream_id, activeSource.container_extension, newHeight, { quiet });
     } else if (kind === 'series' && playingEpisode) {
-      startPlayback('episode', playingEpisode.episode_stream_id, playingEpisode.container_extension, newHeight);
+      startPlayback('episode', playingEpisode.episode_stream_id, playingEpisode.container_extension, newHeight, { quiet });
     }
   };
 
@@ -333,6 +347,15 @@ const useVodDetail = ({ kind, id }) => {
     startPlayback('movie', activeSource.movie_stream_id, activeSource.container_extension, undefined, { quiet: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSource?.movie_stream_id]);
+
+  // The player's Back / Esc: stops playing (a probe still under way is dropped too).
+  const stopPlayback = () => {
+    playSeq.current += 1;
+    setStreamSrc(null);
+    setStreamTier(null);
+    setStreamProbe(null);
+    setPlayingEpisodeStreamId(null);
+  };
 
   const handlePlayEpisode = (episode) => {
     if (!episode.episode_stream_id) return;
@@ -364,6 +387,7 @@ const useVodDetail = ({ kind, id }) => {
     episodesLoading,
     episodesError,
     seasons,
+    seasonsFor,
     activeSeason,
     setActiveSeason,
     sourcesExpanded,
@@ -372,7 +396,8 @@ const useVodDetail = ({ kind, id }) => {
     playingEpisode,
     handleQualityChange,
     handlePlayMovie,
-    handlePlayEpisode
+    handlePlayEpisode,
+    stopPlayback
   };
 };
 

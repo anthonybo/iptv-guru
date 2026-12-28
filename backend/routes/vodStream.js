@@ -2,10 +2,12 @@ const express = require('express');
 const router = express.Router();
 const fetch = require('node-fetch');
 const logger = require('../config/logger');
+const { redactUrl, redactText } = require('../utils/redactUrl');
 const postgresService = require('../services/postgresService');
 const xtreamVod = require('../services/xtreamVodService');
 const stalkerVod = require('../services/stalkerVodService');
 const ffmpegService = require('../services/ffmpegService');
+const { relay } = require('../services/vodUpstreamRelay');
 const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
 
 router.use(authMiddleware);
@@ -43,9 +45,6 @@ const VOD_USER_AGENT =
 // endpoints; Chrome UA sometimes hits anti-bot rules. Stalker proxy
 // (when added) will need its own MAG250 UA + Cookie.
 
-// 10 s: the player switches early on its own; this frees a dead provider connection fast.
-const UPSTREAM_IDLE_MS = Number(process.env.VOD_UPSTREAM_IDLE_MS) || 10 * 1000;
-
 const RANGE_HEADERS = ['range', 'if-range', 'if-none-match', 'if-modified-since'];
 const PASSTHROUGH_RESPONSE_HEADERS = [
   'content-type',
@@ -65,8 +64,10 @@ async function streamUrlThrough(req, res, upstreamUrl) {
   }
 
   let upstream;
+  const hangUp = new AbortController();
   try {
     upstream = await fetch(upstreamUrl, {
+      signal: hangUp.signal,
       method: 'GET',
       headers,
       // No timeout — VOD files are large; the request body itself
@@ -80,7 +81,7 @@ async function streamUrlThrough(req, res, upstreamUrl) {
   }
 
   if (!upstream.ok && upstream.status !== 206) {
-    logger.warn(`[VOD proxy] upstream ${upstream.status} ${upstream.statusText} for ${upstreamUrl.replace(/(password=)[^&]+/, '$1***')}`);
+    logger.warn(`[VOD proxy] upstream ${upstream.status} ${upstream.statusText} for ${redactUrl(upstreamUrl)}`);
     return res.status(upstream.status).json({
       success: false,
       error: `Upstream returned ${upstream.status} ${upstream.statusText}`
@@ -101,32 +102,15 @@ async function streamUrlThrough(req, res, upstreamUrl) {
   }
 
   // A provider that stops sending but keeps the connection open froze playback with no
-  // error (2026-11-25, lordstreams). Silence while the browser is still asking for data
-  // (our side isn't backed up) for UPSTREAM_IDLE_MS ends the response, so the player sees
-  // an error and moves to the next copy. Backpressure (the browser has enough buffered
-  // and stops reading) is not silence: then writableNeedDrain is true and nothing counts.
-  let lastData = Date.now();
-  upstream.body.on('data', () => { lastData = Date.now(); });
-  const idle = setInterval(() => {
-    if (res.writableNeedDrain) { lastData = Date.now(); return; }
-    if (Date.now() - lastData < UPSTREAM_IDLE_MS) return;
-    logger.warn(`[VOD proxy] upstream sent nothing for ${UPSTREAM_IDLE_MS / 1000}s; ending the response so the player can switch copies`);
-    clearInterval(idle);
-    try { upstream.body.destroy(); } catch (_e) { /* noop */ }
-    try { res.destroy(); } catch (_e) { /* noop */ }
-  }, 2000);
-
-  // Clean up upstream if client disconnects mid-stream.
-  const cleanup = () => {
-    clearInterval(idle);
-    try { upstream.body.destroy(); } catch (_e) { /* noop */ }
-  };
-  req.on('close', cleanup);
-  req.on('aborted', cleanup);
-  res.on('close', cleanup);
-  upstream.body.on('end', () => clearInterval(idle));
-
-  upstream.body.pipe(res);
+  // error (2026-11-25, lordstreams). The relay reconnects at the same byte, and cuts the
+  // response when it can't, so the player sees an error and moves to the next copy.
+  if (req.destroyed || res.destroyed) {
+    upstream.body.on('error', () => { /* the browser left */ });
+    hangUp.abort();
+    return undefined;
+  }
+  relay(req, res, upstream, upstreamUrl, headers, hangUp);
+  return undefined;
 }
 
 // ─── Upstream URL resolvers (shared by raw / probe / transmux) ─────
@@ -265,6 +249,14 @@ router.get('/probe/episode/:id', requireAuth, async (req, res) => {
 // fresh fMP4. Plex/Jellyfin do exactly this.
 
 function handleTransmuxResponse(req, res, upstreamUrl, headers, mode, opts) {
+  // The player may have gone already (a seek, a quality change, another copy) while the
+  // probe ran, up to 15 s: its close event fired before the listeners below existed. An
+  // ffmpeg started now would block on the closed response forever, holding one of the
+  // account's 1-2 connections (2026-11-26 review). Don't start it.
+  if (req.destroyed || res.destroyed || res.writableEnded || req.socket?.destroyed) {
+    logger.info(`[VOD transmux] client left before ffmpeg started; not starting it (mode=${mode})`);
+    return;
+  }
   const startTime = Date.now();
   let totalBytes = 0;
   let killed = false;
@@ -296,7 +288,7 @@ function handleTransmuxResponse(req, res, upstreamUrl, headers, mode, opts) {
   });
   proc.stderr.on('data', (chunk) => {
     const msg = chunk.toString();
-    if (msg.trim()) logger.warn(`[VOD transmux stderr] ${msg.trim().slice(0, 200)}`);
+    if (msg.trim()) logger.warn(`[VOD transmux stderr] ${redactText(msg.trim()).slice(0, 200)}`);
   });
   proc.on('exit', (code) => {
     cleanup(`ffmpeg exited ${code}`);
@@ -309,6 +301,7 @@ function handleTransmuxResponse(req, res, upstreamUrl, headers, mode, opts) {
   req.on('close', () => cleanup('client closed'));
   req.on('aborted', () => cleanup('client aborted'));
   res.on('close', () => cleanup('res closed'));
+  res.on('error', () => cleanup('res error'));
 }
 
 const VALID_MODES = ['copy', 'audio_only', 'video_only', 'full'];
@@ -393,8 +386,8 @@ router.get('/transmux/episode/:id', requireAuth, async (req, res) => {
     const height = allowed.includes(requestedHeight) ? requestedHeight : 0;
     const { upstreamUrl, headers } = await resolveEpisodeUpstream(req.user.id, id);
     const { mode, acodec } = await resolveTransmuxPlan(req.query.mode, upstreamUrl, headers);
-    logger.info(`[VOD transmux] episode ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s`);
-    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, acodec });
+    logger.info(`[VOD transmux] episode ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s height=${height || 'source'}`);
+    handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, height, acodec });
   } catch (e) {
     logger.error(`[VOD transmux episode] ${e.message}`);
     if (!res.headersSent) {
@@ -425,7 +418,7 @@ router.get('/movie/:movieStreamId', requireAuth, async (req, res) => {
     const id = parseInt(req.params.movieStreamId, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
     const { upstreamUrl, sourceType } = await resolveMovieUpstream(req.user.id, id);
-    logger.info(`[VOD proxy] movie ${id} (${sourceType}) → ${upstreamUrl.replace(/(password=|\/)[^/&]+/, '$1***')}`);
+    logger.info(`[VOD proxy] movie ${id} (${sourceType}) → ${redactUrl(upstreamUrl)}`);
     return streamUrlThrough(req, res, upstreamUrl);
   } catch (e) {
     logger.error(`[VOD proxy movie] failed: ${e.message}`);
@@ -442,7 +435,7 @@ router.get('/episode/:episodeStreamId', requireAuth, async (req, res) => {
     const id = parseInt(req.params.episodeStreamId, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
     const { upstreamUrl, sourceType } = await resolveEpisodeUpstream(req.user.id, id);
-    logger.info(`[VOD proxy] episode ${id} (${sourceType}) → ${upstreamUrl.replace(/(password=|\/)[^/&]+/, '$1***')}`);
+    logger.info(`[VOD proxy] episode ${id} (${sourceType}) → ${redactUrl(upstreamUrl)}`);
     return streamUrlThrough(req, res, upstreamUrl);
   } catch (e) {
     logger.error(`[VOD proxy episode] failed: ${e.message}`);
@@ -452,3 +445,4 @@ router.get('/episode/:episodeStreamId', requireAuth, async (req, res) => {
 
 module.exports = router;
 module.exports._streamUrlThrough = streamUrlThrough; // tests (test/vodProxyIdle.test.js)
+module.exports._handleTransmuxResponse = handleTransmuxResponse; // tests (test/vodReview2.test.js)

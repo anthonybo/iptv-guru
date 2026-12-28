@@ -15,6 +15,8 @@ const vod = vi.hoisted(() => ({
   clearProgress: vi.fn(),
 }));
 vi.mock('../../services/vodService', () => ({ default: vod }));
+const posterRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock('./PosterFallback', () => ({ default: () => { posterRenders.n += 1; return null; } }));
 vi.mock('./VodDetail', () => ({ default: (p) => <div>detail {p.kind} {p.id}{p.autoPlay ? ' autoplay' : ''}{p.resume ? ' resume' : ''}</div> }));
 
 // eslint-disable-next-line import/first
@@ -184,5 +186,14 @@ describe('Movies & TV', () => {
     rerender(<VodPage kind="series" />);
     expect(screen.getByText('detail series s:5')).toBeTruthy();
     expect(window.location.pathname).toBe('/series/title/s%3A5');
+  });
+
+  it('pointing at a poster changes the billboard without re-rendering every poster', async () => {
+    render(<VodPage kind="movie" />);
+    await screen.findByRole('heading', { level: 1, name: 'Heat' });
+    const before = posterRenders.n;
+    fireEvent.mouseEnter(screen.getByTitle('Dune (2024)'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Dune' })).toBeTruthy();
+    expect(posterRenders.n - before).toBe(0);
   });
 });

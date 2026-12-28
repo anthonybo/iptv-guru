@@ -24,7 +24,7 @@ const ROW = 20;
 // swapped; warm, the same queries take 50 ms).
 const HOME_TTL_MS = 10 * 60 * 1000;
 // Bump when the rows a build produces change, so saved builds from older code are rebuilt.
-const ROWS_VERSION = 3;
+const ROWS_VERSION = 4;
 const GENRES = { movie: ['Action', 'Comedy', 'Thriller', 'Horror', 'Science Fiction', 'Animation', 'Drama', 'Crime', 'Documentary', 'Family', 'Romance'],
   series: ['Drama', 'Comedy', 'Crime', 'Documentary', 'Action', 'Animation', 'Reality-TV', 'Mystery', 'Family', 'Science Fiction'] };
 // At most this many row queries at once (a home page is ~40 of them; the pool is shared).
@@ -73,32 +73,50 @@ function rebuildRows(userId, kind) {
 
 async function buildRows(userId, kind) {
   const key = `${userId}:${kind}`;
-  const kinds = kind === 'all' ? ['movie', 'series'] : [kind];
-  // Home names the kind ("Netflix TV shows"); Movies or TV shows alone don't need to ("Netflix").
-  const label = (k, movie, show) => { const t = k === 'movie' ? movie : show; return kind === 'all' ? t : t.replace(/ (movies|TV shows)$/, ''); };
+  if (kind === 'all') {
+    // Copied rows are as old as their build, not this one: stamped fresh, stale rows lived 2 TTLs.
+    const rows = await homeRows(userId);
+    const at = Math.min(...['movie', 'series'].map((k) => cache.get(`${userId}:${k}`)?.at ?? Date.now()));
+    return saveRows(userId, kind, rows, at);
+  }
+  // Movies or TV shows alone name the row without the kind ("Netflix"); Home uses titleAll ("Netflix TV shows").
+  const label = (k, movie, show) => (k === 'movie' ? movie : show).replace(/ (movies|TV shows)$/, '');
+  const full = (k, movie, show) => (k === 'movie' ? movie : show);
   // A row whose query fails gives null items, and keeps what the last build showed for it.
   const page = (k, q) => catalogPage(k, userId, { pageSize: ROW, ...q }, { extras: true })
     .then((p) => p.items.filter((t) => t.poster_url).map((t) => ({ ...t, kind: k })))
     .catch((e) => { logger.warn(`[vod-home] row failed: ${e.message}`); return null; });
   const before = new Map((cache.get(key)?.rows || []).map((r) => [r.key, r]));
   const jobs = [];
-  for (const k of kinds) {
+  for (const k of [kind]) {
     const year = new Date().getFullYear();
-    jobs.push(() => page(k, { sort: 'recent' }).then((items) => ({ key: `new-${k}`, title: label(k, 'New movies on your accounts', 'New TV shows on your accounts'), items, see: { kind: k, sort: 'recent' } })));
-    jobs.push(() => page(k, { sort: 'popular', yearFrom: year - 3 }).then((items) => ({ key: `popular-${k}`, title: label(k, 'Popular movies on your accounts', 'Popular TV shows on your accounts'), note: 'Carried by the most of your accounts, last 3 years', items, see: { kind: k, sort: 'popular', yearFrom: year - 3 } })));
+    jobs.push(() => page(k, { sort: 'recent' }).then((items) => ({ key: `new-${k}`, title: label(k, 'New movies on your accounts', 'New TV shows on your accounts'), titleAll: full(k, 'New movies on your accounts', 'New TV shows on your accounts'), items, see: { kind: k, sort: 'recent' } })));
+    jobs.push(() => page(k, { sort: 'popular', yearFrom: year - 3 }).then((items) => ({ key: `popular-${k}`, title: label(k, 'Popular movies on your accounts', 'Popular TV shows on your accounts'), titleAll: full(k, 'Popular movies on your accounts', 'Popular TV shows on your accounts'), note: 'Carried by the most of your accounts, last 3 years', items, see: { kind: k, sort: 'popular', yearFrom: year - 3 } })));
     for (const [id, c] of Object.entries(COLLECTIONS)) {
-      if (c.kind === k) jobs.push(() => page(k, { collection: id, sort: 'popular' }).then((items) => ({ key: `col-${k}-${id}`, title: c.name, note: c.note, items, see: { kind: k, collection: id, sort: 'popular' } })));
+      if (c.kind === k) jobs.push(() => page(k, { collection: id, sort: c.sort || 'popular' }).then((items) => ({ key: `col-${k}-${id}`, title: c.name, note: c.note, items, see: { kind: k, collection: id, sort: c.sort || 'popular' } })));
     }
-    for (const s of SERVICES) jobs.push(() => page(k, { service: s.name, sort: 'recent' }).then((items) => ({ key: `svc-${k}-${s.name}`, title: label(k, `${s.name} movies`, `${s.name} TV shows`), service: s.name, items, see: { kind: k, service: s.name } })));
-    for (const g of GENRES[k]) jobs.push(() => page(k, { genre: g, sort: 'recent' }).then((items) => ({ key: `genre-${k}-${g}`, title: label(k, `${g} movies`, `${g} TV shows`), items, see: { kind: k, genre: g } })));
+    for (const s of SERVICES) jobs.push(() => page(k, { service: s.name, sort: 'recent' }).then((items) => ({ key: `svc-${k}-${s.name}`, title: label(k, `${s.name} movies`, `${s.name} TV shows`), titleAll: full(k, `${s.name} movies`, `${s.name} TV shows`), service: s.name, items, see: { kind: k, service: s.name } })));
+    for (const g of GENRES[k]) jobs.push(() => page(k, { genre: g, sort: 'recent' }).then((items) => ({ key: `genre-${k}-${g}`, title: label(k, `${g} movies`, `${g} TV shows`), titleAll: full(k, `${g} movies`, `${g} TV shows`), items, see: { kind: k, genre: g } })));
   }
   const settled = await limited(jobs);
   const rows = settled.filter((x) => x.status === 'fulfilled')
     .map((x) => (x.value.items ? x.value : before.get(x.value.key)))
     .filter((r) => r && r.items.length >= 4);
+  return saveRows(userId, kind, rows);
+}
+
+/**
+ * Home (both kinds) from the movie and TV-show rows as they are, not a third set of the same
+ * ~40 queries (2026-11-26 review: the 'all' build repeated every one of them).
+ */
+async function homeRows(userId) {
+  const [movies, shows] = await Promise.all([catalogRows(userId, 'movie'), catalogRows(userId, 'series')]);
   // With both kinds, alternate movie and show rows of the same sort so neither buries the other.
-  if (kind === 'all') rows.sort((a, b) => order(a) - order(b));
-  const at = Date.now();
+  return [...movies, ...shows].map((r) => ({ ...r, title: r.titleAll || r.title })).sort((a, b) => order(a) - order(b));
+}
+
+async function saveRows(userId, kind, rows, at = Date.now()) {
+  const key = `${userId}:${kind}`;
   cache.set(key, { at, rows });
   await pg.query(
     `INSERT INTO vod_home_cache (user_id, kind, version, rows, built_at) VALUES ($1, $2, $3, $4, to_timestamp($5 / 1000.0))
@@ -161,8 +179,8 @@ router.post('/progress', requireAuth, async (req, res) => {
        ON CONFLICT (user_id, item_id) DO UPDATE SET episode_id = EXCLUDED.episode_id, season = EXCLUDED.season, episode = EXCLUDED.episode,
          position_s = EXCLUDED.position_s, duration_s = EXCLUDED.duration_s, title = COALESCE(EXCLUDED.title, vod_progress.title),
          still_url = COALESCE(EXCLUDED.still_url, vod_progress.still_url), finished = EXCLUDED.finished, updated_at = now()`,
-      [req.user.id, b.itemId, KIND_OF(b.itemId), b.episodeId != null ? String(b.episodeId) : null, Number.isFinite(+b.season) ? +b.season : null,
-        Number.isFinite(+b.episode) ? +b.episode : null, pos, dur, b.title ? String(b.title).slice(0, 300) : null, b.still ? String(b.still).slice(0, 1000) : null, finished]);
+      [req.user.id, b.itemId, KIND_OF(b.itemId), b.episodeId != null ? String(b.episodeId) : null, b.season != null && Number.isFinite(+b.season) ? +b.season : null,
+        b.episode != null && Number.isFinite(+b.episode) ? +b.episode : null, pos, dur, b.title ? String(b.title).slice(0, 300) : null, b.still ? String(b.still).slice(0, 1000) : null, finished]);
     res.json({ success: true, finished });
   } catch (e) {
     logger.warn(`[vod-progress] ${e.message}`);

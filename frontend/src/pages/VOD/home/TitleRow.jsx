@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { memo, useRef } from 'react';
 import PosterFallback from '../PosterFallback';
 
 /**
@@ -6,7 +6,9 @@ import PosterFallback from '../PosterFallback';
  * scroll sideways (wheel, trackpad, or the arrow buttons on hover). Pointing at
  * a poster tells the page (the billboard follows it); clicking opens the title.
  */
-export function Poster({ item, onOpen, onPoint, wide = false, className = '' }) {
+// Memoised (2026-11-26): pointing at a poster changes the billboard, and without this every
+// poster on the page (381 measured) re-rendered on each one, 45-68 ms a time in dev.
+export const Poster = memo(function Poster({ item, onOpen, onPoint, wide = false, className = '' }) {
   return (
     <button
       type="button"
@@ -35,7 +37,7 @@ export function Poster({ item, onOpen, onPoint, wide = false, className = '' }) 
       </span>
     </button>
   );
-}
+});
 
 function ScrollButton({ dir, onClick }) {
   return (
@@ -76,7 +78,7 @@ export function RowHeading({ title, note, onSeeAll, badge }) {
   );
 }
 
-export default function TitleRow({ row, onOpen, onPoint, onSeeAll }) {
+function TitleRow({ row, onOpen, onPoint, onSeeAll }) {
   return (
     <section className="mb-6">
       <RowHeading title={row.title} note={row.note} onSeeAll={onSeeAll ? () => onSeeAll(row) : null} />
@@ -130,3 +132,5 @@ export function ContinueRow({ items, onOpen, onRemove }) {
     </section>
   );
 }
+
+export default memo(TitleRow);

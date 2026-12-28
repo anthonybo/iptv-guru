@@ -19,7 +19,7 @@ let available = false, server, base, calls = 0;
 const cleanup = async () => { await pg.query('DELETE FROM iptv_sources WHERE user_id = $1', [USER]); await pg.query('DELETE FROM users WHERE id = $1', [USER]); };
 
 before(async () => {
-    server = http.createServer((req, res) => { calls += 1; const u = new URL(req.url, 'http://x').searchParams.get('username'); res.end(JSON.stringify({ user_info: ACCOUNTS[u] })); });
+    server = http.createServer((req, res) => { calls += 1; const u = new URL(req.url, 'http://x').searchParams.get('username'); setTimeout(() => res.end(JSON.stringify({ user_info: ACCOUNTS[u] })), 60); }); // slow enough for callers to overlap
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     base = `http://127.0.0.1:${server.address().port}`;
     try { await pg.query('SELECT 1 FROM iptv_sources LIMIT 1'); available = true; } catch (e) { console.warn(`\n  SKIPPED: ${e.message}\n`); return; }
@@ -43,4 +43,13 @@ test('says which accounts are full with other people, which have a free slot, an
     const before = calls;
     await slotsFor(USER, [FULL, FREE]);
     assert.strictEqual(calls, before, 'cached');
+});
+
+test('Find Alternative probes copies side by side: callers at the same time share one call per account (2026-11-28)', async (t) => {
+    if (!available) return t.skip();
+    _cache.clear();
+    const before = calls;
+    const all = await Promise.all([slotsFor(USER, [FULL]), slotsFor(USER, [FULL]), slotsFor(USER, [FULL])]);
+    assert.ok(all.every((s) => s[FULL].state === 'full'));
+    assert.strictEqual(calls - before, 1);
 });

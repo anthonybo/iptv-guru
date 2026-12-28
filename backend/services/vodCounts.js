@@ -22,6 +22,9 @@ const foreground = require('./foregroundWork');
 const UHD_RE = /\b(4k|uhd|2160p)\b/i;
 const TICK_MS = Number(process.env.VOD_COUNTS_TICK_MS) || 60 * 1000;
 const LIST_TIMEOUT_MS = 90 * 1000;
+// The whole account, wall clock. node-fetch's timeout stops at the headers: a provider that
+// sent them and then stalled mid-list held the counter (busy) until a restart (2026-11-26 review).
+const ACCOUNT_MAX_MS = 4 * 60 * 1000;
 // Same browser agent as the full download (xtreamVodService).
 const HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
@@ -143,7 +146,17 @@ async function tick() {
     try {
         s = await nextAccount();
         if (!s) return;
-        const got = await countFor(s, foreground.backgroundSignal());
+        const limit = new AbortController();
+        const timer = setTimeout(() => limit.abort(), ACCOUNT_MAX_MS);
+        let got;
+        try {
+            got = await countFor(s, AbortSignal.any([foreground.backgroundSignal(), limit.signal]));
+        } catch (e) {
+            if (e.name === 'AbortError' && limit.signal.aborted) throw new Error(`gave up after ${ACCOUNT_MAX_MS / 60000} minutes`);
+            throw e;
+        } finally {
+            clearTimeout(timer);
+        }
         logger.info(`[vod-counts] source ${s.id}: ${got.movies} movies, ${got.series} shows (${got.uhdMovies}/${got.uhdSeries} 4K)`);
     } catch (e) {
         if (e.name === 'AbortError') return; // the user started something; this account is first next time
@@ -167,4 +180,4 @@ function start() {
     timer = setInterval(tick, TICK_MS);
 }
 
-module.exports = { countFor, countList, nextAccount, tick, start, UHD_RE };
+module.exports = { countFor, countList, nextAccount, tick, start, UHD_RE, ACCOUNT_MAX_MS };

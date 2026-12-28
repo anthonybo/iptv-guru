@@ -40,6 +40,13 @@ router.get('/series', requireAuth, async (req, res) => {
       return res.json({ success: true, pageSize: p.pageSize, hasMore: p.hasMore, nextCursor: p.nextCursor, series: p.items, hidden: p.hidden, filtered: p.filtered });
     }
 
+    // One account's titles only for its owner (2026-11-26 review: any signed-in user could list
+    // another's account by its id). The paths below filter by source_id alone.
+    if (sourceId) {
+      const own = await postgresService.query('SELECT 1 FROM iptv_sources WHERE id = $1 AND user_id = $2', [sourceId, userId]);
+      if (!own.rows.length) return res.status(404).json({ success: false, error: 'Account not found' });
+    }
+
     // ── SCOPED RECENT FAST PATH (single-provider drill-down) ───────
     // Mirror of /movies: narrow to one source's most-recent rows via
     // migration-038's (source_id, updated_at DESC, id DESC) index and
@@ -49,14 +56,32 @@ router.get('/series', requireAuth, async (req, res) => {
       let catFilter = '';
       if (categoryId) { fp.push(categoryId); catFilter = `AND provider_category_id = $${fp.length}`; }
       let havingClause = '';
-      if (cursor) { fp.push(cursor.k); havingClause = `HAVING MAX(c.updated_at) < $${fp.length}::timestamptz`; }
+      let windowFrom = '';
+      let shownCte = '';
+      if (cursor) {
+        // The window starts at the cursor: it was always the newest 120 rows, so pages after
+        // those came back empty (2026-11-26 review). Ties at the boundary go by id, as the ORDER BY.
+        fp.push(cursor.k, cursor.i);
+        windowFrom = `AND updated_at <= $${fp.length - 1}::timestamptz`;
+        // A show with a copy newer than the cursor was shown on an earlier page; inside this
+        // window only its older copies remain, so it came back again. "shown" is this account's
+        // copies above the cursor, read once by (source_id, updated_at): probing each show's copies
+        // on every account (by series_id or name) timed out at 30 s on page 3 (2026-11-26).
+        const k = `$${fp.length - 1}::timestamptz`;
+        shownCte = `shown AS (
+          SELECT DISTINCT COALESCE('s:' || series_id::text, 'pn:' || md5(LOWER(TRIM(provider_name)))) AS g
+          FROM series_sources WHERE source_id = $1 ${catFilter} AND updated_at > ${k}
+        ),`;
+        havingClause = `HAVING (MAX(c.updated_at), COALESCE('s:' || MIN(sr.id)::text, 'ss:' || MIN(c.id)::text)) < (${k}, $${fp.length})
+          AND NOT EXISTS (SELECT 1 FROM shown WHERE shown.g = COALESCE('s:' || MIN(sr.id)::text, 'pn:' || md5(LOWER(TRIM(MIN(c.provider_name))))))`;
+      }
       fp.push(Math.max(120, pageSize * 4)); const psIdx = fp.length;
       fp.push(pageSize + 1); const outIdx = fp.length;
       const scopedSql = `
-        WITH c AS (
+        WITH ${shownCte} c AS (
           SELECT id, series_id, provider_name, poster_fallback, updated_at
           FROM series_sources
-          WHERE source_id = $1 ${catFilter}
+          WHERE source_id = $1 ${catFilter} ${windowFrom}
           ORDER BY updated_at DESC NULLS LAST, id DESC
           LIMIT $${psIdx}
         )
@@ -191,8 +216,15 @@ router.get('/series', requireAuth, async (req, res) => {
     } else if (sortKey === 'rating') {
       orderBy = `MAX(sr.rating_tmdb) DESC NULLS LAST, ${groupKey} DESC`;
       if (cursor) {
-        params.push(cursor.k); params.push(cursor.i);
-        havingCursor = `(MAX(sr.rating_tmdb), ${groupKey}) < ($${params.length - 1}::numeric, $${params.length})`;
+        // The unrated phase binds only the id: an unused parameter has no type, and Postgres
+        // refused the query (42P18), so paging past the last rated title gave a 500.
+        if (cursor.k !== 'null') params.push(cursor.k);
+        params.push(cursor.i);
+        // Unrated titles come last (NULLS LAST); a row comparison with NULL is never true, so
+        // they need their own phase or rating pages stopped at the last rated title (2026-11-26 review).
+        havingCursor = cursor.k === 'null'
+          ? `MAX(sr.rating_tmdb) IS NULL AND ${groupKey} < $${params.length}`
+          : `((MAX(sr.rating_tmdb), ${groupKey}) < ($${params.length - 1}::numeric, $${params.length}) OR MAX(sr.rating_tmdb) IS NULL)`;
       }
     } else {
       orderBy = `MAX(ss.updated_at) DESC NULLS LAST, ${groupKey} DESC`;
@@ -232,7 +264,7 @@ router.get('/series', requireAuth, async (req, res) => {
     if (hasMore && rows.length > 0) {
       const last = rows[rows.length - 1];
       const keyValue = sortKey === 'title' ? last.sort_title
-        : sortKey === 'rating' ? (last.rating != null ? String(last.rating) : null)
+        : sortKey === 'rating' ? (last.rating != null ? String(last.rating) : 'null')
         : (last.sort_updated ? new Date(last.sort_updated).toISOString() : null);
       if (keyValue != null) nextCursor = encodeCursor(keyValue, last.id);
     }

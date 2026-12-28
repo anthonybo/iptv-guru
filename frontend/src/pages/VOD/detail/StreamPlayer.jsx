@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { effectiveHeight } from './playbackLabels';
 
 /**
@@ -24,11 +24,26 @@ const withStart = (src, startAt) => {
 };
 
 // onStuck(position, reason): the stream errored, or played without moving for STALL_MS; the page can switch copies.
-// 5 s with the clock stopped while playing; and earlier still when data stops arriving while
-// less than LOW_BUFFER_S is buffered ahead (the picture hasn't frozen yet: switch before it does).
-const STALL_MS = 5 * 1000;
+// Switching copy costs 10-17 s on these providers, so it has to be worth it (2026-12-23: a copy
+// playing without a dropped frame was swapped out until every copy was used up).
+//   - frozen while playing: STALL_MS. The server reconnects a silent provider by itself in 7-8 s
+//     (vodUpstreamRelay.js), so this waits longer than that.
+//   - starting, or landing on a new spot: START_MS. It takes three requests (the head, the index at
+//     the end of the file, the spot), 2.5 s each at best on lordstreams and proxpanel.
+//   - either one while data is still arriving: SLOW_MS.
+//   - running dry: under LOW_BUFFER_S ahead and nothing for NO_DATA_MS, but only while the browser is
+//     asking for data. It stops asking when it has enough (networkState idle): that isn't trouble.
+const STALL_MS = 12 * 1000;
+const START_MS = 15 * 1000;
+const SLOW_MS = 40 * 1000;
+const FLOWING_MS = 3 * 1000; // data arrived this recently: still arriving
 const LOW_BUFFER_S = 8;
-const NO_DATA_MS = 4 * 1000;
+const NO_DATA_MS = 10 * 1000;
+// Reported again this long after the last report if this player is still the one stuck. It used
+// to report once per source: a copy that stalled while nothing else was free, then played on,
+// froze for good the next time (2026-12-23, Tropic Thunder at 10:02). Longer than a probe
+// (15 s), so a switch already under way isn't reported twice.
+const REPORT_AGAIN_MS = 20 * 1000;
 
 // A transmuxed stream (/transmux/) is a live pipe with no length, so the <video>
 // timeline can't seek it. durationHint (the server's probe of the file) gives it a
@@ -41,7 +56,10 @@ const clock = (s) => {
 };
 
 // muted / onReady: used by HandoffPlayer to load the next copy hidden and swap once it plays.
-const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onProgress, onStuck, durationHint, muted = false, onReady }) => {
+// chrome="none" (2026-11-26, GuruPlayer): no browser controls and no seek bar of its own; the
+// player around it draws them, reads onState({ pos, duration, paused, buffered, waiting }) and
+// drives this one through its ref (toggle, play, pause, seek). volume is 0..1.
+const StreamPlayer = forwardRef(({ src, poster, onVlcLink, onHeightChange, startAt = 0, onProgress, onStuck, durationHint, muted = false, volume = 1, onReady, chrome = 'native', onState }, ref) => {
   const videoRef = useRef(null);
   const [loadError, setLoadError] = useState(null);
   const progressRef = useRef(onProgress);
@@ -54,12 +72,30 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
   const [restart, setRestart] = useState(null);
   const from = restart && restart.src === src ? restart.t : startAt;
   const offsetRef = useRef(0);
+  // The spot a direct file is on its way to (2026-11-26). It plays from 0:00 until its metadata
+  // arrives and the jump lands; meanwhile that spot is the position, not 0:00. Reporting 0:00
+  // there made Try again restart a stand-up special from the top and save 0:13 over 3:25.
+  const headingRef = useRef(0);
   const [pos, setPos] = useState(0);
   const [scrub, setScrub] = useState(null); // the slider while dragging
+  // A copy loaded hidden (HandoffPlayer) is unmuted on this same element when it takes over.
+  useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
+  useEffect(() => { if (videoRef.current) videoRef.current.volume = Math.max(0, Math.min(1, volume)); }, [volume]);
+  const stateRef = useRef(onState);
+  stateRef.current = onState;
+  // Read through a ref: a copy loaded hidden gets onHeightChange only when it takes over, after
+  // its metadata arrived, so it reports its height then (review, 2026-11-26).
+  const heightRef = useRef(onHeightChange);
+  heightRef.current = onHeightChange;
+  useEffect(() => {
+    const v = videoRef.current;
+    const h = v && effectiveHeight(v.videoHeight, v.videoWidth);
+    if (h && onHeightChange) onHeightChange(h);
+  }, [onHeightChange]);
 
   useEffect(() => {
     setLoadError(null);
-    if (onHeightChange) onHeightChange(null);
+    heightRef.current?.(null);
     if (!videoRef.current || !src) return undefined;
     // The user's Play-button click is a valid gesture for autoplay,
     // but the element doesn't always reach .play() on its own — calling
@@ -75,32 +111,60 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
     const onMeta = () => {
       const v = videoRef.current;
       const h = effectiveHeight(v?.videoHeight, v?.videoWidth);
-      if (h && onHeightChange) onHeightChange(h);
+      if (h) heightRef.current?.(h);
     };
     const el = videoRef.current;
     let sought = false;
+    headingRef.current = !offset && from > 0 ? from : 0;
+    const at = () => headingRef.current || el.currentTime + offset;
     const seekOnce = () => {
       if (sought || offset || !from) return;
       sought = true;
-      try { el.currentTime = from; } catch (_) { /* not seekable: plays from the start */ }
+      try { el.currentTime = from; } catch (_) { headingRef.current = 0; /* not seekable: plays from the start */ }
     };
+    const landed = () => { if (sought) headingRef.current = 0; };
     const total = () => (Number.isFinite(el.duration) ? el.duration + offset : null);
-    const report = (force) => () => progressRef.current?.(el.currentTime + offset, total(), force);
-    const onTime = () => { setPos(el.currentTime + offset); report(false)(); };
+    const emit = () => {
+      if (!stateRef.current) return;
+      const b = el.buffered;
+      let buffered = 0;
+      for (let i = 0; i < (b?.length || 0); i += 1) if (b.start(i) <= el.currentTime + 0.5) buffered = Math.max(buffered, b.end(i));
+      stateRef.current({
+        pos: at(),
+        duration: isPiped(src) && Number(durationHint) > 0 ? Number(durationHint) : total(),
+        paused: el.paused,
+        buffered: buffered + offset,
+        waiting: !el.paused && el.readyState < 3,
+      });
+    };
+    const STATE_EVENTS = ['play', 'pause', 'progress', 'waiting', 'playing', 'loadedmetadata', 'durationchange', 'seeked', 'canplay'];
+    STATE_EVENTS.forEach((e) => el.addEventListener(e, emit));
+    const report = (force) => () => progressRef.current?.(at(), total(), force);
+    const onTime = () => { setPos(at()); report(false)(); emit(); };
     const onStop = report(true);
     // Stalls: playing, but the clock hasn't moved for STALL_MS, means this copy isn't
     // delivering. Checked by a watchdog, not the 'waiting' event: on 2026-11-25 a copy
     // froze with no 'waiting' at all (the server stopped sending, connection left open)
-    // and nothing switched. Reported once per source.
-    let gaveUp = false;
+    // and nothing switched. Reported again every REPORT_AGAIN_MS while it lasts.
+    let reportedAt = -Infinity;
     let lastAt = el.currentTime;
     let lastMove = Date.now();
     const giveUp = (reason) => {
-      if (gaveUp) return;
-      gaveUp = true;
-      stuckRef.current?.(el.currentTime + offset, reason);
+      // No handler: a switch is under way (HandoffPlayer). Not a report, so ask again after it.
+      if (!stuckRef.current || Date.now() - reportedAt < REPORT_AGAIN_MS) return;
+      reportedAt = Date.now();
+      const q = el.getVideoPlaybackQuality?.();
+      // Sent to the server log, so a freeze on another computer can be explained from here.
+      console.warn(`[vod] ${reason} · ${String(src).replace(/\?.*/, '')} · at ${at().toFixed(1)}s, clock ${el.currentTime.toFixed(1)}s, ahead ${ahead().toFixed(1)}s, `
+        + `ready ${el.readyState}, network ${el.networkState}, seeking ${!!el.seeking}, settled ${settled}, no data for ${((Date.now() - lastData) / 1000).toFixed(1)}s, `
+        + `still for ${((Date.now() - lastMove) / 1000).toFixed(1)}s, since start ${((Date.now() - startedAt) / 1000).toFixed(1)}s, hidden ${document.hidden}, `
+        + `error ${el.error ? `${el.error.code} ${el.error.message || ''}` : 'none'}, frames ${q ? `${q.droppedVideoFrames}/${q.totalVideoFrames} dropped` : '?'}`);
+      stuckRef.current(at(), reason);
     };
     const moved = () => { lastAt = el.currentTime; lastMove = Date.now(); };
+    const startedAt = Date.now();
+    let settled = false; // the picture has moved since it started or last sought
+    const seeking = () => { settled = false; moved(); };
     let lastData = Date.now();
     const gotData = () => { lastData = Date.now(); };
     const ahead = () => {
@@ -113,9 +177,10 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
       const now = Date.now();
       // Starving: still playing, but nothing has arrived for a while and the buffer is running out.
       const nearEnd = Number.isFinite(el.duration) && el.currentTime + ahead() >= el.duration - 1; // all of it is here
-      if (!nearEnd && el.currentTime > 1 && ahead() < LOW_BUFFER_S && now - lastData >= NO_DATA_MS && now - lastMove < STALL_MS) { giveUp('starving'); return; }
-      if (el.currentTime !== lastAt) { moved(); return; }
-      if (now - lastMove >= STALL_MS) giveUp('stalled');
+      if (settled && el.networkState === 2 && !nearEnd && el.currentTime > 1 && ahead() < LOW_BUFFER_S && now - lastData >= NO_DATA_MS && now - lastMove < STALL_MS) { giveUp('starving'); return; }
+      if (el.currentTime !== lastAt) { if (!el.seeking && headingRef.current === 0) settled = true; moved(); return; }
+      const wait = now - lastData < FLOWING_MS ? SLOW_MS : settled ? STALL_MS : START_MS;
+      if (now - lastMove >= wait) giveUp('stalled');
     }, 1000);
     let ready = false;
     const onPlaying = () => { if (!ready) { ready = true; readyRef.current?.(); } };
@@ -123,25 +188,28 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
     el.addEventListener('playing', onPlaying);
     const onFail = () => giveUp('error');
     el.addEventListener('play', moved);
-    el.addEventListener('seeking', moved);
+    el.addEventListener('seeking', seeking);
     el.addEventListener('error', onFail);
     videoRef.current.addEventListener('loadedmetadata', onMeta);
     videoRef.current.addEventListener('loadedmetadata', seekOnce);
+    el.addEventListener('seeked', landed);
     videoRef.current.addEventListener('resize', onMeta);
     el.addEventListener('timeupdate', onTime);
     el.addEventListener('pause', onStop);
     el.addEventListener('ended', onStop);
     return () => {
       try {
-        if (el.currentTime > 0) onStop();
+        if (at() > 0) onStop();
         clearInterval(watchdog);
+        STATE_EVENTS.forEach((e) => el.removeEventListener(e, emit));
         el.removeEventListener('progress', gotData);
         el.removeEventListener('playing', onPlaying);
         el.removeEventListener('play', moved);
-        el.removeEventListener('seeking', moved);
+        el.removeEventListener('seeking', seeking);
         el.removeEventListener('error', onFail);
         el.removeEventListener('loadedmetadata', onMeta);
         el.removeEventListener('loadedmetadata', seekOnce);
+        el.removeEventListener('seeked', landed);
         el.removeEventListener('timeupdate', onTime);
         el.removeEventListener('pause', onStop);
         el.removeEventListener('ended', onStop);
@@ -157,6 +225,23 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
 
   const piped = isPiped(src) && Number(durationHint) > 0;
   const seekTo = (t) => setRestart({ src, t: Math.max(0, Math.min(Math.floor(t), Math.floor(Number(durationHint)) - 5)) });
+
+  useImperativeHandle(ref, () => ({
+    play: () => { const p = videoRef.current?.play(); if (p?.catch) p.catch(() => {}); },
+    pause: () => videoRef.current?.pause(),
+    toggle: () => { const v = videoRef.current; if (!v) return; if (v.paused) { const p = v.play(); if (p?.catch) p.catch(() => {}); } else v.pause(); },
+    // A converted stream restarts there (?t=); a file seeks in place.
+    seek: (t) => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (piped) { seekTo(t); return; }
+      if (isPiped(src)) return; // converted, length unknown: can't seek
+      headingRef.current = 0; // your seek wins over the spot it was heading to
+      const max = Number.isFinite(v.duration) ? v.duration - 1 : t;
+      v.currentTime = Math.max(0, Math.min(t, max));
+    },
+    canSeek: () => piped || !isPiped(src),
+  }), [piped, src, durationHint]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = scrub ?? pos;
 
   // Surface real media errors so the user knows when something failed
@@ -173,21 +258,22 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
   };
 
   if (!src) return null;
+  const bare = chrome === 'none';
   return (
-    <div>
-    <div className="relative aspect-video w-full rounded-lg overflow-hidden border border-slate-800 bg-black">
+    <div className={bare ? 'h-full w-full' : undefined}>
+    <div className={bare ? 'relative h-full w-full bg-black' : 'relative aspect-video w-full rounded-lg overflow-hidden border border-slate-800 bg-black'}>
       <video
         ref={videoRef}
         poster={poster || undefined}
-        controls
+        controls={!bare}
         muted={muted}
         playsInline
         preload="metadata"
-        className="w-full h-full"
+        className={bare ? 'h-full w-full object-contain' : 'w-full h-full'}
         onError={handleVideoError}
       />
       {loadError && (
-        <div className="absolute inset-x-0 bottom-12 mx-4 rounded-md bg-rose-950/85 ring-1 ring-rose-500/40 px-3 py-2 backdrop-blur-sm flex items-start gap-3">
+        <div className={`absolute inset-x-0 ${bare ? 'top-24 z-[5] mx-auto max-w-xl' : 'bottom-12 mx-4'} rounded-md bg-rose-950/85 ring-1 ring-rose-500/40 px-3 py-2 backdrop-blur-sm flex items-start gap-3`}>
           <p className="flex-1 font-mono text-[11px] text-rose-200">{loadError}</p>
           {onVlcLink && (
             <button
@@ -201,7 +287,7 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
         </div>
       )}
     </div>
-    {piped && (
+    {piped && !bare && (
       <div className="mt-2 flex items-center gap-3 rounded-lg bg-white/[0.04] px-3 py-2" aria-label="Seek">
         <button type="button" onClick={() => seekTo(pos - 10)} className="h-8 rounded-md px-2 text-[13px] font-semibold text-white/80 hover:bg-white/10 hover:text-white" aria-label="Back 10 seconds">−10 s</button>
         <span className="w-14 text-right font-mono text-[12px] tabular-nums text-white/70">{clock(shown)}</span>
@@ -223,6 +309,7 @@ const StreamPlayer = ({ src, poster, onVlcLink, onHeightChange, startAt = 0, onP
     )}
     </div>
   );
-};
+});
+StreamPlayer.displayName = 'StreamPlayer';
 
 export default StreamPlayer;

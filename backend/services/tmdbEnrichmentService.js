@@ -152,35 +152,63 @@ function buildMovieRowFromCinemeta(suggestHit, meta) {
   };
 }
 
+/** The entry holding this title and year (title_norm as migration 028 generates it). */
+async function titleYearOwner(table, row) {
+  const r = await postgresService.query(
+    `SELECT id, imdb_id FROM ${table} WHERE title_norm = lower(regexp_replace($1, '[^a-zA-Z0-9]+', '', 'g')) AND year = $2`,
+    [row.title, row.year]);
+  return r.rows[0] || null;
+}
+
+/**
+ * An error that will happen again for this row: bad data, a key conflict, a bug. Only those
+ * mark it tried; a timeout or lost connection (the laptop under load) leaves it for the next tick.
+ */
+const lastsForRow = (e) => /^2[23]/.test(String(e?.code || '')) || e instanceof TypeError || e instanceof RangeError;
+
 async function upsertCanonicalMovie(row) {
   // Prefer conflict on imdb_id; fall back to (title_norm, year).
   if (row.imdb_id) {
-    const r = await postgresService.query(
-      `INSERT INTO movies
-         (imdb_id, title, year, overview, poster_url, backdrop_url, runtime_secs,
-          genres, director, cast_json, rating_tmdb, released_on, trailer_youtube_id, enriched_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
-       ON CONFLICT (imdb_id) DO UPDATE SET
-         title = EXCLUDED.title,
-         year = EXCLUDED.year,
-         overview = COALESCE(EXCLUDED.overview, movies.overview),
-         poster_url = COALESCE(EXCLUDED.poster_url, movies.poster_url),
-         backdrop_url = COALESCE(EXCLUDED.backdrop_url, movies.backdrop_url),
-         runtime_secs = COALESCE(EXCLUDED.runtime_secs, movies.runtime_secs),
-         genres = COALESCE(EXCLUDED.genres, movies.genres),
-         director = COALESCE(EXCLUDED.director, movies.director),
-         cast_json = COALESCE(EXCLUDED.cast_json, movies.cast_json),
-         rating_tmdb = COALESCE(EXCLUDED.rating_tmdb, movies.rating_tmdb),
-         released_on = COALESCE(EXCLUDED.released_on, movies.released_on),
-         trailer_youtube_id = COALESCE(EXCLUDED.trailer_youtube_id, movies.trailer_youtube_id),
-         enriched_at = NOW(), updated_at = NOW()
-       RETURNING id`,
-      [row.imdb_id, row.title, row.year, row.overview, row.poster_url,
-       row.backdrop_url, row.runtime_secs, row.genres, row.director,
-       JSON.stringify(row.cast_json), row.rating_tmdb, row.released_on,
-       row.trailer_youtube_id]
-    );
-    return r.rows[0].id;
+    try {
+      const r = await postgresService.query(
+        `INSERT INTO movies
+           (imdb_id, title, year, overview, poster_url, backdrop_url, runtime_secs,
+            genres, director, cast_json, rating_tmdb, released_on, trailer_youtube_id, enriched_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+         ON CONFLICT (imdb_id) DO UPDATE SET
+           title = EXCLUDED.title,
+           year = EXCLUDED.year,
+           overview = COALESCE(EXCLUDED.overview, movies.overview),
+           poster_url = COALESCE(EXCLUDED.poster_url, movies.poster_url),
+           backdrop_url = COALESCE(EXCLUDED.backdrop_url, movies.backdrop_url),
+           runtime_secs = COALESCE(EXCLUDED.runtime_secs, movies.runtime_secs),
+           genres = COALESCE(EXCLUDED.genres, movies.genres),
+           director = COALESCE(EXCLUDED.director, movies.director),
+           cast_json = COALESCE(EXCLUDED.cast_json, movies.cast_json),
+           rating_tmdb = COALESCE(EXCLUDED.rating_tmdb, movies.rating_tmdb),
+           released_on = COALESCE(EXCLUDED.released_on, movies.released_on),
+           trailer_youtube_id = COALESCE(EXCLUDED.trailer_youtube_id, movies.trailer_youtube_id),
+           enriched_at = NOW(), updated_at = NOW()
+         RETURNING id`,
+        [row.imdb_id, row.title, row.year, row.overview, row.poster_url,
+         row.backdrop_url, row.runtime_secs, row.genres, row.director,
+         JSON.stringify(row.cast_json), row.rating_tmdb, row.released_on,
+         row.trailer_youtube_id]
+      );
+      return r.rows[0].id;
+    } catch (e) {
+      // A movie with this title and year is already known under another
+      // IMDb id (or none): ON CONFLICT (imdb_id) can't cover the (title_norm, year) key, so the
+      // insert failed and the same rows failed every tick (2,374 times on 2026-11-26). Link to it.
+      if (e.code !== '23505' || !/title_norm_year/.test(e.constraint || e.message)) throw e;
+      // Under another IMDb id it is a different title: linking would show its details, and the
+      // upsert below would write this one's over them. Rethrown, so the row is marked tried.
+      const owner = await titleYearOwner('movies', row);
+      if (owner && owner.imdb_id && owner.imdb_id !== row.imdb_id) throw e;
+      const id = await upsertCanonicalMovie({ ...row, imdb_id: null });
+      await postgresService.query('UPDATE movies SET imdb_id = $1 WHERE id = $2 AND imdb_id IS NULL', [row.imdb_id, id]).catch(() => {});
+      return id;
+    }
   }
   const r = await postgresService.query(
     `INSERT INTO movies
@@ -286,27 +314,41 @@ function buildSeriesRowFromCinemeta(suggestHit, meta, tvmazeCast) {
 
 async function upsertCanonicalSeries(row) {
   if (row.imdb_id) {
-    const r = await postgresService.query(
-      `INSERT INTO series
-         (imdb_id, title, year, overview, poster_url, backdrop_url,
-          genres, cast_json, rating_tmdb, trailer_youtube_id, enriched_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
-       ON CONFLICT (imdb_id) DO UPDATE SET
-         title = EXCLUDED.title, year = EXCLUDED.year,
-         overview = COALESCE(EXCLUDED.overview, series.overview),
-         poster_url = COALESCE(EXCLUDED.poster_url, series.poster_url),
-         backdrop_url = COALESCE(EXCLUDED.backdrop_url, series.backdrop_url),
-         genres = COALESCE(EXCLUDED.genres, series.genres),
-         cast_json = COALESCE(EXCLUDED.cast_json, series.cast_json),
-         rating_tmdb = COALESCE(EXCLUDED.rating_tmdb, series.rating_tmdb),
-         trailer_youtube_id = COALESCE(EXCLUDED.trailer_youtube_id, series.trailer_youtube_id),
-         enriched_at = NOW(), updated_at = NOW()
-       RETURNING id`,
-      [row.imdb_id, row.title, row.year, row.overview, row.poster_url,
-       row.backdrop_url, row.genres, JSON.stringify(row.cast_json), row.rating_tmdb,
-       row.trailer_youtube_id]
-    );
-    return r.rows[0].id;
+    try {
+      const r = await postgresService.query(
+        `INSERT INTO series
+           (imdb_id, title, year, overview, poster_url, backdrop_url,
+            genres, cast_json, rating_tmdb, trailer_youtube_id, enriched_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
+         ON CONFLICT (imdb_id) DO UPDATE SET
+           title = EXCLUDED.title, year = EXCLUDED.year,
+           overview = COALESCE(EXCLUDED.overview, series.overview),
+           poster_url = COALESCE(EXCLUDED.poster_url, series.poster_url),
+           backdrop_url = COALESCE(EXCLUDED.backdrop_url, series.backdrop_url),
+           genres = COALESCE(EXCLUDED.genres, series.genres),
+           cast_json = COALESCE(EXCLUDED.cast_json, series.cast_json),
+           rating_tmdb = COALESCE(EXCLUDED.rating_tmdb, series.rating_tmdb),
+           trailer_youtube_id = COALESCE(EXCLUDED.trailer_youtube_id, series.trailer_youtube_id),
+           enriched_at = NOW(), updated_at = NOW()
+         RETURNING id`,
+        [row.imdb_id, row.title, row.year, row.overview, row.poster_url,
+         row.backdrop_url, row.genres, JSON.stringify(row.cast_json), row.rating_tmdb,
+         row.trailer_youtube_id]
+      );
+      return r.rows[0].id;
+    } catch (e) {
+      // A show with this title and year is already known under another
+      // IMDb id (or none): ON CONFLICT (imdb_id) can't cover the (title_norm, year) key, so the
+      // insert failed and the same rows failed every tick (2,374 times on 2026-11-26). Link to it.
+      if (e.code !== '23505' || !/title_norm_year/.test(e.constraint || e.message)) throw e;
+      // Under another IMDb id it is a different title: linking would show its details, and the
+      // upsert below would write this one's over them. Rethrown, so the row is marked tried.
+      const owner = await titleYearOwner('series', row);
+      if (owner && owner.imdb_id && owner.imdb_id !== row.imdb_id) throw e;
+      const id = await upsertCanonicalSeries({ ...row, imdb_id: null });
+      await postgresService.query('UPDATE series SET imdb_id = $1 WHERE id = $2 AND imdb_id IS NULL', [row.imdb_id, id]).catch(() => {});
+      return id;
+    }
   }
   const r = await postgresService.query(
     `INSERT INTO series
@@ -414,6 +456,8 @@ async function runTick() {
       if (ok) enriched++;
     } catch (e) {
       logger.warn(`[enrich] enrichMovieRow ${row.id} failed: ${e.message}`);
+      // Marked tried, so the next tick moves on instead of picking the same rows again.
+      if (lastsForRow(e)) await postgresService.query('UPDATE movie_streams SET enrich_failed_at = NOW() WHERE id = $1', [row.id]).catch(() => {});
     }
   }
 
@@ -435,6 +479,8 @@ async function runTick() {
       if (ok) enriched++;
     } catch (e) {
       logger.warn(`[enrich] enrichSeriesRow ${row.id} failed: ${e.message}`);
+      // Marked tried, so the next tick moves on instead of picking the same rows again.
+      if (lastsForRow(e)) await postgresService.query('UPDATE series_sources SET enrich_failed_at = NOW() WHERE id = $1', [row.id]).catch(() => {});
     }
   }
 
@@ -533,7 +579,7 @@ async function enrichSeriesSourceId(seriesSourceId) {
 }
 
 module.exports = {
-  _test: { sameTitleKeys, linkSameTitle, markFailed, cleanProviderTitle },
+  _test: { sameTitleKeys, linkSameTitle, markFailed, cleanProviderTitle, upsertCanonicalMovie, upsertCanonicalSeries, lastsForRow },
   start,
   runTick,
   isConfigured,

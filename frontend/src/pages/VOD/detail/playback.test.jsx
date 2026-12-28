@@ -14,7 +14,7 @@ describe('playback details', () => {
     expect(labelForHeight(effectiveHeight(480, 640))).toBe('480p');
   });
 
-  it('reports a copy whose clock stops for 5 s while playing, even without a "waiting" event, once', () => {
+  it('reports a copy whose clock stops for 12 s while playing, even without a "waiting" event, once', () => {
     vi.useFakeTimers();
     window.HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
     const onStuck = vi.fn();
@@ -31,7 +31,7 @@ describe('playback details', () => {
     vi.advanceTimersByTime(30000);
     expect(onStuck).not.toHaveBeenCalled();
     paused = false; // playing again, frozen (no 'waiting' event, as on 2026-11-25)
-    vi.advanceTimersByTime(4000);
+    vi.advanceTimersByTime(11000); // the server may still be reconnecting to the provider
     expect(onStuck).not.toHaveBeenCalled();
     vi.advanceTimersByTime(2000);
     expect(onStuck).toHaveBeenCalledWith(101, 'stalled');
@@ -60,22 +60,26 @@ describe('playback details', () => {
     expect(document.querySelector('input[type=range]')).toBeNull();
   });
 
-  it('switches early when data stops arriving and the buffer is running out, before the picture freezes', () => {
+  it('switches early when data stops arriving and the buffer is running out, but not when the browser stopped asking', () => {
     vi.useFakeTimers();
     window.HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
     const onStuck = vi.fn();
     render(<StreamPlayer src="/api/vod-stream/movie/1" onStuck={onStuck} />);
     const v = document.querySelector('video');
     Object.defineProperty(v, 'paused', { get: () => false, configurable: true });
+    let network = 1; // idle: it has enough and isn't asking (2026-12-23: 2.8 s ahead, playing without a dropped frame)
+    Object.defineProperty(v, 'networkState', { get: () => network, configurable: true });
     let end = 300;
     Object.defineProperty(v, 'buffered', { get: () => ({ length: 1, start: () => 0, end: () => end }), configurable: true });
-    let t = 290;
-    // Still playing (the clock moves every second), but no data arrives and only ~10 s, then <8 s, are left.
-    for (let i = 0; i < 3; i += 1) { v.currentTime = t += 1; vi.advanceTimersByTime(1000); }
-    expect(onStuck).not.toHaveBeenCalled(); // 7 s left but data stopped only 3 s ago
-    v.currentTime = t += 1; fireEvent(v, new Event('progress')); end = 300; vi.advanceTimersByTime(1000);
-    expect(onStuck).not.toHaveBeenCalled(); // data arrived: fine
-    for (let i = 0; i < 5; i += 1) { v.currentTime = t += 1; vi.advanceTimersByTime(1000); }
+    let t = 280;
+    const play = (n) => { for (let i = 0; i < n; i += 1) { v.currentTime = t += 1; vi.advanceTimersByTime(1000); } };
+    play(18); // 2 s left, nothing for 18 s
+    expect(onStuck).not.toHaveBeenCalled();
+    network = 2; // asking, and data arrives
+    end = 310; fireEvent(v, new Event('progress'));
+    play(8); // 4 s left, nothing for 8 s
+    expect(onStuck).not.toHaveBeenCalled();
+    play(3); // still playing, nothing for 11 s
     expect(onStuck).toHaveBeenCalledWith(expect.any(Number), 'starving');
   });
 

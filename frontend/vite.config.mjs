@@ -38,6 +38,20 @@ export default defineConfig({
         ws: true,
         timeout: 0,
         proxyTimeout: 0,
+        // When the backend cuts a response short, cut the browser's too. The proxy otherwise
+        // leaves it open forever, so a movie whose provider went silent just froze: the
+        // player never got the error that makes it reconnect (2026-12-23).
+        configure: (proxy) => {
+          // And the other way: when the browser drops a request before the first byte (a seek, a
+          // switch of copy), drop the backend's too. The proxy kept it open for good, so each
+          // one held a provider connection; accounts allow 1-2, so the next went silent.
+          proxy.on('proxyReq', (proxyReq, _req, res) => {
+            res.on('close', () => { if (!res.writableFinished) proxyReq.destroy() })
+          })
+          proxy.on('proxyRes', (proxyRes, _req, res) => {
+            proxyRes.on('close', () => { if (!proxyRes.complete && !res.writableEnded) res.destroy() })
+          })
+        },
       }
     }
   },

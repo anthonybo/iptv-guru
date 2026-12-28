@@ -13,6 +13,7 @@ const COLLECTION_NAMES = { cops: 'Cop shows' };
  */
 const SORTS = [
   { key: 'relevance', label: 'Best match', search: true },
+  { key: 'newest', label: 'Newest releases', collection: true }, // short lists only (stand-up): pages by offset
   { key: 'recent', label: 'Newest added' },
   { key: 'popular', label: 'Most carried' },
   { key: 'rating', label: 'Rating' },
@@ -107,7 +108,7 @@ export default function VodGrid({ query, onChange, onOpen }) {
           <label className="inline-flex items-center gap-2 text-[13px] text-white/60">
             Sort
             <select value={query.sort || (query.search ? 'relevance' : 'recent')} onChange={(e) => onChange({ sort: e.target.value })} className="h-8 rounded-md border border-white/15 bg-[#15181f] px-2 text-[13px] text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
-              {SORTS.filter((s) => !s.search || query.search).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+              {SORTS.filter((s) => (!s.search || query.search) && (!s.collection || query.collection)).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
             </select>
           </label>
         </div>

@@ -20,6 +20,15 @@ const SERVICES = [
     ['Hulu', 'hulu'], ['Apple TV+', '\\yapple\\y'], ['Paramount+', 'paramount'], ['Peacock', 'peacock'], ['Starz', 'starz'],
     ['AMC+', '\\yamc\\y'], ['Discovery+', 'discovery'], ['Showtime', 'showtime'], ['Crunchyroll', 'crunchyroll'], ['BritBox', 'britbox'],
 ].map(([name, re]) => ({ name, re }));
+// Topics found the same way (2026-11-26): providers keep "STAND-UP COMEDY" categories and add new
+// specials to them, which is how the stand-up row stays current. Stored beside the services under
+// their name; they are rows of their own (services/vodCollections.js), not streaming services.
+// A topic reads every account's categories: they only say what a title is. Whether it plays is
+// the catalog's own filter. (None of the 15 accounts with stand-up categories passed a stream
+// test on 2026-11-26, while the specials sat on working accounts under "NETFLIX MOVIES".)
+const TOPICS = [
+    { name: 'Stand-up comedy', re: 'stand.?up|comedy special', kinds: ['movie'] },
+];
 // Dubbed or other-language categories, even when the titles are English (TV app: DUBBED).
 const NOT_ENGLISH = 'dual audio|latino|acci[oó]n|terror|doblad|subtitulad|\\yesp\\y|\\yfr\\y|\\yde\\y|\\yar\\y|\\ytr\\y';
 const EVERY_MS = 6 * 60 * 60 * 1000;
@@ -34,9 +43,11 @@ const builtAt = new Map(); // `${userId}:${kind}` -> ms
 async function rebuild(userId, kind) {
     const k = KINDS[kind];
     const working = await workingSources(userId);
-    const sources = working || (await pg.query('SELECT id FROM iptv_sources WHERE user_id = $1', [userId])).rows.map((r) => r.id);
+    const all = (await pg.query('SELECT id FROM iptv_sources WHERE user_id = $1', [userId])).rows.map((r) => r.id);
+    const sources = working || all;
+    const topics = TOPICS.filter((t) => t.kinds.includes(kind)).map((t) => ({ ...t, topic: true }));
     const rows = [];
-    for (const s of SERVICES) {
+    for (const s of [...SERVICES, ...topics]) {
         if (foreground.yielding()) throw Object.assign(new Error('yielded to the user'), { yielded: true });
         const r = await pg.queryWithTimeout(
             `WITH cats AS (
@@ -45,7 +56,7 @@ async function rebuild(userId, kind) {
              SELECT ${dedupKeySql(k)} AS dedup_key, max(ms.${kind === 'movie' ? 'added_at' : 'updated_at'}) AS added_at
                FROM cats JOIN ${k.rawTable} ms ON ms.source_id = cats.source_id AND ms.provider_category_id = cats.provider_category_id
               GROUP BY 1`,
-            [kind, sources, s.re, NOT_ENGLISH], QUERY_TIMEOUT_MS);
+            [kind, s.topic ? all : sources, s.re, NOT_ENGLISH], QUERY_TIMEOUT_MS);
         for (const x of r.rows) rows.push([s.name, x.dedup_key, x.added_at]);
     }
     const client = await pg.pool.connect();
@@ -121,4 +132,4 @@ function start() {
     setTimeout(tick, 30 * 1000);
 }
 
-module.exports = { SERVICES, rebuild, nextDue, tick, start, builtAt, backOff, RETRY_MS };
+module.exports = { SERVICES, TOPICS, rebuild, nextDue, tick, start, builtAt, backOff, RETRY_MS };

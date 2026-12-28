@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, within, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Smoke cover for the VOD detail page: a movie and a series render from
@@ -106,12 +106,12 @@ describe('VodDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: /switch source/i }));
     expect(screen.getByText('beta.tv')).toBeTruthy();
 
-    // Play mounts the player area and the Now-Playing bar.
+    // Play opens the player over the page.
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(await screen.findByText('Now Playing')).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: 'Heat' })).toBeTruthy();
     await waitFor(() => expect(vod.buildPlaybackUrl).toHaveBeenCalled());
     expect(vod.buildPlaybackUrl.mock.calls[0].slice(0, 3)).toEqual(['movie', 101, 'mp4']);
-    expect(await screen.findByText('DIRECT')).toBeTruthy();
+    expect(await screen.findByText(/(^| · )direct$/)).toBeTruthy(); // the account pill: how it plays
     expect(document.querySelector('video')).toBeTruthy();
   });
 
@@ -126,7 +126,7 @@ describe('VodDetail', () => {
     expect(screen.getByText('The Detail')).toBeTruthy();
 
     fireEvent.click(screen.getByText('The Detail'));
-    expect(await screen.findByText('Now Playing')).toBeTruthy();
+    expect(await screen.findByRole('dialog', { name: /The Wire, S1:E2 · The Detail/ })).toBeTruthy();
     await waitFor(() => expect(vod.buildPlaybackUrl).toHaveBeenCalled());
     expect(vod.buildPlaybackUrl.mock.calls[0].slice(0, 3)).toEqual(['episode', 9002, 'mp4']);
   });
@@ -164,6 +164,7 @@ describe('VodDetail', () => {
     Object.defineProperty(video, 'duration', { value: 6000, configurable: true });
     fireEvent(video, new Event('loadedmetadata'));
     expect(video.currentTime).toBe(1800); // a direct file seeks to the saved spot
+    fireEvent(video, new Event('seeked')); // the browser says the jump landed
     video.currentTime = 1900;
     fireEvent(video, new Event('pause'));
     expect(vod.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'm1', position: 1900, duration: 6000, title: 'Heat' }));
@@ -228,5 +229,60 @@ describe('VodDetail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     await waitFor(() => expect(vod.buildPlaybackUrl).toHaveBeenCalled());
     expect(vod.buildPlaybackUrl.mock.calls[0][1]).toBe(6269488); // the free account, though slower to start
+  });
+
+  it("a slow answer for an earlier copy doesn't replace the copy picked after it", async () => {
+    vod.getMovie.mockResolvedValue({ ...MOVIE, sources: [
+      src({ source_id: 314, movie_stream_id: 4347569, source_name: 'http://proxpanel.cc/', container_extension: 'mp4', play_state: 'works', test_ms: 1000 }),
+      src({ source_id: 50, movie_stream_id: 9551, source_name: 'http://lordstreams.live/', container_extension: 'mp4', play_state: 'works', test_ms: 3000 }),
+    ] });
+    let releaseFirst;
+    vod.buildPlaybackUrl.mockImplementation((k, id) => (id === 4347569
+      ? new Promise((r) => { releaseFirst = () => r({ url: `/api/vod-stream/${k}/${id}?probed`, tier: 'direct', probe: {} }); })
+      : Promise.resolve({ url: `/api/vod-stream/${k}/${id}?probed`, tier: 'direct', probe: {} })));
+    render(<VodDetail kind="movie" id="m1" onBack={() => {}} onGenre={() => {}} />);
+    await screen.findByRole('heading', { level: 1, name: 'Heat' });
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(vod.buildPlaybackUrl).toHaveBeenCalledTimes(1));
+    // Switched by hand in the player's Copies panel.
+    fireEvent.click(await screen.findByRole('button', { name: 'Copies and episodes' }));
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Copies and episodes' })).getByText('lordstreams.live').closest('button'));
+    await waitFor(() => expect(vod.buildPlaybackUrl).toHaveBeenCalledTimes(2));
+    await act(async () => { releaseFirst(); });
+    await waitFor(() => expect([...document.querySelectorAll('video')].some((v) => v.src.includes('/9551?probed'))).toBe(true));
+    expect([...document.querySelectorAll('video')].some((v) => v.src.includes('/4347569?probed'))).toBe(false);
+  });
+
+  it('changing quality mid-film carries on from where it was', async () => {
+    vod.buildPlaybackUrl.mockImplementation(async (k, id, ext, tier, opts) => ({ url: `/api/vod-stream/transmux/${k}/${id}?h=${opts?.height || 0}`, tier: 'transmux', probe: { height: 1080, duration_s: 6000 } }));
+    render(<VodDetail kind="movie" id="m1" onBack={() => {}} onGenre={() => {}} />);
+    await screen.findByRole('heading', { level: 1, name: 'Heat' });
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    const withH = (h) => [...document.querySelectorAll('video')].find((x) => x.src.includes(`h=${h}`));
+    await waitFor(() => expect(withH(0)).toBeTruthy());
+    const v = withH(0);
+    fireEvent(v, new Event('playing')); // the probed copy takes over from the first guess
+    v.currentTime = 2400;
+    fireEvent(v, new Event('timeupdate'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copies and episodes' }));
+    fireEvent.click(screen.getByTitle(/Pick output quality/));
+    fireEvent.click(screen.getByRole('button', { name: /480p/ }));
+    await waitFor(() => expect(withH(480)).toBeTruthy());
+    expect(withH(480).src).toContain('t=2398');
+  });
+
+  it('opened to resume, it waits for where you stopped instead of starting from 0', async () => {
+    let answer;
+    vod.getProgress.mockReturnValue(new Promise((r) => { answer = r; }));
+    render(<VodDetail kind="movie" id="m1" resume onBack={() => {}} onGenre={() => {}} />);
+    await screen.findByRole('heading', { level: 1, name: 'Heat' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(vod.buildPlaybackUrl).not.toHaveBeenCalled();
+    await act(async () => { answer({ position_s: 1800, duration_s: 6000, finished: false }); });
+    await waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    const video = document.querySelector('video');
+    Object.defineProperty(video, 'duration', { value: 6000, configurable: true });
+    fireEvent(video, new Event('loadedmetadata'));
+    expect(video.currentTime).toBe(1800);
   });
 });

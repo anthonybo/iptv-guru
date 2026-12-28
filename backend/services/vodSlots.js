@@ -17,6 +17,7 @@ const TTL_MS = 20 * 1000;
 const TIMEOUT_MS = 4000;
 const PARALLEL = 6;
 const cache = new Map(); // sourceId -> { at, slot }
+const asking = new Map(); // sourceId -> Promise: callers at the same time share one call
 
 const toInt = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -52,7 +53,9 @@ async function slotsFor(userId, sourceIds) {
     await Promise.all(Array.from({ length: Math.min(PARALLEL, todo.length) }, async () => {
         while (next < todo.length) {
             const s = todo[next++];
-            const slot = await ask(s);
+            let p = asking.get(s.id);
+            if (!p) { p = ask(s).finally(() => asking.delete(s.id)); asking.set(s.id, p); }
+            const slot = await p;
             cache.set(s.id, { at: Date.now(), slot });
             out[s.id] = slot;
         }

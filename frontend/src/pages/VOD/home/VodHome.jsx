@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import vodService from '../../../services/vodService';
 import Billboard from './Billboard';
 import TitleRow, { ContinueRow, Poster, RowHeading } from './TitleRow';
@@ -23,6 +23,11 @@ export default function VodHome({ kind, onOpen, onSeeAll }) {
   const [error, setError] = useState(null);
   const [featured, setFeatured] = useState(null);
   const pointTimer = useRef(0);
+  // Callbacks that keep their identity, so memoised rows and posters skip re-rendering when the billboard changes.
+  const handlers = useRef({ onOpen, onSeeAll });
+  handlers.current = { onOpen, onSeeAll };
+  const open = useCallback((...args) => handlers.current.onOpen(...args), []);
+  const seeAll = useCallback((row) => handlers.current.onSeeAll(row), []);
 
   const load = useCallback((signal) => {
     setError(null);
@@ -55,6 +60,9 @@ export default function VodHome({ kind, onOpen, onSeeAll }) {
     try { await vodService.clearProgress(p.id); } catch (_) { load(); }
   };
 
+  const list = useMemo(() => data?.list || [], [data]);
+  const listRow = useMemo(() => ({ key: 'list', title: 'My List', items: list }), [list]);
+
   if (error) {
     return (
       <div className="px-10 pb-16 pt-28">
@@ -64,7 +72,6 @@ export default function VodHome({ kind, onOpen, onSeeAll }) {
     );
   }
 
-  const list = data?.list || [];
   const rows = data?.rows || [];
   return (
     <div className="pb-20">
@@ -79,11 +86,11 @@ export default function VodHome({ kind, onOpen, onSeeAll }) {
         {!data && <RowsSkeleton />}
         {data && kind !== 'list' && <ContinueRow items={data.continue} onOpen={(p) => onOpen({ id: p.id, kind: p.kind, title: p.title }, { resume: true })} onRemove={removeContinue} />}
         {data && list.length > 0 && kind !== 'list' && (
-          <TitleRow row={{ key: 'list', title: 'My List', items: list }} onOpen={onOpen} onPoint={onPoint} />
+          <TitleRow row={listRow} onOpen={open} onPoint={onPoint} />
         )}
         {data && kind === 'list' && <ListGrid items={list} onOpen={onOpen} onPoint={onPoint} />}
         {data && kind !== 'list' && rows.map((r) => (
-          <TitleRow key={r.key} row={r} onOpen={onOpen} onPoint={onPoint} onSeeAll={() => onSeeAll(r)} />
+          <TitleRow key={r.key} row={r} onOpen={open} onPoint={onPoint} onSeeAll={seeAll} />
         ))}
         {data && kind !== 'list' && rows.length === 0 && (
           <p className="mx-10 text-[14px] text-white/60">No titles play right now: none of your accounts with movies or shows passed a stream test in the last two weeks. The background tester checks every account; titles appear as they pass.</p>

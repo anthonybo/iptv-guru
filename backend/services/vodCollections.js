@@ -9,6 +9,16 @@
  * plus the ones found on the user's accounts. Add a title here to add it.
  */
 const COLLECTIONS = {
+  // Stand-up specials (2026-11-26), from the providers' own stand-up categories (a topic in
+  // services/vodServiceRows.js, refreshed every 6 h), so new specials arrive by themselves.
+  // Comedy only: one provider files documentaries and concerts in the same category.
+  standup: {
+    name: 'Stand-up comedy',
+    kind: 'movie',
+    note: 'Newest specials first',
+    topic: 'Stand-up comedy',
+    sort: 'newest',
+  },
   cops: {
     name: 'Cop shows',
     kind: 'series',
@@ -56,6 +66,11 @@ const REAL = `(c.genres IS NULL OR c.genres && ARRAY['Documentary','Reality','Re
 function collectionClause(id, kind, params) {
   const c = COLLECTIONS[id];
   if (!c || c.kind !== kind) return null;
+  if (c.topic) {
+    params.push(kind, c.topic);
+    return `(c.dedup_key IN (SELECT dedup_key FROM vod_service_titles WHERE user_id = $1 AND kind = $${params.length - 1} AND service = $${params.length})
+      AND (c.genres IS NULL OR cardinality(c.genres) = 0 OR c.genres @> ARRAY['Comedy']::text[]))`;
+  }
   params.push(c.titles.map(normalize));
   return `(${NORMALIZE_SQL('c.title')} = ANY($${params.length}::text[]) AND ${REAL})`;
 }
