@@ -38,6 +38,8 @@ async function getStatus() {
     'SELECT MAX(loaded_at) AS loaded_at, MAX(checked_at) AS checked_at FROM epg_source_state');
   const rows = runs.rows;
   return {
+    // Quiet for over 30 s: the computer just woke, the database is busy, or the worker died.
+    stalled: rows.find(r => r.status === 'running' && !r.live) || null,
     running: rows.find(r => r.live) || null,
     // A 'running' row without a heartbeat is a worker that died; the next run closes it.
     runs: rows.filter(r => r.status !== 'running' || r.live),

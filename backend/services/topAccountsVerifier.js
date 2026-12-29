@@ -16,8 +16,10 @@ const logger = require('../utils/logger');
 const top = require('./topAccountsService');
 const accountCheck = require('./accountCheckService');
 const foreground = require('./foregroundWork');
+const processEvents = require('./processEvents');
 
 const RETEST_AFTER_MS = 3 * 864e5;   // a top account's test older than this is redone
+const TELL_SWEEP_MS = 20 * 1000;     // the background sweep stays away while it keeps hearing this
 const RUN_EVERY_MS = 10 * 60 * 1000; // don't start another run sooner than this
 const MAX_TESTS_PER_RUN = 30;
 const CONCURRENT = 2;
@@ -142,9 +144,13 @@ function ensure(userId, n) {
     if (s && !s.paused && s.n >= n && Date.now() - s.finishedAt < RUN_EVERY_MS) return status(userId);
     const state = { running: true, paused: false, n, done: 0, total: 0, current: null, tested: [], startedAt: Date.now(), finishedAt: null, error: null };
     runs.set(userId, state);
+    const tellSweep = () => processEvents.emit('verifying', { userId });
+    tellSweep();
+    const telling = setInterval(tellSweep, TELL_SWEEP_MS);
     run(userId, n, state)
         .catch((e) => { state.error = e.message; logger.warn(`[top-accounts] verify: ${e.message}`); })
         .finally(() => {
+            clearInterval(telling);
             state.running = false;
             state.current = null;
             state.finishedAt = Date.now();

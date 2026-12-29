@@ -11,6 +11,7 @@
 const pg = require('./postgresService');
 const logger = require('../utils/logger');
 const foreground = require('./foregroundWork');
+const processEvents = require('./processEvents');
 const { workingSources } = require('./vodPlayable');
 const { KINDS, dedupKeySql } = require('./vodCatalog/sql');
 
@@ -38,6 +39,7 @@ let timer = null;
 let busy = false;
 // When each user's rows were last rebuilt, so the home page's cached rows can tell they're stale.
 const builtAt = new Map(); // `${userId}:${kind}` -> ms
+processEvents.on('service-rows', ({ userId, kind }) => builtAt.set(`${userId}:${kind}`, Date.now()));
 
 /** Rebuild one user's rows for one kind ('movie' | 'series'). */
 async function rebuild(userId, kind) {
@@ -74,7 +76,7 @@ async function rebuild(userId, kind) {
         await client.query(`INSERT INTO vod_service_meta (user_id, kind, computed_at) VALUES ($1, $2, now())
                             ON CONFLICT (user_id, kind) DO UPDATE SET computed_at = now()`, [userId, kind]);
         await client.query('COMMIT');
-        builtAt.set(`${userId}:${kind}`, Date.now());
+        processEvents.emit('service-rows', { userId, kind });
     } catch (e) {
         await client.query('ROLLBACK').catch(() => {});
         throw e;

@@ -1,6 +1,5 @@
-// Cron jobs and delayed startup jobs: live events, event listings, account
-// sweep, content stats, live scores, TMDB enrichment, commercial catalog,
-// team aliases, expired-source purge. Runs on require.
+// Jobs that feed this process's memory, which its pages read: live events, event
+// listings, live scores, commercial catalog, team aliases. Runs on require.
 const logger = require('../logger');
 const { dbReady } = require('./dbReady');
 
@@ -42,14 +41,6 @@ cron.schedule('0 */3 * * *', () => runLiveEventsRefresh('cron'));
 // account at a time, a few small API calls each. See eventListingsRefresher.
 const eventListingsRefresher = require('../../services/eventListingsRefresher');
 setTimeout(() => eventListingsRefresher.runCycle('startup'), 90 * 1000);
-// Background stream tests, one account every 90 s, oldest first; yields to the user's own work.
-setTimeout(() => require('../../services/accountSweep').start(), 3 * 60 * 1000);
-// Per-account content counts (channels, HD, 4K, movies, shows) for the map view; database only, yields to the user.
-setTimeout(() => require('../../services/contentStats').start(), 60 * 1000);
-// Movie and show counts for accounts with no stored catalog: one account a minute, counted and discarded; yields to the user.
-setTimeout(() => require('../../services/vodCounts').start(), 5 * 60 * 1000);
-// Movies & TV rows per streaming service (Netflix, Max, …) from provider categories; every 6 h, yields to the user.
-setTimeout(() => require('../../services/vodServiceRows').start(), 3 * 60 * 1000);
 cron.schedule('*/30 * * * *', () => eventListingsRefresher.runCycle('cron'));
 
 // Fire once at startup, after Postgres is ready (+ a short delay so other
@@ -64,12 +55,6 @@ logger.info('Automatic live events refresh schedule configured successfully');
 const liveScoresService = require('../../services/liveScoresService');
 dbReady.then(() => liveScoresService.startBackgroundUpdates(30000)); // 30 seconds
 
-// Start TMDB VOD enrichment worker. No-ops if TMDB_API_KEY isn't
-// set in env; otherwise polls unenriched movie_streams + series_sources
-// rows in small batches and backfills canonical movies/series with
-// posters, overviews, cast.
-const tmdbEnrichmentService = require('../../services/tmdbEnrichmentService');
-tmdbEnrichmentService.start();
 logger.info('Live scores background updates started (30s interval)');
 
 // Load the shared commercial ad-creative catalog into memory so live
@@ -124,36 +109,5 @@ dbReady.then(() => teamAliasesService.initialize())
         logger.error(`[TeamAliases] Startup init failed: ${err.message}`);
     });
 
-// Weekly purge of VOD/channel rows belonging to expired IPTV accounts.
-// An expired account serves nothing, so its rows are dead weight in both the
-// browse grid and the database; a renewal repopulates them on the next
-// refresh. Sunday 04:00, an hour after the team-aliases job so the two
-// heavy jobs don't overlap.
-try {
-    const expiredSourceCleanup = require('../../services/expiredSourceCleanup');
-    cron.schedule('0 4 * * 0', async () => {
-        try {
-            const t = await expiredSourceCleanup.purgeExpiredSourceData();
-            if (t.sources > 0) {
-                logger.info(
-                    `[expiredCleanup] weekly purge: ${t.sources} source(s), ` +
-                    `${t.movies} movies, ${t.series} series, ${t.channels} channels`
-                );
-            }
-            // Same slot: the catalog's indexes bloat across refresh cycles
-            // (DELETE-all + INSERT-all re-inserts every entry), which is what
-            // turns a ~1 minute rebuild into a 14 minute one over time.
-            await expiredSourceCleanup.reindexVodCatalogs();
-            // Channel search: drop shadow rows whose account has no channels
-            // left, then bring the distinct-name table back in line with the
-            // shadow (migration 056). Orphans first so their names prune too.
-            await expiredSourceCleanup.purgeOrphanedSearchRows();
-            await expiredSourceCleanup.reconcileChannelNames();
-        } catch (err) {
-            logger.warn(`[expiredCleanup] weekly purge failed: ${err.message}`);
-        }
-    });
-    logger.info('[expiredCleanup] Weekly purge scheduled (Sunday 04:00)');
-} catch (cronErr) {
-    logger.warn(`[expiredCleanup] Cron schedule failed: ${cronErr.message}`);
-}
+// The heavy ones (stream tests, counts, title matching, clean-ups): in jobsWorker.js when it runs.
+if (process.env.BACKGROUND_JOBS !== 'separate') require('./backgroundJobs').start(dbReady);

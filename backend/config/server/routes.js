@@ -30,7 +30,6 @@ module.exports = function mountRoutes(app) {
   const channelRoutes = require('../../routes/channels');
   const epgRoutes = require('../../routes/epg');
   const streamRoutes = require('../../routes/stream');
-  const debugRoutes = require('../../routes/debug');
   const xtreamRoutes = require('../../routes/xtream');
   const loadRoute = require('../../routes/load');
   const generateRoute = require('../../routes/generate');
@@ -84,6 +83,9 @@ module.exports = function mountRoutes(app) {
     settingsRouter = fallbackRouter;
   }
 
+  // First, so nothing below can answer these without a login.
+  require('./signInRules').mountSignInRules(app);
+
   // Use routes
   app.use('/api/auth', authRoutes);
   app.use('/api/channels', channelRoutes);
@@ -93,7 +95,6 @@ module.exports = function mountRoutes(app) {
   // segment serving in stream.js (which is for Chromecast).
   app.use('/api/stream/hls', require('../../routes/streamHls'));
   app.use('/api/stream', streamRoutes);
-  app.use('/api/debug', debugRoutes);
   app.use('/api/xtream', xtreamRoutes);
   // The user's own provider work (checks, adds, tests, refreshes) comes first:
   // marking these stops background stream testing at once (services/foregroundWork).

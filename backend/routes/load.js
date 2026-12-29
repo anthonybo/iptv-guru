@@ -135,63 +135,6 @@ router.post('/', optionalAuth, upload.single('m3uFile'), async (req, res) => {
 });
 
 /**
- * Debug tool - route for sending test progress events
- */
-router.get('/debug-progress/:sessionId', (req, res) => {
-  const { sessionId } = req.params;
-
-  logger.debug(`Sending debug progress sequence to session ${sessionId}`);
-
-  // Send a sequence of progress events with a small delay
-  let progress = 0;
-  const stages = [
-    'init', 'loading_channels', 'parsing_channels', 
-    'channels_loaded', 'loading_epg', 'epg_loaded', 'complete'
-  ];
-  
-  // Send initial response
-  res.json({ 
-    message: 'Debug progress sequence started',
-    sessionId,
-    willSend: stages.length + ' events'
-  });
-  
-  // Send progress events with delays
-  let i = 0;
-  const interval = setInterval(() => {
-    if (i >= stages.length) {
-      clearInterval(interval);
-      return;
-    }
-    
-    progress = Math.min(100, Math.round((i / (stages.length - 1)) * 100));
-    
-    broadcastSSEUpdate({
-      type: 'progress',
-      stage: stages[i],
-      message: `Debug progress: ${stages[i]} (${progress}%)`,
-      progress,
-      detail: `This is a test progress event for stage ${stages[i]}`
-    }, sessionId);
-    
-    logger.debug(`Sent debug progress for stage ${stages[i]}: ${progress}%`);
-    i++;
-    
-    // Send completion event at the end
-    if (i === stages.length) {
-      setTimeout(() => {
-        broadcastSSEUpdate({
-          type: 'complete',
-          message: 'Debug sequence complete',
-          progress: 100
-        }, sessionId);
-        logger.debug(`Sent debug completion event for session ${sessionId}`);
-      }, 1000);
-    }
-  }, 1500); // 1.5 second between events
-});
-
-/**
  * Get channels for a specific session
  */
 router.get('/channels/:sessionId', (req, res) => {

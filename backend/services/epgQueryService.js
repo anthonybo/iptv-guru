@@ -243,13 +243,14 @@ const searchChannels = async (query) => {
     try {
       const currentRes = await postgresService.query(
         `SELECT DISTINCT ON (channel_id)
-                channel_id, id, title, description, start_time, stop_time
+                channel_id, id, title, description,
+                start_time AT TIME ZONE 'UTC' AS start_time, stop_time AT TIME ZONE 'UTC' AS stop_time
            FROM epg_programs
           WHERE channel_id = ANY($1::text[])
             AND source_id  = ANY($2::text[])
-            AND start_time <= NOW()
-            AND stop_time  >  NOW()
-          ORDER BY channel_id, start_time DESC`,
+            AND start_time <= (NOW() AT TIME ZONE 'UTC')
+            AND stop_time  >  (NOW() AT TIME ZONE 'UTC')
+          ORDER BY channel_id, epg_programs.start_time DESC`,
         [ids, sourceIds]
       );
       currentMap = Object.fromEntries(currentRes.rows.map((r) => [r.channel_id, r]));

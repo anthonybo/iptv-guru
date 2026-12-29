@@ -1,7 +1,7 @@
 /**
  * Commercial Boundary Service — server-side ad-break detection.
  *
- * Why server-side: the client-side detector (useCommercialDetector) was
+ * Why server-side: an earlier client-side detector was
  * dead-on-arrival (suspended AudioContext, CORS, sub-pixel logo, an
  * impossible signal gate) AND it damaged playback. The proxy already has
  * the decoded stream, so we run ffmpeg's silencedetect + blackdetect +

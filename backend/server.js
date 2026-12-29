@@ -4,30 +4,8 @@
 // Load environment variables from .env file FIRST
 require('dotenv').config();
 
-require('./readChunkedCache');
-
 const express = require('express');
-const cors = require('cors');
-const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
 const logger = require('./config/logger'); // Import logger first
-const { CACHE_DIR } = require('./config/constants');
-const { storage } = require('./utils/storageUtils'); // Import storage utils
-const { setupPeriodicCleanup } = require('./utils/cacheCleanup');
-const { eventBus } = require('./utils/eventBus');
-const { sendSSEUpdate, registerSSEClient, removeSSEClient } = require('./utils/sseUtils');
-const v8 = require('v8');
-const http = require('http');
-const bodyParser = require('body-parser');
-const morgan = require('morgan');
-const { ensureCacheDirectory, scheduleCacheCleanup } = require('./services/cacheService');
-const { initializeSession } = require('./utils/storageUtils');
-const epgService = require('./services/epgService');
-const epgParser = require('./services/epgParserService');
-
-// Import EPG Finder to locate any EPG data in memory
-const epgFinder = require('./utils/epgFinder');
 
 // Boot sequence. The modules in config/server/ hold what used to be inline
 // here; they are required/called in the original order, which matters
@@ -36,6 +14,16 @@ require('./config/server/bootstrap');
 
 // Create Express app
 const app = express();
+
+// Behind streamServer.js (npm start): it has the public port and passes requests on, so this one
+// listens on API_PORT, for this machine only. Alone (npm run dev) it has the public port itself.
+const PUBLIC_PORT = process.env.PORT || 5001;
+const API_PORT = process.env.API_PORT;
+if (API_PORT) {
+  app.set('trust proxy', 'loopback'); // the caller's address comes from streamServer.js
+  require('./services/metricsService').streamsUrl = `http://127.0.0.1:${PUBLIC_PORT}`;
+  require('./services/processEvents').listen();
+}
 
 // Store app in global for access from services
 global.app = app;
@@ -47,12 +35,12 @@ require('./config/server/memoryMonitor');
 const { dbReady } = require('./config/server/dbReady');
 
 // Start server
-const PORT = process.env.PORT || 5001;
-app.listen(PORT, () => logger.info(`Backend running on http://localhost:${PORT}`));
+const listening = () => logger.info(`Backend running on http://localhost:${API_PORT || PUBLIC_PORT}`);
+if (API_PORT) app.listen(API_PORT, '127.0.0.1', listening);
+else app.listen(PUBLIC_PORT, listening);
 
 require('./config/server/warmupJobs');
 require('./config/server/processHandlers');
-require('./config/server/epgDataAccess');
 require('./config/server/dbInit');
 require('./config/server/scheduledJobs');
 require('./config/server/frontendStatic')(app);

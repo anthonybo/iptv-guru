@@ -3,6 +3,7 @@ const http = require('http');
 const https = require('https');
 const logger = require('../config/logger');
 const iptvDatabaseService = require('../services/iptvDatabase');
+const { findAccount } = require('../services/channelAccount');
 
 const httpAgent = new http.Agent({ keepAlive: true });
 const httpsAgent = new https.Agent({ keepAlive: true, rejectUnauthorized: false });
@@ -15,6 +16,8 @@ const STALKER_USER_AGENT =
  * sourceId). Returns a normalised channel object or null.
  */
 async function resolveChannel({ sessionId, channelId, sourceId, userId }) {
+    const account = sourceId || await findAccount({ channelId, sessionId, userId });
+    if (!account) return null;
     const db = await iptvDatabaseService.connect();
     const row = await new Promise((resolve, reject) => {
         db.get(
@@ -33,11 +36,9 @@ async function resolveChannel({ sessionId, channelId, sourceId, userId }) {
              FROM iptv_channels c
              JOIN iptv_sources s ON c.source_id = s.id
              WHERE c.channel_id = ?
-             ${sourceId ? 'AND s.id = ?' : ''}
+             AND s.id = ?
              AND (s.session_id = ? OR s.user_id = ?)`,
-            sourceId
-                ? [channelId, sourceId, sessionId, userId]
-                : [channelId, sessionId, userId],
+            [channelId, account, sessionId, userId],
             (err, result) => {
                 if (err) reject(err);
                 else resolve(result);

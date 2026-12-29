@@ -3,9 +3,10 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn, execFileSync } = require('child_process');
+const { spawn } = require('child_process');
 const logger = require('../config/logger');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
+const { killOrphan } = require('../utils/orphanFfmpeg');
 const { resolveChannel, resolveStreamUrl, buildFfmpegHttpHeaders } = require('./streamHelpers');
 const { liveInputArgs } = require('../services/liveInputArgs');
 
@@ -66,21 +67,6 @@ function removeDir(dir) {
     } catch (e) {
         logger.warn(`[HLS] Failed to remove dir ${dir}: ${e.message}`);
     }
-}
-
-/** An ffmpeg that outlived a crashed server: it holds the account and writes into this folder. */
-function killOrphan(dir) {
-    let pid;
-    try { pid = parseInt(fs.readFileSync(path.join(dir, 'pid'), 'utf8'), 10); } catch (_) { return; }
-    if (!pid) return;
-    try {
-        const [, parent, command] = /^\s*(\d+)\s+(.*)/.exec(execFileSync('ps', ['-ww', '-o', 'ppid=,command=', '-p', String(pid)]).toString()) || [];
-        // Orphaned (parent 1) and writing here; anything else is somebody else's process.
-        if (parent === '1' && command.includes(dir)) {
-            process.kill(pid, 'SIGKILL');
-            logger.info(`[HLS] Stopped a leftover ffmpeg (${pid})`);
-        }
-    } catch (_) { /* already gone */ }
 }
 
 // After a crash: stop what it left running, and drop folders nobody came back for.
@@ -429,8 +415,8 @@ router.post('/:sessionId/:channelId/release', authMiddleware, (req, res) => {
     res.json({ success: true });
 });
 
-// GET /status — diagnostics
-router.get('/status', authMiddleware, (req, res) => {
+// GET /status — diagnostics. The keys name sessions, so only for someone signed in.
+router.get('/status', authMiddleware, requireAuth, (req, res) => {
     const list = [];
     for (const [key, sess] of sessions.entries()) {
         list.push({

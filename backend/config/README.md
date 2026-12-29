@@ -68,9 +68,9 @@ If a source becomes unavailable or unreliable, set `enabled: false`:
 }
 ```
 
-2. Test it manually first:
+2. Test it with a sync (or press Update now in the app):
 ```bash
-python3 backend/epg_parser.py --source=https://new-epg.com/guide.xml.gz
+cd backend && node workers/epgSync.js
 ```
 
 3. If it works, set `verified: true`
@@ -91,7 +91,7 @@ If you want to keep it visible but disabled, use `enabled: false` instead.
 
 ## Automatic Behavior
 
-- **Python parser** (`epg_parser.py`): Processes only `enabled: true` sources
+- **Guide sync** (`workers/epgSync.js`): Processes only `enabled: true` sources
 - **Node.js API** (`/api/epg/:sessionId/sources`): Returns all sources with their status
 - **Frontend UI**: Shows all sources, visually distinguishing disabled ones
 
@@ -143,6 +143,6 @@ python3 -m json.tool backend/config/epg_sources.json
 
 ## Related Files
 
-- `backend/epg_parser.py` - Python EPG parser (reads this config)
+- `backend/workers/epgSync.js` - background guide sync (reads this config)
 - `backend/routes/epg.js` - Node.js API routes (reads this config)
 - `frontend/src/components/EpgRefreshModal.jsx` - UI display

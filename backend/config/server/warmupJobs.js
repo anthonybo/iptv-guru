@@ -1,5 +1,5 @@
 // Post-listen warmups gated on the DB: breaking-events match warmer, hot-table
-// prewarm, unloaded-account flagging, channel-search catch-up, epg_airing_now.
+// prewarm, unloaded-account flagging, channel-search catch-up.
 // Runs on require.
 const logger = require('../logger');
 const postgresService = require('../../services/postgresService');
@@ -25,17 +25,3 @@ dbReady.then(() => postgresService.flagUnloadedSources()
 // Accounts saved just before a restart may still be queued for their search
 // rows (channel_search_pending); rebuild them once the startup burst settles.
 dbReady.then(() => setTimeout(() => require('../../services/channelSearchSync').runNow(), 15000));
-
-// Rebuild epg_airing_now, the small "what is on now / next 3h" copy that
-// every live EPG lookup reads (migration 057), shortly after startup and
-// every 5 minutes. ~7s warm; one at a time via an advisory lock. Readers
-// filter on NOW(), so a missed run only loses programs starting late in the
-// window. Warn if it has gone stale.
-{
-    const airingNow = require('../../services/epgAiringNowService');
-    dbReady.then(() => setTimeout(() => airingNow.refreshAiringNow(), 15000));
-    require('node-cron').schedule('*/5 * * * *', async () => {
-        const result = await airingNow.refreshAiringNow();
-        if (!result) await airingNow.warnIfStale();
-    });
-}

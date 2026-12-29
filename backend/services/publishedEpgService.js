@@ -6,6 +6,15 @@
 const logger = require('../utils/logger');
 const postgresService = require('./postgresService');
 
+/** "YYYYMMDDHHMMSS +HHMM" as the UTC time the column holds. */
+const parseXmltvTime = (xmltvTime) => {
+  const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(?:\s*([+-])(\d\d)(\d\d))?/.exec(xmltvTime || '');
+  if (!m) return null;
+  const offset = m[7] ? (m[7] === '-' ? -1 : 1) * (Number(m[8]) * 60 + Number(m[9])) : 0;
+  const utc = Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6]) - offset * 60000;
+  return new Date(utc).toISOString().slice(0, 19).replace('T', ' ');
+};
+
 /**
  * Populate published_epg table for a credential
  * This replaces the static XMLTV file generation
@@ -14,73 +23,59 @@ const publishEpgForCredential = async (credentialId, userId, matchedChannels, ep
   try {
     logger.info(`Publishing EPG for credential ${credentialId}, user ${userId}: ${matchedChannels.length} channels, ${epgPrograms.length} programs`);
 
-    // Start transaction
-    await postgresService.query('BEGIN');
+    // One connection for all of it. BEGIN through the pool opened a transaction on whichever
+    // connection came up, and the DELETE and INSERTs could each run on another.
+    const insertedCount = await postgresService.transaction(async (client) => {
+      // Delete old published EPG for this credential
+      await client.query('DELETE FROM published_epg WHERE credential_id = $1', [credentialId]);
+      logger.info(`Deleted old EPG data for credential ${credentialId}`);
 
-    // Delete old published EPG for this credential
-    await postgresService.query('DELETE FROM published_epg WHERE credential_id = $1', [credentialId]);
-    logger.info(`Deleted old EPG data for credential ${credentialId}`);
+      // Insert new EPG data in batches (for performance)
+      const batchSize = 1000;
+      let insertedCount = 0;
 
-    // Insert new EPG data in batches (for performance)
-    const batchSize = 1000;
-    let insertedCount = 0;
+      for (let i = 0; i < epgPrograms.length; i += batchSize) {
+        const batch = epgPrograms.slice(i, i + batchSize);
 
-    for (let i = 0; i < epgPrograms.length; i += batchSize) {
-      const batch = epgPrograms.slice(i, i + batchSize);
+        // Build bulk insert query
+        const values = [];
+        const placeholders = [];
 
-      // Build bulk insert query
-      const values = [];
-      const placeholders = [];
+        batch.forEach((prog, idx) => {
+          const baseIdx = idx * 11;
+          placeholders.push(
+            `($${baseIdx + 1}, $${baseIdx + 2}, $${baseIdx + 3}, $${baseIdx + 4}, $${baseIdx + 5}, $${baseIdx + 6}, $${baseIdx + 7}, $${baseIdx + 8}, $${baseIdx + 9}, $${baseIdx + 10}, $${baseIdx + 11})`
+          );
 
-      batch.forEach((prog, idx) => {
-        const baseIdx = idx * 11;
-        placeholders.push(
-          `($${baseIdx + 1}, $${baseIdx + 2}, $${baseIdx + 3}, $${baseIdx + 4}, $${baseIdx + 5}, $${baseIdx + 6}, $${baseIdx + 7}, $${baseIdx + 8}, $${baseIdx + 9}, $${baseIdx + 10}, $${baseIdx + 11})`
-        );
+          values.push(
+            credentialId,
+            userId,
+            prog.iptv_channel_id || prog.channel_id,
+            prog.epg_channel_id || prog.channel_id,
+            prog.channel_name || prog.title, // For dummy EPG, title is the channel name
+            prog.logo_url || null,
+            prog.title,
+            prog.description,
+            parseXmltvTime(prog.start),
+            parseXmltvTime(prog.stop),
+            prog.category || prog.categories || null
+          );
+        });
 
-        // Parse XMLTV timestamp to PostgreSQL timestamp
-        const parseXmltvTime = (xmltvTime) => {
-          if (!xmltvTime) return null;
-          // Format: YYYYMMDDHHMMSS +TZTZ
-          const dateStr = xmltvTime.substring(0, 14);
-          const year = dateStr.substring(0, 4);
-          const month = dateStr.substring(4, 6);
-          const day = dateStr.substring(6, 8);
-          const hour = dateStr.substring(8, 10);
-          const minute = dateStr.substring(10, 12);
-          const second = dateStr.substring(12, 14);
-          return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
-        };
+        if (placeholders.length > 0) {
+          const insertQuery = `
+            INSERT INTO published_epg
+            (credential_id, user_id, iptv_channel_id, epg_channel_id, channel_name, logo_url, title, description, start_time, stop_time, categories)
+            VALUES ${placeholders.join(', ')}
+          `;
 
-        values.push(
-          credentialId,
-          userId,
-          prog.iptv_channel_id || prog.channel_id,
-          prog.epg_channel_id || prog.channel_id,
-          prog.channel_name || prog.title, // For dummy EPG, title is the channel name
-          prog.logo_url || null,
-          prog.title,
-          prog.description,
-          parseXmltvTime(prog.start),
-          parseXmltvTime(prog.stop),
-          prog.category || prog.categories || null
-        );
-      });
-
-      if (placeholders.length > 0) {
-        const insertQuery = `
-          INSERT INTO published_epg
-          (credential_id, user_id, iptv_channel_id, epg_channel_id, channel_name, logo_url, title, description, start_time, stop_time, categories)
-          VALUES ${placeholders.join(', ')}
-        `;
-
-        await postgresService.query(insertQuery, values);
-        insertedCount += batch.length;
+          await client.query(insertQuery, values);
+          insertedCount += batch.length;
+        }
       }
-    }
 
-    // Commit transaction
-    await postgresService.query('COMMIT');
+      return insertedCount;
+    });
 
     logger.info(`Published ${insertedCount} EPG programs for credential ${credentialId}`);
 
@@ -89,8 +84,6 @@ const publishEpgForCredential = async (credentialId, userId, matchedChannels, ep
       programCount: insertedCount
     };
   } catch (error) {
-    // Rollback on error
-    await postgresService.query('ROLLBACK');
     logger.error(`Error publishing EPG for credential ${credentialId}: ${error.message}`);
     throw error;
   }
@@ -114,7 +107,7 @@ const getPublishedEpg = async (credentialId) => {
         categories
       FROM published_epg
       WHERE credential_id = $1
-      AND stop_time >= NOW()
+      AND stop_time >= (NOW() AT TIME ZONE 'UTC')
       ORDER BY iptv_channel_id, start_time
     `, [credentialId]);
 
@@ -145,7 +138,7 @@ const getPublishedEpgForUser = async (userId) => {
       FROM published_epg p
       JOIN credentials c ON c.id = p.credential_id
       WHERE p.user_id = $1
-      AND p.stop_time >= NOW()
+      AND p.stop_time >= (NOW() AT TIME ZONE 'UTC')
       ORDER BY p.channel_name, p.start_time
     `, [userId]);
 

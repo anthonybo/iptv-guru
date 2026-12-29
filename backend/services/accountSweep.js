@@ -22,12 +22,22 @@ const logger = require('../utils/logger');
 const accountCheck = require('./accountCheckService');
 const verifier = require('./topAccountsVerifier');
 const foreground = require('./foregroundWork');
+const processEvents = require('./processEvents');
 
 const SWEEP_EVERY_MS = Number(process.env.TOP_ACCOUNTS_SWEEP_MS) || 90 * 1000;
 const FRESH_FOR = '7 days';
 
 let timer = null;
 let busy = false;
+
+// A verify runs in the main server: it says so when it starts and every 20 s until it ends.
+const VERIFY_QUIET_MS = 60 * 1000;
+const verifying = new Map(); // userId -> ms of its last word
+let current = null; // the test going on: { userId, controller }
+processEvents.on('verifying', ({ userId }) => {
+    verifying.set(Number(userId), Date.now());
+    if (current?.userId === Number(userId)) current.controller.abort();
+});
 
 /** The account whose test is oldest (or missing), that may be tested now. */
 async function nextAccount({ userId = null } = {}) {
@@ -56,13 +66,14 @@ async function tick() {
     try {
         const a = await nextAccount();
         if (!a) return;
-        if (verifier.status(a.user_id).running) return; // the dock's verify is testing; stay out of its way
+        if (Date.now() - (verifying.get(Number(a.user_id)) || 0) < VERIFY_QUIET_MS) return; // the dock's verify is testing; stay out of its way
         const entry = a.type === 'stalker'
             ? { type: 'stalker', server: a.url, mac: a.mac_address }
             : { type: 'xtream', server: a.url, username: a.username, password: a.password };
-        const signal = foreground.backgroundSignal();
+        current = { userId: Number(a.user_id), controller: new AbortController() };
+        const signal = AbortSignal.any([foreground.backgroundSignal(), current.controller.signal]);
         const r = await accountCheck.checkAccount(entry, signal, { part: 'stream' });
-        if (signal.aborted) return; // the user started something; this try didn't count
+        if (signal.aborted) return; // the user started something, or opened the dock; this try didn't count
         if (/stream testing unavailable/i.test(r.streamReason || '')) {
             logger.warn(`[sweep] stopping: ${r.streamReason}`);
             stop();
@@ -75,6 +86,7 @@ async function tick() {
         logger.warn(`[sweep] ${e.message}`);
     } finally {
         busy = false;
+        current = null;
     }
 }
 

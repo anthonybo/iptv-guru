@@ -305,7 +305,7 @@ router.get('/epg-summary', async (req, res) => {
         }
         
         // Generate the summary
-        const summary = epgService.generateEpgSummary(epgSources);
+        const summary = epgService.getEpgSummary(epgSources);
         
         // Add timestamp and cache info
         summary.timestamp = new Date().toISOString();
@@ -319,102 +319,6 @@ router.get('/epg-summary', async (req, res) => {
     } catch (error) {
         logger.error('API: Error generating EPG summary', error);
         res.status(500).json({ error: 'Error generating EPG summary', message: error.message });
-    }
-});
-
-/**
- * GET /api/epg/search
- * Search for programs across all loaded EPG sources
- */
-router.get('/epg/search', async (req, res) => {
-    try {
-        const { query, limit = 100 } = req.query;
-        
-        if (!query || query.length < 2) {
-            return res.status(400).json({ 
-                error: 'Invalid search query', 
-                message: 'Search query must be at least 2 characters long'
-            });
-        }
-        
-        logger.debug(`API: EPG search request received for: "${query}"`, { 
-            query, requestedLimit: limit 
-        });
-        
-        // Get cached EPG sources or load them
-        let epgSources = [];
-        try {
-            // First try loading from constants
-            const constants = require('../config/constants');
-            const options = {
-                maxChannelsPerSource: 0, // No limit
-                forceRefresh: false
-            };
-            
-            logger.debug(`Loading EPG sources for search`);
-            const epgResult = await epgService.loadAllExternalEPGs(null, options);
-            
-            if (epgResult && Array.isArray(epgResult) && epgResult.length > 0) {
-                epgSources = epgResult;
-                logger.debug(`Loaded ${epgSources.length} EPG sources for search`);
-            } else {
-                logger.warn(`No EPG sources found for search`);
-            }
-        } catch (loadError) {
-            logger.error(`Error loading EPG sources for search: ${loadError.message}`, { 
-                error: loadError.stack 
-            });
-        }
-        
-        if (epgSources.length === 0) {
-            return res.status(404).json({ 
-                error: 'No EPG data available', 
-                message: 'No EPG sources were loaded for searching' 
-            });
-        }
-        
-        // Format sources for search
-        const searchableSources = epgSources.filter(src => src && src.channels && src.channels.length > 0)
-            .map(src => ({
-                url: src.url || "Unknown",
-                channels: src.channels || []
-            }));
-            
-        if (searchableSources.length === 0) {
-            return res.status(404).json({
-                error: 'No EPG data available for search',
-                message: 'EPG sources were found but no channel data is available'
-            });
-        }
-        
-        // Perform the search
-        const searchOptions = {
-            caseSensitive: false,
-            includeDescription: true,
-            limit: parseInt(limit, 10) || 100
-        };
-        
-        const term = query; // Match the parameter name used by searchEpg
-        const searchResults = await epgService.searchEpg(term, searchableSources, searchOptions);
-        
-        logger.debug(`API: EPG search for "${query}" completed with ${searchResults.length} results`);
-        
-        return res.json({
-            query,
-            timestamp: new Date().toISOString(),
-            results: searchResults,
-            sourceCount: searchableSources.length,
-            channelCount: searchableSources.reduce((sum, src) => sum + (src.channels?.length || 0), 0),
-            matches: searchResults.length
-        });
-    } catch (error) {
-        logger.error(`API: Error searching EPG data: ${error.message}`, { 
-            error: error.stack 
-        });
-        res.status(500).json({ 
-            error: 'Error performing EPG search', 
-            message: error.message 
-        });
     }
 });
 

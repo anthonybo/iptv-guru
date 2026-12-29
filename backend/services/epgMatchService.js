@@ -105,8 +105,8 @@ const getMatchedChannelRows = async (userId) => {
       JOIN LATERAL (
         SELECT cs.source_id FROM iptv_channels_search cs
          WHERE cs.channel_id = m.iptv_channel_id
-           AND cs.source_id = ANY(COALESCE(ARRAY[m.iptv_source_id],
-                 ARRAY(SELECT id FROM iptv_sources WHERE user_id = $1)))
+           AND cs.source_id = ANY(CASE WHEN m.iptv_source_id IS NOT NULL THEN ARRAY[m.iptv_source_id]
+                 ELSE ARRAY(SELECT id FROM iptv_sources WHERE user_id = $1) END)
          LIMIT 1
       ) hit ON true
      WHERE m.user_id = $1
@@ -139,6 +139,8 @@ const getMatchedChannelRows = async (userId) => {
  * share one guide channel and each gets its programs. The guide channels'
  * sources go in as values, so only their partitions of epg_programs are read.
  */
+// epg_programs keeps UTC in columns without a time zone. Unconverted, the driver reads them as this
+// computer's local time, and NOW() is compared as local time too.
 const getRecentProgramsForMatches = async (matchRows) => {
   const real = matchRows.filter((ch) => !ch.use_dummy_epg && ch.epg_channel_id);
   const guideIds = [...new Set(real.map((ch) => ch.epg_channel_id))];
@@ -147,12 +149,13 @@ const getRecentProgramsForMatches = async (matchRows) => {
     'SELECT DISTINCT source_id FROM epg_channels WHERE id = ANY($1::text[])', [guideIds]);
   const sourceIds = srcRes.rows.map((r) => r.source_id).filter(Boolean);
   const programs = await postgresService.query(`
-    SELECT channel_id, title, description, start_time, stop_time, categories
+    SELECT channel_id, title, description, categories,
+           start_time AT TIME ZONE 'UTC' AS start_time, stop_time AT TIME ZONE 'UTC' AS stop_time
       FROM epg_programs
      WHERE channel_id = ANY($1::text[])
        ${sourceIds.length ? 'AND source_id = ANY($2::text[])' : ''}
-       AND stop_time >= NOW() - INTERVAL '12 hours'
-     ORDER BY channel_id, start_time
+       AND stop_time >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '12 hours'
+     ORDER BY channel_id, epg_programs.start_time
   `, sourceIds.length ? [guideIds, sourceIds] : [guideIds]);
   const byGuideId = new Map();
   for (const p of programs.rows) {
@@ -217,8 +220,8 @@ const getMatchedChannelsWithPrograms = async (userId) => {
       LEFT JOIN LATERAL (
         SELECT * FROM iptv_channels_search c
          WHERE c.channel_id = m.iptv_channel_id
-           AND c.source_id = ANY(COALESCE(ARRAY[m.iptv_source_id],
-                 ARRAY(SELECT id FROM iptv_sources WHERE user_id = $1)))
+           AND c.source_id = ANY(CASE WHEN m.iptv_source_id IS NOT NULL THEN ARRAY[m.iptv_source_id]
+                 ELSE ARRAY(SELECT id FROM iptv_sources WHERE user_id = $1) END)
          LIMIT 1
       ) c ON true
       LEFT JOIN iptv_sources s ON c.source_id = s.id
@@ -288,14 +291,14 @@ const getMatchedChannelsWithPrograms = async (userId) => {
           channel_id,
           title,
           description,
-          start_time,
-          stop_time
+          start_time AT TIME ZONE 'UTC' AS start_time,
+          stop_time AT TIME ZONE 'UTC' AS stop_time
         FROM epg_programs
         WHERE channel_id = ANY($1)
         AND source_id = ANY($4)
-        AND stop_time >= $2
-        AND start_time <= $3
-        ORDER BY channel_id, start_time
+        AND stop_time >= ($2::timestamptz AT TIME ZONE 'UTC')
+        AND start_time <= ($3::timestamptz AT TIME ZONE 'UTC')
+        ORDER BY channel_id, epg_programs.start_time
       `, [nonDummyEpgIds, startTime, endTime,
           // Only the sources that have these channels: lets Postgres skip the
           // other partitions instead of probing all of them (2.3s → ms).
@@ -452,36 +455,31 @@ const getMatchedChannelsWithPrograms = async (userId) => {
  */
 const saveMatch = async (sessionId, userId, iptvChannelId, epgChannelId, useDummyEpg = false, iptvSourceId = null) => {
   try {
-    // If user is authenticated, delete all old matches for this channel for this user
-    if (userId) {
-      await postgresService.query(`
-        DELETE FROM epg_matches
-        WHERE user_id = $1 AND iptv_channel_id = $2
-      `, [userId, iptvChannelId]);
-      logger.info(`Deleted old matches for user ${userId}, channel ${iptvChannelId}`);
-    }
+    // The channel's own account: channel_id repeats across accounts, so without it every lookup
+    // has to search all of them.
+    const given = iptvSourceId !== null && iptvSourceId !== '' && Number.isInteger(Number(iptvSourceId)) ? Number(iptvSourceId) : null;
 
-    // Insert or update match in PostgreSQL
-    await postgresService.query(`
-      INSERT INTO epg_matches
-      (session_id, user_id, iptv_channel_id, epg_channel_id, use_dummy_epg, iptv_source_id, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
-      ON CONFLICT (session_id, iptv_channel_id) DO UPDATE SET
-        user_id = EXCLUDED.user_id,
-        epg_channel_id = EXCLUDED.epg_channel_id,
-        use_dummy_epg = EXCLUDED.use_dummy_epg,
-        iptv_source_id = COALESCE(EXCLUDED.iptv_source_id, epg_matches.iptv_source_id),
-        updated_at = CURRENT_TIMESTAMP
-    `, [
-      sessionId,
-      userId || null,
-      iptvChannelId,
-      epgChannelId,
-      useDummyEpg ? 1 : 0,
-      // The channel's own account: channel_id repeats across accounts, so
-      // without it every lookup has to search all of them.
-      Number.isInteger(Number(iptvSourceId)) && iptvSourceId !== null && iptvSourceId !== '' ? Number(iptvSourceId) : null
-    ]);
+    // Together, so a failed insert doesn't leave the channel without its old match.
+    await postgresService.transaction(async (client) => {
+      let known = null;
+      if (userId) {
+        const old = await client.query(`
+          DELETE FROM epg_matches WHERE user_id = $1 AND iptv_channel_id = $2 RETURNING iptv_source_id
+        `, [userId, iptvChannelId]);
+        known = old.rows.find((r) => r.iptv_source_id != null)?.iptv_source_id ?? null;
+      }
+      await client.query(`
+        INSERT INTO epg_matches
+        (session_id, user_id, iptv_channel_id, epg_channel_id, use_dummy_epg, iptv_source_id, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+        ON CONFLICT (session_id, iptv_channel_id) DO UPDATE SET
+          user_id = EXCLUDED.user_id,
+          epg_channel_id = EXCLUDED.epg_channel_id,
+          use_dummy_epg = EXCLUDED.use_dummy_epg,
+          iptv_source_id = COALESCE(EXCLUDED.iptv_source_id, epg_matches.iptv_source_id),
+          updated_at = CURRENT_TIMESTAMP
+      `, [sessionId, userId || null, iptvChannelId, epgChannelId, useDummyEpg ? 1 : 0, given ?? known]);
+    });
 
     logger.info(`Saved match to database: ${iptvChannelId} -> ${epgChannelId}${userId ? ` (user ${userId})` : ''}`);
     return { success: true };

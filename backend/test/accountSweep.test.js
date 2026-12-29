@@ -16,6 +16,7 @@ const pg = require('../services/postgresService');
 const foreground = require('../services/foregroundWork');
 const accountCheck = require('../services/accountCheckService');
 const sweep = require('../services/accountSweep');
+const processEvents = require('../services/processEvents');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -72,6 +73,30 @@ test('longest untested first: never tested, then oldest test; skips fresh, playi
                         ON CONFLICT (source_id) DO UPDATE SET tried_at = now()`, [a.id]);
     }
     assert.deepStrictEqual(order, [NEVER, OLD]);
+});
+
+test("a verify of the user's top accounts ends the sweep's test, which then doesn't count", async (t) => {
+    if (!available) return t.skip();
+    const real = accountCheck.checkAccount;
+    const begun = {};
+    const started = new Promise((r) => { begun.now = r; });
+    accountCheck.checkAccount = (entry, signal) => new Promise((resolve) => {
+        begun.now(signal);
+        signal.addEventListener('abort', () => resolve({ stream: 'fails' }));
+    });
+    try {
+        await sleep(250); // past the user's own work of the first test
+        const row = await sweep.nextAccount();
+        const tick = sweep.tick();
+        const signal = await started;
+        const tests = async () => (await pg.query('SELECT count(*)::int AS n FROM source_sweep_tries WHERE source_id = $1 AND tried_at > now() - interval \'2 seconds\'', [row.id])).rows[0].n;
+        processEvents.emit('verifying', { userId: row.user_id + 1 });
+        assert.strictEqual(signal.aborted, false, "someone else's is no reason");
+        processEvents.emit('verifying', { userId: row.user_id });
+        assert.strictEqual(signal.aborted, true);
+        await tick;
+        assert.strictEqual(await tests(), 0);
+    } finally { accountCheck.checkAccount = real; }
 });
 
 test("a sweep tick does nothing while the user's own work is going", async (t) => {

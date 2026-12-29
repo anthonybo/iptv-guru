@@ -341,6 +341,12 @@ test('all connections in use: not tested, and no stream is opened', async () => 
   assert.deepStrictEqual(streamsOf('full'), [], 'a stream was opened on a full account');
 });
 
+test('a refusal met by the other process counts here too', () => {
+  const until = Date.now() + 60000;
+  require('../services/processEvents').emit('host-cooling', { host: 'elsewhere.invalid', until });
+  assert.strictEqual(_test.hostStates.get('elsewhere.invalid').coolUntil, until);
+});
+
 test('a host that refuses 3 times in a row is left alone: queued and later checks answer "Not checked" at once, without a request', async () => {
   refusedHits = 0;
   const flood = (u) => xtream(u, baseC);

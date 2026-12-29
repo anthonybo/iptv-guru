@@ -1,5 +1,6 @@
 const logger = require('../config/logger');
 const postgresService = require('./postgresService');
+const processEvents = require('./processEvents');
 const featureFlags = require('./featureFlags');
 const {
   normTitle,
@@ -92,12 +93,32 @@ const inMemorySeriesCache = new Map();
 // flight when the user clicks delete, that operation still has to
 // finish — but blocking new ones means deletes don't queue up
 // behind a steady stream of enrichment work.
+//
+// The worker may be in the jobs process, so a hold is also told to it, again every
+// HOLD_REPEAT_MS. It ends HOLD_LASTS_MS after the last word: a main server that restarted
+// mid-hold must not stop enrichment for good.
 let pauseHoldCount = 0;
+let heldUntil = 0;
+let holdTimer = null;
+const HOLD_REPEAT_MS = 15 * 1000;
+const HOLD_LASTS_MS = 40 * 1000;
+
+const tellHold = () => processEvents.emit('enrich-hold', { on: pauseHoldCount > 0 });
+processEvents.on('enrich-hold', ({ on }) => { heldUntil = on ? Date.now() + HOLD_LASTS_MS : 0; });
 
 function pause() {
   pauseHoldCount += 1;
+  tellHold();
+  holdTimer = holdTimer || setInterval(tellHold, HOLD_REPEAT_MS);
+  let released = false;
   return function release() {
-    pauseHoldCount = Math.max(0, pauseHoldCount - 1);
+    if (released) return;
+    released = true;
+    pauseHoldCount -= 1;
+    if (pauseHoldCount > 0) return;
+    clearInterval(holdTimer);
+    holdTimer = null;
+    tellHold();
   };
 }
 
@@ -105,7 +126,7 @@ function isPaused() {
   // pauseHoldCount = transient pause held by user-initiated ingest/deletes.
   // The feature flag is a runtime kill switch (e.g. while reindexing the
   // 1.5M-row movie_streams table) that survives across ticks.
-  return pauseHoldCount > 0 || featureFlags.isEnabled('pause_vod_enrichment', false);
+  return pauseHoldCount > 0 || Date.now() < heldUntil || featureFlags.isEnabled('pause_vod_enrichment', false);
 }
 
 // ─── Movies ────────────────────────────────────────────────────────

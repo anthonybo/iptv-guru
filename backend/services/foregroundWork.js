@@ -5,19 +5,25 @@
  * verifier) stops at once: its in-flight check is aborted, and nothing new
  * starts until QUIET_MS after the last such request.
  *
- * server.js marks the requests (see FOREGROUND_ROUTES there); background jobs
+ * config/server/routes.js marks the requests; background jobs
  * ask yielding() before each account and pass backgroundSignal() to the check.
  */
+const processEvents = require('./processEvents');
+
 const QUIET_MS = Number(process.env.FOREGROUND_QUIET_MS) || 2 * 60 * 1000;
 
 let lastAt = 0;
 let controller = new AbortController();
 
-/** The user started something: stop background tests now. */
+/** The user started something: stop background tests now, in the jobs process too. */
 function touch() {
+    processEvents.emit('foreground');
+}
+
+processEvents.on('foreground', () => {
     lastAt = Date.now();
     if (!controller.signal.aborted) controller.abort();
-}
+});
 
 /** True while the user's work is going or ended less than QUIET_MS ago. */
 function yielding(now = Date.now()) {

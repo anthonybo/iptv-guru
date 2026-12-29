@@ -13,8 +13,9 @@ const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
  * Get current metrics snapshot
  * Requires authentication
  */
-router.get('/', authMiddleware, requireAuth, (req, res) => {
+router.get('/', authMiddleware, requireAuth, async (req, res) => {
   try {
+    await metricsService.syncStreams();
     const snapshot = metricsService.getSnapshot();
     res.json(snapshot);
   } catch (error) {
@@ -40,8 +41,9 @@ router.get('/stream', authMiddleware, requireAuth, (req, res) => {
   logger.debug(`[Metrics SSE] Client connected from ${req.ip}`);
 
   // Function to send metrics update
-  const sendMetrics = () => {
+  const sendMetrics = async () => {
     try {
+      await metricsService.syncStreams();
       if (!res.finished) {
         const snapshot = metricsService.getSnapshot();
         res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
@@ -111,204 +113,6 @@ router.get('/timeseries/:type', authMiddleware, requireAuth, (req, res) => {
   } catch (error) {
     logger.error(`Error getting time-series data: ${error.message}`);
     res.status(500).json({ error: 'Failed to get time-series data' });
-  }
-});
-
-/**
- * GET /api/metrics/history/bandwidth
- * Get historical bandwidth data from database
- * Query params: from, to, limit
- * Requires authentication
- */
-router.get('/history/bandwidth', authMiddleware, requireAuth, async (req, res) => {
-  try {
-    const { from, to, limit = 1000 } = req.query;
-    const db = await require('../services/iptvDatabase').connect();
-
-    let query = 'SELECT * FROM metrics_bandwidth WHERE 1=1';
-    const params = [];
-
-    if (from) {
-      query += ' AND timestamp >= ?';
-      params.push(parseInt(from));
-    }
-
-    if (to) {
-      query += ' AND timestamp <= ?';
-      params.push(parseInt(to));
-    }
-
-    query += ' ORDER BY timestamp DESC LIMIT ?';
-    params.push(parseInt(limit));
-
-    const rows = await db.all(query, params);
-    res.json({ data: rows.reverse() });
-  } catch (error) {
-    logger.error(`Error getting historical bandwidth data: ${error.message}`);
-    res.status(500).json({ error: 'Failed to get historical data' });
-  }
-});
-
-/**
- * GET /api/metrics/history/requests
- * Get historical request data from database
- * Query params: from, to, limit
- * Requires authentication
- */
-router.get('/history/requests', authMiddleware, requireAuth, async (req, res) => {
-  try {
-    const { from, to, limit = 1000 } = req.query;
-    const db = await require('../services/iptvDatabase').connect();
-
-    let query = 'SELECT * FROM metrics_requests WHERE 1=1';
-    const params = [];
-
-    if (from) {
-      query += ' AND timestamp >= ?';
-      params.push(parseInt(from));
-    }
-
-    if (to) {
-      query += ' AND timestamp <= ?';
-      params.push(parseInt(to));
-    }
-
-    query += ' ORDER BY timestamp DESC LIMIT ?';
-    params.push(parseInt(limit));
-
-    const rows = await db.all(query, params);
-    res.json({ data: rows.reverse() });
-  } catch (error) {
-    logger.error(`Error getting historical request data: ${error.message}`);
-    res.status(500).json({ error: 'Failed to get historical data' });
-  }
-});
-
-/**
- * GET /api/metrics/history/system
- * Get historical system metrics from database
- * Query params: from, to, limit
- * Requires authentication
- */
-router.get('/history/system', authMiddleware, requireAuth, async (req, res) => {
-  try {
-    const { from, to, limit = 1000 } = req.query;
-    const db = await require('../services/iptvDatabase').connect();
-
-    let query = 'SELECT * FROM metrics_system WHERE 1=1';
-    const params = [];
-
-    if (from) {
-      query += ' AND timestamp >= ?';
-      params.push(parseInt(from));
-    }
-
-    if (to) {
-      query += ' AND timestamp <= ?';
-      params.push(parseInt(to));
-    }
-
-    query += ' ORDER BY timestamp DESC LIMIT ?';
-    params.push(parseInt(limit));
-
-    const rows = await db.all(query, params);
-    res.json({ data: rows.reverse() });
-  } catch (error) {
-    logger.error(`Error getting historical system data: ${error.message}`);
-    res.status(500).json({ error: 'Failed to get historical data' });
-  }
-});
-
-/**
- * GET /api/metrics/history/streams
- * Get historical stream sessions from database
- * Query params: from, to, limit, type, userId
- * Requires authentication
- */
-router.get('/history/streams', authMiddleware, requireAuth, async (req, res) => {
-  try {
-    const { from, to, limit = 100, type, userId } = req.query;
-    const db = await require('../services/iptvDatabase').connect();
-
-    let query = 'SELECT * FROM metrics_streams WHERE 1=1';
-    const params = [];
-
-    if (from) {
-      query += ' AND start_time >= ?';
-      params.push(parseInt(from));
-    }
-
-    if (to) {
-      query += ' AND start_time <= ?';
-      params.push(parseInt(to));
-    }
-
-    if (type) {
-      query += ' AND stream_type = ?';
-      params.push(type);
-    }
-
-    if (userId) {
-      query += ' AND user_id = ?';
-      params.push(parseInt(userId));
-    }
-
-    query += ' ORDER BY start_time DESC LIMIT ?';
-    params.push(parseInt(limit));
-
-    const rows = await db.all(query, params);
-    res.json({ data: rows });
-  } catch (error) {
-    logger.error(`Error getting historical stream data: ${error.message}`);
-    res.status(500).json({ error: 'Failed to get historical data' });
-  }
-});
-
-/**
- * GET /api/metrics/stats/summary
- * Get summary statistics for a time period
- * Query params: from, to
- * Requires authentication
- */
-router.get('/stats/summary', authMiddleware, requireAuth, async (req, res) => {
-  try {
-    const { from, to } = req.query;
-    const db = await require('../services/iptvDatabase').connect();
-    const params = [];
-
-    // Stream statistics
-    let streamQuery = 'SELECT COUNT(*) as total_streams, SUM(bytes_transferred) as total_bytes, AVG(duration_seconds) as avg_duration, stream_type FROM metrics_streams WHERE 1=1';
-
-    if (from) {
-      streamQuery += ' AND start_time >= ?';
-      params.push(parseInt(from));
-    }
-
-    if (to) {
-      streamQuery += ' AND start_time <= ?';
-      params.push(parseInt(to));
-    }
-
-    streamQuery += ' GROUP BY stream_type';
-
-    const streamStats = await db.all(streamQuery, params);
-
-    // Peak bandwidth
-    const bandwidthQuery = `SELECT MAX(download_mbps) as peak_download, MAX(upload_mbps) as peak_upload, AVG(download_mbps) as avg_download FROM metrics_bandwidth WHERE 1=1${from ? ' AND timestamp >= ?' : ''}${to ? ' AND timestamp <= ?' : ''}`;
-    const bandwidthStats = await db.get(bandwidthQuery, params);
-
-    // Top channels
-    const topChannelsQuery = `SELECT channel_name, COUNT(*) as plays, SUM(bytes_transferred) as total_bytes FROM metrics_streams WHERE 1=1${from ? ' AND start_time >= ?' : ''}${to ? ' AND start_time <= ?' : ''} GROUP BY channel_name ORDER BY plays DESC LIMIT 10`;
-    const topChannels = await db.all(topChannelsQuery, params);
-
-    res.json({
-      streamStats,
-      bandwidthStats,
-      topChannels
-    });
-  } catch (error) {
-    logger.error(`Error getting summary statistics: ${error.message}`);
-    res.status(500).json({ error: 'Failed to get summary statistics' });
   }
 });
 
@@ -386,12 +190,13 @@ router.get('/sessions/active', authMiddleware, requireAuth, (req, res) => {
  * Requires authentication
  * Only available in development
  */
-router.post('/reset', authMiddleware, requireAuth, (req, res) => {
+router.post('/reset', authMiddleware, requireAuth, async (req, res) => {
   if (process.env.NODE_ENV === 'production') {
     return res.status(403).json({ error: 'Not available in production' });
   }
 
   try {
+    await metricsService.resetStreams(); // or the next sync brings them back
     metricsService.reset();
     logger.info(`[Metrics] Metrics reset by user ${req.user?.username || req.user?.email}`);
     res.json({ success: true, message: 'Metrics reset successfully' });

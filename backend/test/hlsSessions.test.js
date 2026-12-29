@@ -55,7 +55,7 @@ test.before(async () => {
     res.on('close', () => clearInterval(timer));
   });
   await new Promise((r) => { provider.listen(0, '127.0.0.1', r); });
-  stub('../middleware/authMiddleware', { authMiddleware: (req, _res, next) => { req.user = { id: 1 }; next(); } });
+  stub('../middleware/authMiddleware', { authMiddleware: (req, _res, next) => { req.user = { id: 1 }; next(); }, requireAuth: (_q, _s, next) => next() });
   stub('../routes/streamHelpers', {
     resolveChannel: async ({ sessionId }) => { await sleep(200); return { name: 'Test', url: sessionId.slice(tag.length) }; },
     resolveStreamUrl: async (c) => `http://127.0.0.1:${provider.address().port}/${c.url}`,
@@ -134,7 +134,7 @@ test('wall HLS sessions', { concurrency: true, timeout: 60000 }, async (t) => {
       fs.writeFileSync(child, `
         const R = ${JSON.stringify(path.join(__dirname, '..'))};
         const stub = (p, exports) => { const id = require.resolve(R + p); require.cache[id] = { id, filename: id, loaded: true, exports }; };
-        stub('/middleware/authMiddleware', { authMiddleware: (q, s, n) => { q.user = { id: 1 }; n(); } });
+        stub('/middleware/authMiddleware', { authMiddleware: (q, s, n) => { q.user = { id: 1 }; n(); }, requireAuth: (q, s, n) => n() });
         stub('/routes/streamHelpers', { resolveChannel: async () => ({ url: 'x' }), resolveStreamUrl: async () => 'http://127.0.0.1:${provider.address().port}/crash', buildFfmpegHttpHeaders: () => ({ userAgent: 't', extraHeaders: [] }) });
         const app = require(R + '/node_modules/express')();
         app.use('/hls', require(R + '/routes/streamHls'));

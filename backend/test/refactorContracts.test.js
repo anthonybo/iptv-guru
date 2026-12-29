@@ -117,13 +117,75 @@ const EXPORTS = {
         "isStale",
         "refreshInBackground",
         "queued"
+    ],
+    "./services/epgService": [
+        "parseEPG",
+        "loadAllExternalEPGs",
+        "loadXtreamEPG",
+        "fetchXtreamAccountInfo",
+        "loadSingleEpgSource",
+        "getEpgSummary",
+        "createTestEpgSource",
+        "searchEpg"
+    ],
+    "./services/cacheService": [
+        "isCacheValid",
+        "readCache",
+        "writeCache",
+        "writeChunkedCache",
+        "readChunkedCache",
+        "readEpgSourcesCache",
+        "loadEpgSourcesWithProgress",
+        "getChannelsCachePath",
+        "getEpgSourcesCachePath",
+        "sanitizeFilename",
+        "getCacheRemainingHours",
+        "readJsonFromFile",
+        "isValidCacheStructure"
+    ],
+    "./services/epgDatabaseService": [
+        "init",
+        "ensureProgramsPartition",
+        "dropProgramsPartition",
+        "isProgramsPartitioned",
+        "saveSource",
+        "saveChannel",
+        "saveProgram",
+        "saveChannels",
+        "savePrograms",
+        "getSources",
+        "getChannelsBySourceId",
+        "getAllChannels",
+        "getChannelById",
+        "getProgramsByChannelId",
+        "getChannelCount",
+        "getProgramCount",
+        "searchChannels",
+        "getStats",
+        "truncateAllEpgData",
+        "clearSourceData",
+        "clearAllData",
+        "optimizeForBulkLoad",
+        "restoreAfterBulkLoad",
+        "dropIndexes",
+        "recreateIndexes",
+        "updateSourceStats",
+        "getChannelIdsBySource"
+    ],
+    "./services/xmltvParser": [
+        "parseSinglePass",
+        "parseSinglePassStreaming",
+        "parseXMLTVTimestamp"
+    ],
+    "./utils/epgStreamParser": [
+        "parseEpgStream",
+        "downloadAndParseEpg"
     ]
 };
 
 const ROUTES = {
     "./routes/load": [
         "POST /",
-        "GET /debug-progress/:sessionId",
         "GET /channels/:sessionId"
     ],
     "./routes/iptvSources": [
@@ -165,6 +227,27 @@ const ROUTES = {
         "GET /series/:id/episodes",
         "POST /movies/:id/enrich",
         "POST /series/:id/enrich"
+    ],
+    "./routes/epg": [
+        "USE authMiddleware",
+        "POST /init",
+        "GET /search",
+        "GET /debug/stats",
+        "POST /parse",
+        "GET /matched-channels",
+        "GET /matched-channels-with-programs",
+        "PUT /matched-channels/:channelId",
+        "DELETE /matched-channels/:matchId",
+        "PUT /matched-channels/:matchId/dummy-epg",
+        "GET /channel-programs/:channelId",
+        "POST /matched-channels/batch-update-category",
+        "GET /:sessionId/categories",
+        "GET /:sessionId/search",
+        "GET /published-channels-with-programs",
+        "GET /:sessionId",
+        "GET /:sessionId/sources",
+        "POST /:sessionId/match",
+        "DELETE /:sessionId/match/:iptvChannelId"
     ]
 };
 

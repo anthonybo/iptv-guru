@@ -73,37 +73,7 @@ module.exports = function setupMiddleware(app) {
     next();
   });
 
-  // Add metrics tracking middleware
-  const metricsService = require('../../services/metricsService');
-  app.use((req, res, next) => {
-    // Track request metrics
-    const originalSend = res.send;
-    const originalJson = res.json;
-    const originalEnd = res.end;
-
-    const trackRequest = () => {
-      const success = res.statusCode < 400;
-      const endpoint = req.route ? req.route.path : req.path;
-      metricsService.trackRequest(endpoint, success);
-    };
-
-    res.send = function(...args) {
-      trackRequest();
-      return originalSend.apply(this, args);
-    };
-
-    res.json = function(...args) {
-      trackRequest();
-      return originalJson.apply(this, args);
-    };
-
-    res.end = function(...args) {
-      trackRequest();
-      return originalEnd.apply(this, args);
-    };
-
-    next();
-  });
+  require('./countRequests')(app);
 
   // Set up global error handling middleware
   app.use((req, res, next) => {

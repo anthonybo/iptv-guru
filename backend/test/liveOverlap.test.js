@@ -45,7 +45,7 @@ test('what a reconnect sends again is not played again', { timeout: 60000 }, asy
   });
   await new Promise((r) => { provider.listen(0, '127.0.0.1', r); });
 
-  stub('../middleware/authMiddleware', { authMiddleware: (req, _res, next) => { req.user = { id: 1 }; next(); } });
+  stub('../middleware/authMiddleware', { authMiddleware: (req, _res, next) => { req.user = { id: 1 }; next(); }, requireAuth: (_q, _s, next) => next() });
   stub('../routes/streamHelpers', {
     resolveChannel: async () => ({ name: 'Test', url: 'x' }),
     resolveStreamUrl: async () => `http://127.0.0.1:${provider.address().port}/live.ts`,
