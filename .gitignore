@@ -32,7 +32,6 @@ logs
 backend/*.log
 backend/logs/
 backend/logs/*.log
-backend/epg_parser.log
 
 # Runtime data
 uploads/
@@ -88,3 +87,6 @@ backend/data/backups/
 # Design mocks and review screenshots: built from real account data
 .impeccable/mocks/
 .impeccable/review/
+
+# Which processes npm start keeps running (scripts/keepAlive.js)
+backend/data/running/

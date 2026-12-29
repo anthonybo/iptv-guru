@@ -81,16 +81,28 @@ Everything works without these. Add them to `backend/.env`.
 
 ```mermaid
 flowchart LR
-  A[Your accounts<br>Xtream · Stalker · M3U] --> B[Backend<br>Express :5001]
-  E[Guide sources<br>XMLTV] --> B
-  S[Live scores] --> B
-  B <--> D[(PostgreSQL)]
-  B -->|ffmpeg: HLS / MPEG-TS| F[Web app<br>React :3000]
-  B -->|Xtream API| P[Other players, Fire TV]
+  A[Your accounts<br>Xtream · Stalker · M3U] --> V[Streams<br>:5001]
+  V -->|ffmpeg: HLS / MPEG-TS| F[Web app<br>React :3000]
+  V -->|Xtream API| P[Other players, Fire TV]
+  V <-->|everything but video| M[Main server<br>Express, this machine only]
+  A --> M
+  E[Guide sources<br>XMLTV] --> M
+  S[Live scores] --> M
+  M <--> D[(PostgreSQL)]
+  J[Background jobs<br>stream tests, counts, titles] <--> D
 ```
+
+`npm start` runs these as separate processes, so restarting the main server or running heavy jobs
+doesn't interrupt what anyone is watching. Other computers on your network open
+`http://<this machine>:3000`.
+
+After changing streaming code run `npm run restart:streams --prefix backend`; after changing a
+background job, `npm run restart:jobs --prefix backend`. The main server restarts by itself.
+`npm run dev --prefix backend` runs all three as one process.
 
 | Path | What's there |
 |---|---|
+| `backend/streamServer.js`, `backend/server.js`, `backend/jobsWorker.js` | The three processes |
 | `backend/routes`, `backend/services` | API, streaming, matching, ranking |
 | `backend/workers` | Background guide sync |
 | `backend/schema.sql`, `backend/migrations` | Tables for a new install; changes for an existing one |
@@ -105,6 +117,8 @@ npm test --prefix frontend
 npm run test:db:setup --prefix backend   # once: creates iptvguru_test
 npm test --prefix backend
 ```
+
+Every push runs them, and checks that no source file is over 700 lines.
 
 ## Good to know
 

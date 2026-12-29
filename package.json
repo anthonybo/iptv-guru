@@ -2,7 +2,7 @@
   "name": "iptvguru",
   "private": true,
   "scripts": {
-    "start": "concurrently --names backend,frontend --prefix-colors blue,magenta \"npm run start:backend\" \"npm run start:frontend\"",
+    "start": "concurrently --names streams,main,jobs,frontend --prefix-colors green,blue,yellow,magenta \"npm run start:streams --prefix backend\" \"npm run start:main --prefix backend\" \"npm run start:jobs --prefix backend\" \"npm run start:frontend\"",
     "start:frontend": "npm start --prefix frontend",
     "start:backend": "npm start --prefix backend",
     "x-login": "npm run x-login --prefix backend"

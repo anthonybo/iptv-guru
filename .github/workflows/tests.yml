@@ -1,0 +1,58 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: { run: { working-directory: backend } }
+    services:
+      postgres:
+        image: postgres:15
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: ci, POSTGRES_DB: iptvguru_test }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ci
+      POSTGRES_DB: iptvguru_test
+      JWT_SECRET: ci-only
+      SESSION_SECRET: ci-only
+      PGPASSWORD: ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: psql -h localhost -U postgres -d iptvguru_test -v ON_ERROR_STOP=1 -q -f schema.sql
+      - run: npm test
+      - name: No source file over 700 lines
+        working-directory: .
+        run: |
+          big=$(git ls-files -z '*.js' '*.jsx' '*.py' | xargs -0 wc -l | awk '$1 > 700 && $2 != "total"')
+          if [ -n "$big" ]; then echo "$big"; exit 1; fi
+      - name: No link to a folder of one machine
+        working-directory: .
+        run: |
+          if git ls-files | while read -r f; do [ -L "$f" ] && readlink "$f"; done | grep '^/'; then exit 1; fi
