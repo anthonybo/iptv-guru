@@ -368,7 +368,10 @@ async function testChannel(testChannel, { sourceId = null, exec = execFileAsync 
         const rawMsg = streamError.message || String(streamError);
         const stderrText = streamError.stderr || '';
         // Drop the "Command failed: <argv>" preamble before matching.
-        const errorMsg = `${stderrText} ${rawMsg.replace(/^Command failed:[^\n]*/i, '')}`.trim();
+        // Addresses and "[http @ 0x…]" labels go too: a port, login or channel number with
+        // 404 or 444 in it is not an HTTP status.
+        const errorMsg = `${stderrText} ${rawMsg.replace(/^Command failed:[^\n]*/i, '')}`
+            .replace(/\w+:\/\/\S+/g, '').replace(/\[[^\]\n]*\]/g, '').trim();
         // ffprobe starts its line with the stream URL, which holds the account's
         // username and password: keep only what went wrong.
         result.error = (stderrText.split('\n')[0] || rawMsg.split('\n')[0] || '').replace(/^\w+:\/\/\S*?: /, '').substring(0, 200);
@@ -383,16 +386,16 @@ async function testChannel(testChannel, { sourceId = null, exec = execFileAsync 
             throw toolingErr;
         }
 
-        if (errorMsg.includes('401') || errorMsg.includes('Unauthorized')) {
+        if (/\b401\b/.test(errorMsg) || errorMsg.includes('Unauthorized')) {
             result.errorType = 'auth';
             result.error = 'HTTP 401 Unauthorized';
-        } else if (errorMsg.includes('403') || errorMsg.includes('Forbidden')) {
+        } else if (/\b403\b/.test(errorMsg) || errorMsg.includes('Forbidden')) {
             result.errorType = 'auth';
             result.error = 'HTTP 403 Forbidden';
-        } else if (errorMsg.includes('404') || errorMsg.includes('Not Found')) {
+        } else if (/\b404\b/.test(errorMsg) || errorMsg.includes('Not Found')) {
             result.errorType = 'notFound';
             result.error = 'HTTP 404 Not Found';
-        } else if (errorMsg.includes('444') || errorMsg.includes('not one of 40{0,1,3,4}')) {
+        } else if (/\b444\b/.test(errorMsg) || errorMsg.includes('not one of 40{0,1,3,4}')) {
             // nginx 444 = connection closed with no response. IPTV
             // providers use it to reject stream requests they don't
             // like (IP not whitelisted / anti-leech / geo-block) even
@@ -405,7 +408,7 @@ async function testChannel(testChannel, { sourceId = null, exec = execFileAsync 
             result.errorType = 'blocked';
             // ffprobe names only 400/401/403/404; any other 4xx (456, 458…) comes as
             // "not one of 40{0,1,3,4}", with the real code, if at all, on its "HTTP error" line.
-            const code = errorMsg.includes('444') ? '444' : (/HTTP error (\d{3})/.exec(errorMsg) || [])[1] || '4xx';
+            const code = /\b444\b/.test(errorMsg) ? '444' : (/HTTP error (\d{3})/.exec(errorMsg) || [])[1] || '4xx';
             result.error = `Provider rejected stream (HTTP ${code} — IP block / anti-leech)`;
         } else if (streamError.killed || errorMsg.includes('timed out') || errorMsg.includes('ETIMEDOUT')) {
             // streamError.killed is the authoritative signal: execFile

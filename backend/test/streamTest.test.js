@@ -39,6 +39,16 @@ test("other failures keep ffprobe's reason without the URL, which holds the user
   assert.ok(!r.error.includes('s3cret'));
 });
 
+test('digits in the address or in ffprobe\'s own labels are not an HTTP status', async () => {
+  for (const n of ['401', '403', '404', '444']) {
+    const stderr = `[http @ 0x7f${n}0] Stream ends prematurely\nhttp://srv.tv:3${n}/live/al${n}/s-${n}/${n}.ts: Input/output error\n`;
+    const r = await testChannel(channel, { exec: failing(stderr) });
+    assert.strictEqual(r.errorType, 'other', n);
+  }
+  const real = await testChannel(channel, { exec: failing('[http @ 0x1] HTTP error 404 Not Found\nhttp://srv.tv:3444/live/a/b/1.ts: Server returned 404 Not Found\n') });
+  assert.strictEqual(real.error, 'HTTP 404 Not Found');
+});
+
 test('403 is auth, and a killed ffprobe is a timeout', async () => {
   assert.strictEqual((await testChannel(channel, { exec: failing('Server returned 403 Forbidden (access denied)\n') })).error, 'HTTP 403 Forbidden');
   const t = await testChannel(channel, { exec: failing('', { killed: true, signal: 'SIGTERM' }) });
