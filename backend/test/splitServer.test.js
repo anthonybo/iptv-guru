@@ -26,6 +26,7 @@ let provider, child, port, mainPort, main, base, token;
 const seen = [];
 const startMain = () => new Promise((resolve) => {
   main = http.createServer((req, res) => {
+    req.setEncoding('utf8'); // a letter of two bytes can arrive in two pieces
     const entry = { method: req.method, url: req.url, headers: req.headers, body: '', closed: false };
     seen.push(entry);
     res.on('close', () => { entry.closed = true; });

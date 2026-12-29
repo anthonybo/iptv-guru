@@ -62,7 +62,8 @@ npm start
 Open <http://localhost:3000>, register, and add an account under **My IPTVs**.
 
 - Generate each secret with `openssl rand -hex 32`. Don't keep the example values.
-- Using your own PostgreSQL: create the database, then `psql -d iptvguru -f backend/schema.sql`.
+- Using your own PostgreSQL: `createdb -T template0 --lc-collate=C iptvguru`, then
+  `psql -d iptvguru -f backend/schema.sql`. With another sort order, some channels are missing from lists.
 - A few free guide sources are included. Add your own in the app under **EPG Sources**, or edit
   `backend/config/epg_sources.json` ([format](backend/config/README.md)).
 
