@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { copyToClipboard } from '../../utils/copyToClipboard';
 
 // ─── Edit-panel sub-components ─────────────────────────────────────
 
@@ -19,13 +20,9 @@ export const FormatExampleCard = ({ label, sample, tone = 'cyan' }) => {
   const t = TONES[tone] || TONES.cyan;
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(sample);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
-    } catch {
-      /* ignore */
-    }
+    if (!(await copyToClipboard(sample))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
   };
 
   return (

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import iptvSourcesService from '../services/iptvSourcesService';
+import { copyToClipboard } from '../utils/copyToClipboard';
 
 /**
  * "Decode" in the Add IPTV Source window, apart from its tabs. Account lists get
@@ -39,11 +40,9 @@ export default function DecodeTool({ onSendToBulk, onClose, sendBlocked = null }
   };
 
   const copy = async (text, id) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(id);
-      setTimeout(() => setCopied(null), 1500);
-    } catch (_err) { /* clipboard blocked: nothing to do */ }
+    if (!(await copyToClipboard(text))) return;
+    setCopied(id);
+    setTimeout(() => setCopied(null), 1500);
   };
 
   const actions = (text, id) => (

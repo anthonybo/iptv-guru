@@ -1,11 +1,15 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import apiClient from './utils/apiClient';
-import IPTVPlayer from './IPTVPlayer';
-import VideoQualityBadge from './components/VideoQualityBadge';
-import { addToMultiview, getMultiviewStreams } from './utils/multiviewManager';
+import { addToMultiview } from './utils/multiviewManager';
 import { showToast } from './components/Toast';
 import LiveScoresTicker from './components/LiveScoresTicker';
 import EventCard from './components/EventCard';
+import useAutoTest from './components/LiveEvents/useAutoTest';
+import useMultiviewStreams from './components/LiveEvents/useMultiviewStreams';
+import useLiveScores from './components/LiveEvents/useLiveScores';
+import EventFilters from './components/LiveEvents/EventFilters';
+import ChannelsPanel from './components/LiveEvents/ChannelsPanel';
+import CornerPlayer from './components/LiveEvents/CornerPlayer';
 
 /**
  * LiveEventsView - Displays all live sports events for today
@@ -21,21 +25,13 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
   const [matchingChannels, setMatchingChannels] = useState([]);
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [showSidePanel, setShowSidePanel] = useState(false);
-  const [pipChannel, setPipChannel] = useState(null);
-  const [showPipPlayer, setShowPipPlayer] = useState(false);
-  const [pipVideoQuality, setPipVideoQuality] = useState(null);
-  const [autoTesting, setAutoTesting] = useState(false);
-  const [currentTestIndex, setCurrentTestIndex] = useState(0);
-  const autoTestTimerRef = React.useRef(null);
-  const autoTestingRef = React.useRef(false);
-  const currentTestIndexRef = React.useRef(0);
-  const matchingChannelsRef = React.useRef([]);
-  const isAdvancingRef = React.useRef(false);
   const [selectedSports, setSelectedSports] = useState(new Set());
   const [selectedLeagues, setSelectedLeagues] = useState(new Set());
-  const [multiviewUpdateTrigger, setMultiviewUpdateTrigger] = useState(0);
-  const [multiviewStreams, setMultiviewStreams] = useState([]);
-  const [liveScores, setLiveScores] = useState({}); // Map of event_id -> score data
+  const {
+    pipChannel, showPipPlayer, pipVideoQuality, setPipVideoQuality, autoTesting, currentTestIndex,
+    autoTestTimerRef, matchingChannelsRef, handlePlayPip, handleClosePip, handleAutoTest,
+    handleNextChannel, handleStopAutoTest, handleStreamPlaying, handleStreamError
+  } = useAutoTest({ selectedEvent, matchingChannels });
 
   // Get unique sports and leagues with counts
   const getAvailableSports = () => {
@@ -180,169 +176,6 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
     }
   };
 
-  const handlePlayPip = (channel) => {
-    console.log('Play PiP:', channel);
-    setPipChannel({
-      id: channel.id,
-      name: channel.name,
-      logo: channel.logo,
-      url: channel.url,
-      sourceId: channel.source_id,
-      sourceType: channel.source_type,
-      sourceUrl: channel.source_url,
-      sourceUsername: channel.source_username,
-      sourcePassword: channel.source_password,
-      sourceMac: channel.source_mac,
-      sourceName: channel.source_name,
-      // Include ESPN event data for reliable matching
-      espnEventId: selectedEvent?.event_id,
-      espnEventName: selectedEvent?.event_name
-    });
-    setPipVideoQuality(null); // Reset quality when changing channels
-    setShowPipPlayer(true);
-  };
-
-  const handleClosePip = () => {
-    if (autoTestTimerRef.current) {
-      clearTimeout(autoTestTimerRef.current);
-      autoTestTimerRef.current = null;
-    }
-    setShowPipPlayer(false);
-    setPipChannel(null);
-    setPipVideoQuality(null); // Reset quality
-    setAutoTesting(false);
-    autoTestingRef.current = false;
-    isAdvancingRef.current = false;
-  };
-
-  const handleAutoTest = (startingChannel = null) => {
-    if (matchingChannels.length === 0) return;
-
-    setAutoTesting(true);
-    autoTestingRef.current = true;
-    matchingChannelsRef.current = matchingChannels;
-    setShowPipPlayer(true);
-
-    // Find starting index
-    let startIndex = 0;
-    if (startingChannel) {
-      startIndex = matchingChannels.findIndex(
-        ch => ch.id === startingChannel.id && ch.source_id === startingChannel.source_id
-      );
-      if (startIndex === -1) startIndex = 0;
-      console.log(`[Auto-Test] Starting from channel ${startIndex + 1}: ${startingChannel.name}`);
-    } else {
-      console.log('[Auto-Test] Starting from first channel');
-    }
-
-    setCurrentTestIndex(startIndex);
-    currentTestIndexRef.current = startIndex;
-
-    // Start with selected channel
-    const firstChannel = matchingChannels[startIndex];
-    setPipChannel({
-      id: firstChannel.id,
-      name: firstChannel.name,
-      logo: firstChannel.logo,
-      url: firstChannel.url,
-      sourceId: firstChannel.source_id,
-      sourceType: firstChannel.source_type,
-      sourceUrl: firstChannel.source_url,
-      sourceUsername: firstChannel.source_username,
-      sourcePassword: firstChannel.source_password,
-      sourceMac: firstChannel.source_mac,
-      sourceName: firstChannel.source_name,
-      // Include ESPN event data for reliable matching
-      espnEventId: selectedEvent?.event_id,
-      espnEventName: selectedEvent?.event_name
-    });
-    setPipVideoQuality(null); // Reset quality when starting auto-test
-
-    // Set reasonable timeout (15 seconds) for auto-test mode
-    // Streams should start playing within a few seconds if they're working
-    // This timeout is a fallback for streams that hang without errors
-    autoTestTimerRef.current = setTimeout(() => {
-      console.log('[Auto-Test] Timeout reached (15s), moving to next channel...');
-      handleNextChannel();
-    }, 15000);
-  };
-
-  const handleNextChannel = () => {
-    // Prevent multiple simultaneous calls
-    if (isAdvancingRef.current) {
-      console.log('[Auto-Test] Already advancing, ignoring duplicate call');
-      return;
-    }
-
-    isAdvancingRef.current = true;
-
-    // Clear existing timer
-    if (autoTestTimerRef.current) {
-      clearTimeout(autoTestTimerRef.current);
-      autoTestTimerRef.current = null;
-    }
-
-    // Use refs to get current values
-    const channels = matchingChannelsRef.current;
-    const currentIndex = currentTestIndexRef.current;
-
-    console.log(`[Auto-Test] Current index: ${currentIndex}, Total channels: ${channels.length}`);
-
-    if (!autoTestingRef.current || currentIndex >= channels.length - 1) {
-      console.log('[Auto-Test] Stopping - reached end of channels or auto-test was stopped');
-      setAutoTesting(false);
-      autoTestingRef.current = false;
-      isAdvancingRef.current = false;
-      return;
-    }
-
-    const nextIndex = currentIndex + 1;
-    currentTestIndexRef.current = nextIndex;
-    setCurrentTestIndex(nextIndex);
-
-    console.log(`[Auto-Test] Moving to channel ${nextIndex + 1} of ${channels.length}`);
-
-    const nextChannel = channels[nextIndex];
-    setPipChannel({
-      id: nextChannel.id,
-      name: nextChannel.name,
-      logo: nextChannel.logo,
-      url: nextChannel.url,
-      sourceId: nextChannel.source_id,
-      sourceType: nextChannel.source_type,
-      sourceUrl: nextChannel.source_url,
-      sourceUsername: nextChannel.source_username,
-      sourcePassword: nextChannel.source_password,
-      sourceMac: nextChannel.source_mac,
-      sourceName: nextChannel.source_name,
-      // Include ESPN event data for reliable matching
-      espnEventId: selectedEvent?.event_id,
-      espnEventName: selectedEvent?.event_name
-    });
-    setPipVideoQuality(null); // Reset quality when advancing to next channel
-
-    // Reset advancing flag after a short delay
-    setTimeout(() => {
-      isAdvancingRef.current = false;
-    }, 500);
-
-    // Set reasonable timeout (15 seconds) - only advances on error or timeout
-    autoTestTimerRef.current = setTimeout(() => {
-      console.log('[Auto-Test] Timeout reached (15s), moving to next channel...');
-      handleNextChannel();
-    }, 15000);
-  };
-
-  const handleStopAutoTest = () => {
-    if (autoTestTimerRef.current) {
-      clearTimeout(autoTestTimerRef.current);
-      autoTestTimerRef.current = null;
-    }
-    setAutoTesting(false);
-    autoTestingRef.current = false;
-    isAdvancingRef.current = false;
-  };
-
   const handleAddToMultiview = async () => {
     if (!pipChannel) return;
 
@@ -356,41 +189,6 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
     }
   };
 
-  // Check if ANY stream from the same source is in multiview
-  const isInMultiview = React.useMemo(() => {
-    if (!pipChannel) return false;
-    // Check if any stream from the same source (by sourceId) is in multiview
-    return multiviewStreams.some(
-      stream => stream.sourceId === pipChannel.sourceId
-    );
-  }, [pipChannel, multiviewStreams]);
-
-  // Callback when stream successfully starts playing - stop auto-test
-  const handleStreamPlaying = React.useCallback(() => {
-    if (!autoTestingRef.current) return;
-
-    console.log('[Auto-Test] ✓ Working stream found! Stopping auto-test.');
-
-    // Clear the timeout - we found a working stream!
-    if (autoTestTimerRef.current) {
-      clearTimeout(autoTestTimerRef.current);
-      autoTestTimerRef.current = null;
-    }
-
-    // Stop auto-testing but keep the stream playing
-    setAutoTesting(false);
-    autoTestingRef.current = false;
-    isAdvancingRef.current = false;
-  }, []);
-
-  // Callback when stream fails - advance to next channel
-  const handleStreamError = React.useCallback(() => {
-    if (!autoTestingRef.current || isAdvancingRef.current) return;
-
-    console.log('[Auto-Test] Stream error, moving to next channel...');
-    handleNextChannel();
-  }, []);
-
   useEffect(() => {
     fetchLiveEvents();
 
@@ -402,78 +200,18 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
     };
   }, []);
 
-  // Load multiview streams on mount and when updated
-  useEffect(() => {
-    let ignore = false;
+  // After the effect above, so the events are still asked for first.
+  const { multiviewStreams } = useMultiviewStreams();
+  const { liveScores } = useLiveScores();
 
-    const loadMultiviewStreams = async () => {
-      try {
-        const streams = await getMultiviewStreams();
-        if (!ignore) {
-          setMultiviewStreams(streams);
-        }
-      } catch (error) {
-        if (!ignore) {
-          console.error('Failed to load multiview streams:', error);
-          // Fail silently for multiview status (non-critical feature)
-          setMultiviewStreams([]);
-        }
-      }
-    };
-
-    loadMultiviewStreams();
-
-    return () => {
-      ignore = true;
-    };
-  }, [multiviewUpdateTrigger]);
-
-  // Listen for multiview updates to refresh badge colors
-  useEffect(() => {
-    const handleMultiviewUpdate = () => {
-      setMultiviewUpdateTrigger(prev => prev + 1);
-    };
-
-    window.addEventListener('multiviewUpdate', handleMultiviewUpdate);
-
-    return () => {
-      window.removeEventListener('multiviewUpdate', handleMultiviewUpdate);
-      window.removeEventListener('storage', handleMultiviewUpdate);
-    };
-  }, []);
-
-  // Fetch live scores on mount only (ticker handles polling)
-  useEffect(() => {
-    let ignore = false;
-
-    const fetchLiveScores = async () => {
-      try {
-        const response = await apiClient.get('/live-scores/all');
-        if (!ignore && response.data.success && response.data.scores) {
-          const scoresMap = {};
-          response.data.scores.forEach(score => {
-            scoresMap[score.event_id] = score;
-          });
-          setLiveScores(scoresMap);
-        }
-      } catch (err) {
-        if (!ignore) {
-          console.error('Error fetching live scores:', err);
-        }
-      }
-    };
-
-    fetchLiveScores();
-
-    return () => {
-      ignore = true;
-    };
-  }, []);
-
-  // Check if event has any channels in multiview - memoized for stable reference
-  const isEventInMultiview = useCallback((eventId) => {
-    return multiviewStreams.some(stream => stream.espnEventId === eventId);
-  }, [multiviewStreams]);
+  // Check if ANY stream from the same source is in multiview
+  const isInMultiview = React.useMemo(() => {
+    if (!pipChannel) return false;
+    // Check if any stream from the same source (by sourceId) is in multiview
+    return multiviewStreams.some(
+      stream => stream.sourceId === pipChannel.sourceId
+    );
+  }, [pipChannel, multiviewStreams]);
 
   // Create a Set of multiview event IDs for O(1) lookup
   const multiviewEventIds = useMemo(() => {
@@ -533,61 +271,15 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
 
       {/* Filters */}
       {(liveEvents.length > 0 || upcomingEvents.length > 0) && (
-        <div className="space-y-4">
-          {/* Sport Filters */}
-          {getAvailableSports().length > 1 && (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-medium text-slate-400">Filter by Sport</h4>
-                {(selectedSports.size > 0 || selectedLeagues.size > 0) && (
-                  <button
-                    onClick={clearAllFilters}
-                    className="text-xs text-blue-400 hover:text-blue-300"
-                  >
-                    Clear all
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {getAvailableSports().map(({ sport, count }) => (
-                  <button
-                    key={sport}
-                    onClick={() => toggleSportFilter(sport)}
-                    className={`rounded-full px-3 py-1.5 text-sm font-medium transition-all ${
-                      selectedSports.has(sport)
-                        ? 'bg-blue-500/20 text-blue-300 ring-2 ring-blue-500/50'
-                        : 'bg-slate-800/50 text-slate-400 hover:bg-slate-800'
-                    }`}
-                  >
-                    {sport} ({count})
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* League Filters */}
-          {getAvailableLeagues().length > 1 && (
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium text-slate-400">Filter by League</h4>
-              <div className="flex flex-wrap gap-2">
-                {getAvailableLeagues().map(({ league, count }) => (
-                  <button
-                    key={league}
-                    onClick={() => toggleLeagueFilter(league)}
-                    className={`rounded-full px-3 py-1.5 text-sm font-medium transition-all ${
-                      selectedLeagues.has(league)
-                        ? 'bg-emerald-500/20 text-emerald-300 ring-2 ring-emerald-500/50'
-                        : 'bg-slate-800/50 text-slate-400 hover:bg-slate-800'
-                    }`}
-                  >
-                    {league} ({count})
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <EventFilters
+            getAvailableSports={getAvailableSports}
+            selectedSports={selectedSports}
+            selectedLeagues={selectedLeagues}
+            clearAllFilters={clearAllFilters}
+            toggleSportFilter={toggleSportFilter}
+            getAvailableLeagues={getAvailableLeagues}
+            toggleLeagueFilter={toggleLeagueFilter}
+        />
       )}
 
       {/* Currently Live Events */}
@@ -669,275 +361,38 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
 
       {/* Side Panel for Matching Channels */}
       {showSidePanel && (
-        <>
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 bg-black/50 z-40"
-            onClick={handleCloseSidePanel}
-          />
-
-          {/* Side Panel */}
-          <div className="fixed right-0 top-0 bottom-0 w-full sm:w-[700px] bg-slate-900 border-l border-slate-800 shadow-2xl z-50 flex flex-col">
-            {/* Header */}
-            <div className="flex items-center justify-between border-b border-slate-800 p-4">
-              <div className="flex-1">
-                <h3 className="text-lg font-semibold text-slate-100">
-                  Available Channels
-                  {matchingChannels.length > 0 && (
-                    <span className="ml-2 rounded-full bg-slate-800 px-2.5 py-0.5 text-sm font-medium text-slate-300">
-                      {matchingChannels.length}
-                    </span>
-                  )}
-                </h3>
-                {selectedEvent && (
-                  <p className="mt-1 text-sm text-slate-400 line-clamp-2">
-                    {selectedEvent.event_name}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center gap-2 ml-2">
-                {matchingChannels.length > 0 && (
-                  <button
-                    onClick={handleAutoTest}
-                    disabled={autoTesting}
-                    className="rounded-lg p-2 text-purple-400 transition-colors hover:bg-purple-500/20 disabled:opacity-50"
-                    title={autoTesting ? 'Auto-Testing...' : 'Auto-Test All Channels'}
-                  >
-                    <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <circle cx="12" cy="12" r="10" />
-                      <path d="M10 8l6 4-6 4V8z" />
-                    </svg>
-                  </button>
-                )}
-                <button
-                  onClick={handleCloseSidePanel}
-                  className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
-                  title="Close"
-                >
-                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            {/* Content */}
-            <div className="flex-1 overflow-y-auto p-4">
-              {loadingChannels ? (
-                <div className="flex items-center justify-center py-12">
-                  <div className="text-center">
-                    <div className="mb-4 inline-block h-8 w-8 animate-spin rounded-full border-4 border-blue-500 border-r-transparent"></div>
-                    <p className="text-slate-400">Searching for channels...</p>
-                  </div>
-                </div>
-              ) : matchingChannels.length === 0 ? (
-                <div className="rounded-xl border border-slate-800/70 bg-slate-950/40 p-8 text-center">
-                  <svg className="mx-auto mb-3 h-12 w-12 text-slate-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <circle cx="12" cy="12" r="10" />
-                    <path d="M16 16s-1.5-2-4-2-4 2-4 2M9 9h.01M15 9h.01" />
-                  </svg>
-                  <p className="text-slate-400">No matching channels found</p>
-                  <p className="mt-2 text-xs text-slate-500">
-                    Try adding more IPTV sources or check your channel names
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {matchingChannels.map((channel, index) => (
-                    <div
-                      key={`${channel.source_id}_${channel.id}_${index}`}
-                      className={`rounded-xl border p-3 transition-all ${
-                        pipChannel?.id === channel.id && pipChannel?.sourceId === channel.source_id
-                          ? 'border-purple-500 bg-purple-500/10 ring-2 ring-purple-500/20'
-                          : 'border-slate-800/70 bg-slate-950/40'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        {channel.logo ? (
-                          <img
-                            src={channel.logo}
-                            alt={channel.name}
-                            className="h-10 w-10 rounded-lg object-cover"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        ) : (
-                          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-800">
-                            <svg className="h-5 w-5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <rect x="2" y="3" width="20" height="14" rx="2" />
-                              <line x1="8" y1="21" x2="16" y2="21" />
-                              <line x1="12" y1="17" x2="12" y2="21" />
-                            </svg>
-                          </div>
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-medium text-slate-200 break-words">
-                              {channel.name}
-                            </p>
-                            {channel.source_name && (
-                              <span
-                                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 border text-[10px] font-semibold flex-shrink-0 ${
-                                  multiviewStreams.some(stream => stream.sourceId === channel.source_id)
-                                    ? 'bg-red-500/20 text-red-200 border-red-500/40'
-                                    : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
-                                }`}
-                                title={`IPTV Source: ${channel.source_name}${
-                                  multiviewStreams.some(stream => stream.sourceId === channel.source_id)
-                                    ? ' (Active in Multi-View)'
-                                    : ''
-                                }`}
-                              >
-                                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                                </svg>
-                                <span className="truncate max-w-[80px]">{channel.source_name}</span>
-                              </span>
-                            )}
-                          </div>
-                          {channel.category && (
-                            <p className="text-xs text-slate-500 break-words">
-                              {channel.category}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {/* Auto-test from here */}
-                          <button
-                            onClick={() => handleAutoTest(channel)}
-                            disabled={autoTesting}
-                            className={`rounded-lg p-2 transition-colors ${
-                              autoTesting
-                                ? 'text-slate-600 cursor-not-allowed'
-                                : 'text-slate-400 hover:bg-slate-800 hover:text-purple-400'
-                            }`}
-                            title={autoTesting ? 'Auto-test in progress' : 'Auto-test from here'}
-                          >
-                            <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-                            </svg>
-                          </button>
-
-                          <button
-                            onClick={() => handlePlayPip(channel)}
-                            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-purple-400"
-                            title="Play in Picture-in-Picture"
-                          >
-                            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <rect x="2" y="3" width="20" height="14" rx="2" />
-                              <rect x="13" y="12" width="7" height="6" rx="1" />
-                            </svg>
-                          </button>
-                          <button
-                            onClick={() => handlePlayChannel(channel)}
-                            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-blue-400"
-                            title="Open in Full Player"
-                          >
-                            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <circle cx="12" cy="12" r="10" />
-                              <polygon points="10 8 16 12 10 16 10 8" />
-                            </svg>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </>
+        <ChannelsPanel
+            handleCloseSidePanel={handleCloseSidePanel}
+            matchingChannels={matchingChannels}
+            selectedEvent={selectedEvent}
+            handleAutoTest={handleAutoTest}
+            autoTesting={autoTesting}
+            loadingChannels={loadingChannels}
+            pipChannel={pipChannel}
+            multiviewStreams={multiviewStreams}
+            handlePlayPip={handlePlayPip}
+            handlePlayChannel={handlePlayChannel}
+        />
       )}
 
       {/* PiP Player */}
       {showPipPlayer && pipChannel && (
-        <div className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-4 z-50 w-[calc(100%-2rem)] sm:w-[500px] md:bottom-4 rounded-xl border border-slate-800 bg-slate-900 shadow-2xl overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-950 px-3 py-2">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="truncate text-sm font-medium text-slate-200">
-                  {pipChannel.name}
-                </p>
-                {pipChannel.sourceName && (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 border text-[10px] font-semibold flex-shrink-0 ${
-                      isInMultiview
-                        ? 'bg-red-500/20 text-red-200 border-red-500/40'
-                        : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
-                    }`}
-                    title={`IPTV Source: ${pipChannel.sourceName}${isInMultiview ? ' (Active in Multi-View)' : ''}`}
-                  >
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                    </svg>
-                    <span className="truncate max-w-[80px]">{pipChannel.sourceName}</span>
-                  </span>
-                )}
-                <VideoQualityBadge quality={pipVideoQuality} size="sm" />
-              </div>
-              {autoTesting && (
-                <p className="text-xs text-purple-400">
-                  Testing {currentTestIndex + 1} of {matchingChannels.length}
-                </p>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              {autoTesting && (
-                <>
-                  <button
-                    onClick={handleNextChannel}
-                    className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
-                    title="Skip to next channel"
-                  >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <polygon points="5 4 15 12 5 20 5 4" />
-                      <line x1="19" y1="5" x2="19" y2="19" />
-                    </svg>
-                  </button>
-                  <button
-                    onClick={handleStopAutoTest}
-                    className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-red-400"
-                    title="Stop auto-testing"
-                  >
-                    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <rect x="6" y="6" width="12" height="12" />
-                    </svg>
-                  </button>
-                </>
-              )}
-              <button
-                onClick={handleAddToMultiview}
-                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-purple-400"
-                title="Add to Multi-View"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <line x1="12" y1="5" x2="12" y2="19"></line>
-                  <line x1="5" y1="12" x2="19" y2="12"></line>
-                </svg>
-              </button>
-              <button
-                onClick={handleClosePip}
-                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
-              >
-                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-          </div>
-          <div className="rounded-lg" style={{ minHeight: '300px' }}>
-            <IPTVPlayer
-              sessionId={sessionId}
-              selectedChannel={pipChannel}
-              playbackMethod="mpegts-player"
-              matchedChannels={{}}
-              theatreMode={false}
-              onQualityDetected={setPipVideoQuality}
-              skipRecovery={autoTesting}
-              onStreamPlaying={handleStreamPlaying}
-              onStreamError={handleStreamError}
-            />
-          </div>
-        </div>
+        <CornerPlayer
+            pipChannel={pipChannel}
+            isInMultiview={isInMultiview}
+            pipVideoQuality={pipVideoQuality}
+            autoTesting={autoTesting}
+            currentTestIndex={currentTestIndex}
+            matchingChannels={matchingChannels}
+            handleNextChannel={handleNextChannel}
+            handleStopAutoTest={handleStopAutoTest}
+            handleAddToMultiview={handleAddToMultiview}
+            handleClosePip={handleClosePip}
+            sessionId={sessionId}
+            setPipVideoQuality={setPipVideoQuality}
+            handleStreamPlaying={handleStreamPlaying}
+            handleStreamError={handleStreamError}
+        />
       )}
 
       {/* Live Scores Ticker */}

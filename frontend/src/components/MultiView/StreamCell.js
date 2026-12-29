@@ -5,6 +5,31 @@ import IPTVPlayer from '../../IPTVPlayer';
 import TileOSD from './TileOSD';
 import TileScoreline from './TileScoreline';
 import AdBreakChip from './AdBreakChip';
+import useStableHandlers from '../../hooks/multiview/useStableHandlers';
+
+const shallowSame = (a, b) => {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => Object.is(a[k], b[k]));
+};
+
+/**
+ * Redraw a tile only when something it shows changed. Every prop counts, so a new score or
+ * name is never missed; handlers arrive stable (useStableHandlers). The two values rebuilt on
+ * each render are compared by content: comparing the ad-signal list by identity made every
+ * tile redraw, player included, whenever anything on the page changed.
+ */
+const sameTile = (prev, next) => {
+  const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+  for (const k of keys) {
+    const same = k === 'adSignals' || k === 'dragHandleProps'
+      ? shallowSame(prev[k], next[k])
+      : Object.is(prev[k], next[k]);
+    if (!same) return false;
+  }
+  return true;
+};
 
 /**
  * StreamCellInner — the actual tile.
@@ -24,7 +49,7 @@ import AdBreakChip from './AdBreakChip';
  * collapsed into an overflow menu so the tile feels like a player, not
  * a console.
  *
- * Heavy memoization (see `arePropsEqual` below) keeps drag operations
+ * Heavy memoization (see `sameTile` above) keeps drag operations
  * from churning the video element, which would tear playback.
  */
 const StreamCellInner = memo(({
@@ -137,25 +162,7 @@ const StreamCellInner = memo(({
       </div>
     </div>
   );
-}, (prevProps, nextProps) => {
-  // Custom comparison — only re-render on these specific prop changes.
-  // Callbacks and dragHandleProps are intentionally excluded; they
-  // don't affect video playback.
-  return (
-    prevProps.streamKey === nextProps.streamKey &&
-    prevProps.stream._refreshKey === nextProps.stream._refreshKey &&
-    prevProps.isTheatreMode === nextProps.isTheatreMode &&
-    prevProps.isMinimized === nextProps.isMinimized &&
-    prevProps.isMuted === nextProps.isMuted &&
-    prevProps.volume === nextProps.volume &&
-    prevProps.quality?.resolution === nextProps.quality?.resolution &&
-    prevProps.isFindingAlternative === nextProps.isFindingAlternative &&
-    prevProps.isFavorited === nextProps.isFavorited &&
-    prevProps.isAutoMuted === nextProps.isAutoMuted &&
-    prevProps.adSignals === nextProps.adSignals &&
-    prevProps.playerType === nextProps.playerType
-  );
-});
+}, sameTile);
 
 /**
  * SortableStreamCell — the dnd-kit wrapper. Forwards every prop into
@@ -210,6 +217,12 @@ export const SortableStreamCell = ({
   };
 
   const dragHandleProps = { ...attributes, ...listeners };
+  const handlers = useStableHandlers({
+    onToggleMute, onVolumeChange, onUndoAdMute, onVideoElement,
+    onRefresh, onFindAlternative, onFindDifferentGame, onAlternateSources,
+    onShowFeeds, onStreamDead, onBlacklist, onRemove,
+    onToggleFavorite, onQualityDetected, onMinimize
+  });
 
   return (
     <div ref={setNodeRef} style={style} data-tile={`${stream.sourceId}_${stream.id}`}>
@@ -226,24 +239,10 @@ export const SortableStreamCell = ({
         isAutoMuted={isAutoMuted}
         adSignals={adSignals}
         playerType={playerType}
-        onToggleMute={onToggleMute}
-        onVolumeChange={onVolumeChange}
-        onUndoAdMute={onUndoAdMute}
-        onVideoElement={onVideoElement}
-        onRefresh={onRefresh}
-        onFindAlternative={onFindAlternative}
-        onFindDifferentGame={onFindDifferentGame}
-        onAlternateSources={onAlternateSources}
-        onShowFeeds={onShowFeeds}
         liveEvent={liveEvent}
-        onStreamDead={onStreamDead}
-        onBlacklist={onBlacklist}
-        onRemove={onRemove}
-        onToggleFavorite={onToggleFavorite}
-        onQualityDetected={onQualityDetected}
-        onMinimize={onMinimize}
         isMinimized={isMinimized}
         dragHandleProps={dragHandleProps}
+        {...handlers}
       />
     </div>
   );

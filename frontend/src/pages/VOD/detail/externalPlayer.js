@@ -1,3 +1,5 @@
+import { copyToClipboard } from '../../../utils/copyToClipboard';
+
 // Detect platform for the VLC deep-link handoff. iOS/Android get
 // native URL schemes; desktop falls back to a copy-to-clipboard
 // because there's no universal "open VLC with URL" affordance from
@@ -39,21 +41,12 @@ const openInVlc = (proxyUrl) => {
   // Desktop: clipboard + minimal feedback. We can't reliably launch
   // VLC from a browser context without a custom protocol handler the
   // user has registered; copy-paste is the universally-known path.
-  try {
-    navigator.clipboard.writeText(proxyUrl).then(
-      () => {
-        // eslint-disable-next-line no-alert
-        alert('Stream URL copied. Open VLC → File → Open Network → paste.');
-      },
-      () => {
-        // eslint-disable-next-line no-alert
-        prompt('Copy this URL into VLC:', proxyUrl);
-      }
-    );
-  } catch (_) {
+  copyToClipboard(proxyUrl).then((ok) => {
     // eslint-disable-next-line no-alert
-    prompt('Copy this URL into VLC:', proxyUrl);
-  }
+    if (ok) alert('Stream URL copied. Open VLC → File → Open Network → paste.');
+    // eslint-disable-next-line no-alert
+    else prompt('Copy this URL into VLC:', proxyUrl);
+  });
 };
 
 // Absolute URL builder for the "Open in VLC" handoff. The frontend

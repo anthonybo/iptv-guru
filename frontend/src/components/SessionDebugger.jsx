@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { API_BASE_URL } from '../config';
+import { getToken } from '../utils/authToken';
 
 const overlayStyle = {
   position: 'fixed',
@@ -114,7 +115,7 @@ const SessionDebugger = ({ isOpen, onClose }) => {
         }
 
         const baseUrl = resolveApiBase();
-        const response = await fetch(`${baseUrl}/api/channels/${candidateSession}/categories?_t=${Date.now()}`);
+        const response = await fetch(`${baseUrl}/api/channels/${candidateSession}/categories?_t=${Date.now()}`, { headers: { Authorization: `Bearer ${getToken()}` } });
         const text = await response.text();
         if (!isMounted) return;
 
@@ -157,7 +158,7 @@ const SessionDebugger = ({ isOpen, onClose }) => {
 
     try {
       const baseUrl = resolveApiBase();
-      const response = await fetch(`${baseUrl}/api/channels/${activeSessionId}/categories?_t=${Date.now()}`);
+      const response = await fetch(`${baseUrl}/api/channels/${activeSessionId}/categories?_t=${Date.now()}`, { headers: { Authorization: `Bearer ${getToken()}` } });
       const text = await response.text();
       setApiResponse(text);
       const parsed = JSON.parse(text);

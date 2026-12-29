@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { addToMultiview, removeFromMultiview, updateMutedState } from '../../utils/multiviewManager';
 
 export const slotOf = (s) => `${s.sourceId}_${s.id}`;
@@ -19,7 +19,15 @@ export default function useTileSwap({ streams, setStreams, setStreamQualities, m
   muted.current = mutedStreams;
   const claims = useRef(new Map()); // slot -> account
 
-  const tileNow = useCallback((stream) => (wall.current || []).find((s) => slotOf(s) === slotOf(stream)), []);
+  // Once the page is left no tile is wanted any more, so a search still running can't swap a saved one.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; };
+  }, []);
+
+  const tileNow = useCallback((stream) => (gone.current ? undefined
+    : (wall.current || []).find((s) => slotOf(s) === slotOf(stream))), []);
 
   /** Accounts in use by the other tiles, or about to be. */
   const busyAccounts = useCallback((stream) => [

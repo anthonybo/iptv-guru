@@ -1,6 +1,7 @@
 import { addAuthToStreamUrl } from '../streamAuth';
 import { detectVideoQuality } from '../videoQuality';
 import { streamBase } from '../streamBase';
+import { copyToClipboard } from '../copyToClipboard';
 
 /**
  * Alternate playback backends for IPTVPlayer. We almost always use
@@ -293,18 +294,10 @@ export function initializeVlcLink(ctx) {
     cursor: 'pointer'
   });
   copyButton.onclick = () => {
-    navigator.clipboard
-      .writeText(proxyTsUrl)
-      .then(() => {
-        copyButton.textContent = 'Copied!';
-        setTimeout(() => {
-          copyButton.textContent = 'Copy URL';
-        }, 2000);
-      })
-      .catch((err) => {
-        console.error('Copy failed:', err);
-        copyButton.textContent = 'Copy Failed';
-      });
+    copyToClipboard(proxyTsUrl).then((ok) => {
+      copyButton.textContent = ok ? 'Copied!' : 'Copy Failed';
+      if (ok) setTimeout(() => { copyButton.textContent = 'Copy URL'; }, 2000);
+    });
   };
 
   linkContainer.appendChild(title);

@@ -10,6 +10,7 @@ import { ToastContainer } from './components/Toast';
 import TestRunDrawer from './components/TestRunDrawer';
 import iptvSourcesService from './services/iptvSourcesService';
 import apiClient from './utils/apiClient';
+import { copyToClipboard as copyText } from './utils/copyToClipboard';
 
 // Each page is its own chunk, loaded when first opened (2026-11-26): the app was one
 // 2.6 MB script, with hls.js (512 KB), Multi-View (421 KB) and the dashboard charts
@@ -169,17 +170,15 @@ function AppContent() {
   };
 
   // Copy text to clipboard
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text)
-      .then(() => {
-        setStatus('Copied to clipboard');
-        setStatusType('success');
-        setTimeout(() => setStatus(''), 3000);
-      })
-      .catch(err => {
-        setStatus(`Failed to copy: ${err.message}`);
-        setStatusType('error');
-      });
+  const copyToClipboard = async (text) => {
+    if (await copyText(text)) {
+      setStatus('Copied to clipboard');
+      setStatusType('success');
+      setTimeout(() => setStatus(''), 3000);
+    } else {
+      setStatus('Could not copy. Select the text and copy it by hand.');
+      setStatusType('error');
+    }
   };
 
   // Render the active tab content
@@ -269,7 +268,9 @@ function AppContent() {
                 id: channel.iptv_channel_id,
                 name: channel.name || channel.iptv_channel_name,
                 logo: channel.logo,
-                url: channel.url
+                url: channel.url,
+                sourceId: channel.source_id, // or a guide fix from there saves the match without its account
+                sourceName: channel.source_name
               });
               setActiveTab('player');
             }}

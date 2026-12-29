@@ -31,6 +31,10 @@ const SHELF_PAD = 14;
 const SHELF_GAP = 8;
 const SHELF_H = SHELF_TILE_H + SHELF_PAD * 2;
 
+// 8px of movement before a drag starts. One object for good: a new one per render gave every
+// tile a new drag handle, and so a redraw.
+const DRAG_OPTIONS = { activationConstraint: { distance: 8 } };
+
 const MultiViewGrid = ({
   streams,
   streamOrder,
@@ -74,11 +78,7 @@ const MultiViewGrid = ({
 }) => {
   // Drag and drop sensors
   const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 8, // 8px of movement required before drag starts
-      },
-    })
+    useSensor(PointerSensor, DRAG_OPTIONS)
   );
 
   const [shelfOpen, setShelfOpen] = useState(true);

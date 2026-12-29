@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { copyToClipboard } from '../../utils/copyToClipboard';
 
 /**
  * Live chatter: X turned down the saved login (2026-11-28). Shown above the feed, even while
@@ -10,7 +11,9 @@ export default function XLoginBanner({ command }) {
   const [copied, setCopied] = useState(false);
   const cmd = command || 'npm run x-login --prefix backend';
   const copy = async () => {
-    try { await navigator.clipboard.writeText(cmd); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (_) { /* select it by hand */ }
+    if (!(await copyToClipboard(cmd))) return; // select it by hand
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
   return (
     <div role="alert" className="mb-2.5 rounded-md border border-amber-500/30 bg-amber-500/[0.07] px-3 py-2.5">

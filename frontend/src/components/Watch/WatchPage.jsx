@@ -35,6 +35,7 @@ import ProgramInfo from './ProgramInfo';
 import FeedsPopover from './FeedsPopover';
 import PlaybackMenu from './PlaybackMenu';
 import GuideStrip from './GuideStrip';
+import { copyToClipboard } from '../../utils/copyToClipboard';
 import './WatchPage.css';
 
 // Constants, helpers (watchUtils.js) and icons (WatchIcons.jsx) live next to this file.
@@ -336,12 +337,8 @@ export default function WatchPage({
     let url = `${streamBase()}/api/stream/${sessionId}/${encodeURIComponent(playChannel.id || playChannel.tvgId)}?format=ts`;
     if (playChannel.sourceId) url += `&source_id=${playChannel.sourceId}`;
     url = addAuthToStreamUrl(url);
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast('Stream link copied. In VLC: File → Open Network, then paste', 'success');
-    } catch {
-      window.prompt('Copy this link into VLC (File → Open Network):', url);
-    }
+    if (await copyToClipboard(url)) showToast('Stream link copied. In VLC: File → Open Network, then paste', 'success');
+    else window.prompt('Copy this link into VLC (File → Open Network):', url);
   };
   const fixGuide = () => onFixGuide?.(playChannel || selectedChannel);
 

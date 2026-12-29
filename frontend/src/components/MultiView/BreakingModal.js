@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getToken, tokenNeedsRefresh, refreshAuthToken, redirectToLogin } from '../../utils/authToken';
+import EventRow from './Breaking/EventRow';
+import { HelperBlock, SpinnerBlock, SourceProgressRow, DotSpinner } from './Breaking/BreakingBits';
+import { stripChannelNumber, formatAge } from './Breaking/breakingText';
 
 /**
  * BreakingModal — drawer that surfaces real-time real-world events
@@ -44,8 +47,8 @@ const BreakingModal = ({
     reddit: { state: 'pending', count: null, ms: null, error: null },
     gdelt:  { state: 'pending', count: null, ms: null, error: null }
   });
-  // EventSource ref so we can close it on unmount / re-fetch.
-  const esRef = useRef(null);
+  // Ends the running fetch: its stream and its seconds counter. Null when none runs.
+  const stopRef = useRef(null);
 
   const headerRef = useRef(null);
 
@@ -59,10 +62,7 @@ const BreakingModal = ({
 
   const fetchEvents = useCallback(async ({ force = false, _isAuthRetry = false } = {}) => {
     // Tear down any in-flight stream before starting a new one.
-    if (esRef.current) {
-      try { esRef.current.close(); } catch (_) {}
-      esRef.current = null;
-    }
+    stopRef.current?.();
     if (!_isAuthRetry) authRetriedRef.current = false;
     if (force) setRefreshing(true);
     else setLoading(true);
@@ -76,6 +76,13 @@ const BreakingModal = ({
 
     const t0 = Date.now();
     const tick = setInterval(() => setElapsedSec(Math.floor((Date.now() - t0) / 1000)), 1000);
+    let es = null;
+    const stop = () => {
+      clearInterval(tick);
+      es?.close();
+      if (stopRef.current === stop) stopRef.current = null;
+    };
+    stopRef.current = stop;
 
     // EventSource can't set an Authorization header, so the JWT rides
     // along as a query param. Proactively refresh it first if it's
@@ -85,8 +92,9 @@ const BreakingModal = ({
     // long-lived, so refresh ahead of a 60s window.
     if (tokenNeedsRefresh(60)) {
       const refreshed = await refreshAuthToken();
+      if (stopRef.current !== stop) return; // closed or restarted meanwhile
       if (!refreshed) {
-        clearInterval(tick);
+        stop();
         setLoading(false);
         setRefreshing(false);
         redirectToLogin();
@@ -100,17 +108,12 @@ const BreakingModal = ({
     if (token) qs.set('token', token);
     const url = `/api/breaking-events/stream${qs.toString() ? `?${qs.toString()}` : ''}`;
 
-    const es = new EventSource(url, { withCredentials: false });
-    esRef.current = es;
+    es = new EventSource(url, { withCredentials: false });
 
     const finish = () => {
-      clearInterval(tick);
+      stop();
       setLoading(false);
       setRefreshing(false);
-      if (esRef.current === es) {
-        try { es.close(); } catch (_) {}
-        esRef.current = null;
-      }
     };
 
     const setSrc = (source, patch) => {
@@ -190,8 +193,11 @@ const BreakingModal = ({
       // dead → login.
       if (!serverErr && !authRetriedRef.current) {
         authRetriedRef.current = true;
-        finish();
+        // Keep this fetch current while the token is renewed, so closing the
+        // drawer meanwhile stops the reconnect too.
+        es.close();
         refreshAuthToken().then((newToken) => {
+          if (stopRef.current !== stop) return;
           if (newToken) {
             fetchEvents({ force, _isAuthRetry: true });
           } else {
@@ -207,20 +213,13 @@ const BreakingModal = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // First load when the drawer opens.
+  // Load when the drawer opens; stop when it closes or goes away — otherwise it
+  // keeps streaming in the background and holds a connection slot.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) return undefined;
     fetchEvents();
+    return () => stopRef.current?.();
   }, [isOpen, fetchEvents]);
-
-  // Tear down the SSE on unmount / when the drawer closes — otherwise
-  // it keeps streaming in the background and holds a connection slot.
-  useEffect(() => () => {
-    if (esRef.current) {
-      try { esRef.current.close(); } catch (_) {}
-      esRef.current = null;
-    }
-  }, []);
 
   // Status reporting to the dock chip.
   useEffect(() => {
@@ -239,8 +238,7 @@ const BreakingModal = ({
 
   const handlePickChannel = useCallback(async (event, channel) => {
     if (!onPick || !channel) return;
-    const key = `${event.title}::${channel.sourceId}::${channel.id}`;
-    setPickingKey(key);
+    setPickingKey(`${event.title}::${channel.matched_hint}`);
     try {
       const ok = await onPick({
         // Full resolved-channel payload — addToMultiview needs `url`
@@ -409,322 +407,5 @@ const BreakingModal = ({
     </div>
   );
 };
-
-/* ────────── Event Row ─────────────────────────────────────────────── */
-
-const TYPE_THEME = {
-  fire:       { rail: 'from-rose-400 to-red-500',    glyph: '🔥', ring: 'ring-rose-500/35',  label: 'FIRE' },
-  chase:      { rail: 'from-amber-400 to-orange-500', glyph: '🚓', ring: 'ring-amber-500/35', label: 'CHASE' },
-  weather:    { rail: 'from-sky-400 to-blue-500',     glyph: '🌪', ring: 'ring-sky-500/35',   label: 'WEATHER' },
-  disaster:   { rail: 'from-rose-500 to-orange-600',  glyph: '⚠', ring: 'ring-rose-500/35',  label: 'DISASTER' },
-  protest:    { rail: 'from-violet-400 to-fuchsia-500',glyph: '✊', ring: 'ring-violet-500/35',label: 'PROTEST' },
-  breaking:   { rail: 'from-cyan-400 to-sky-500',     glyph: '📢', ring: 'ring-cyan-500/35',  label: 'BREAKING' },
-  sport:      { rail: 'from-emerald-400 to-green-500',glyph: '🏆', ring: 'ring-emerald-500/35',label: 'SPORT' },
-  politics:   { rail: 'from-indigo-400 to-violet-500',glyph: '🏛', ring: 'ring-indigo-500/35',label: 'POLITICS' },
-  other:      { rail: 'from-slate-400 to-slate-500',  glyph: '•',  ring: 'ring-slate-500/35', label: 'OTHER' }
-};
-
-const EventRow = ({ event, idx, isExpanded, onToggleExpand, onPickChannel, pickingKey }) => {
-  const theme = TYPE_THEME[event.type] || TYPE_THEME.other;
-  const channels = event.channels || [];
-  const hasChannels = channels.length > 0;
-  const confTone =
-    event.confidence === 'high'   ? 'text-emerald-300'
-  : event.confidence === 'medium' ? 'text-amber-300'
-  :                                 'text-slate-500';
-
-  return (
-    <li>
-      <div className="relative flex items-stretch gap-2 rounded-lg overflow-hidden bg-slate-900/40 ring-1 ring-slate-800/60 hover:ring-slate-700/80 transition">
-        {/* Left rail — type color */}
-        <span className={`relative w-[3px] flex-shrink-0 self-stretch bg-gradient-to-b ${theme.rail}`} />
-
-        {/* Body */}
-        <div className="flex-1 min-w-0 py-2 pr-2">
-          {/* Title row */}
-          <div className="flex items-start gap-2">
-            <span className="text-[14px] leading-none flex-shrink-0 mt-0.5">{theme.glyph}</span>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-[12px] font-semibold text-slate-100 leading-tight">
-                  {event.title}
-                </span>
-                <span className={`flex-shrink-0 inline-flex items-center px-1 py-px rounded-sm font-mono text-[8.5px] tracking-[0.12em] ring-1 ${theme.ring} text-slate-200 bg-white/[0.04]`}>
-                  {theme.label}
-                </span>
-                <span className={`flex-shrink-0 font-mono text-[8.5px] tracking-[0.12em] uppercase ${confTone}`} title={`Confidence: ${event.confidence}`}>
-                  · {event.confidence}
-                </span>
-                {event.grounded && (
-                  <span
-                    title="Surfaced by AI web search (Gemini grounding) — live web sources, not the Reddit/GDELT feed"
-                    className="flex-shrink-0 inline-flex items-center px-1 py-px rounded-sm font-mono text-[8.5px] tracking-[0.12em] ring-1 ring-cyan-500/40 text-cyan-300 bg-cyan-500/[0.10]"
-                  >
-                    ✦ AI
-                  </span>
-                )}
-              </div>
-              {event.location && (
-                <div className="mt-0.5 text-[10px] text-slate-500 font-mono">
-                  {event.location}
-                </div>
-              )}
-              {event.summary && (
-                <div className="mt-1 text-[11px] text-slate-400 leading-snug line-clamp-2">
-                  {event.summary}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Hint chips — every hint is clickable. If the resolver
-              matched the hint to a catalog channel, clicking plays
-              that exact channel (chip shows catalog name). If no match
-              was found, clicking falls back to a brand-search for the
-              hint (chip shows the hint name with a `?` badge). This
-              ensures the user can always act on every hint, even when
-              their catalog doesn't carry that brand. */}
-          <div className="mt-2 flex flex-wrap gap-1">
-            {(event.channel_hints || []).map((hint, hi) => {
-              // Match this hint to a resolved channel if possible.
-              const channel = channels.find((c) => c.matched_hint === hint);
-              const key = `${event.title}::${hint}`;
-              const isPicking = pickingKey === key || (channel && pickingKey === `${event.title}::${channel.sourceId}::${channel.id}`);
-
-              const handleClick = () => {
-                if (channel) {
-                  onPickChannel(event, channel);
-                } else {
-                  // No catalog match — fall through with the hint as a
-                  // brand-search query. The parent's onPick uses
-                  // searchByName which handles brand lookup against any
-                  // source.
-                  onPickChannel(event, {
-                    id: null,
-                    sourceId: null,
-                    name: hint,
-                    sourceName: null,
-                    matched_hint: hint
-                  });
-                }
-              };
-
-              return (
-                <button
-                  key={`${key}-${hi}`}
-                  type="button"
-                  onClick={handleClick}
-                  disabled={isPicking || !!pickingKey}
-                  className={`group/chip inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium ring-1 transition ${
-                    isPicking
-                      ? 'bg-cyan-500/15 text-cyan-200 ring-cyan-500/40 cursor-wait'
-                      : pickingKey
-                      ? 'opacity-40 cursor-not-allowed bg-slate-900/60 ring-slate-800 text-slate-500'
-                      : channel
-                      ? 'bg-cyan-500/[0.08] ring-cyan-500/30 text-cyan-100 hover:bg-cyan-500/20 hover:ring-cyan-400/50'
-                      : 'bg-slate-900/60 ring-slate-700/60 text-slate-300 hover:bg-slate-800/80 hover:ring-slate-600/80 hover:text-slate-100'
-                  }`}
-                  title={channel
-                    ? `Play ${channel.name} (matched "${hint}")`
-                    : `Search "${hint}" — not in your catalog yet`}
-                >
-                  <svg viewBox="0 0 24 24" className="w-2.5 h-2.5 opacity-70 flex-shrink-0" fill="none" stroke="currentColor" strokeWidth={2.5}>
-                    <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" />
-                  </svg>
-                  <span className="truncate max-w-[160px]">{channel ? channel.name : hint}</span>
-                  {!channel && (
-                    <span className="font-mono text-[8px] text-slate-500 leading-none ml-0.5" title="No catalog match — click to search">
-                      ?
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {(event.channel_hints || []).length === 0 && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono text-slate-600 bg-slate-900/40 ring-1 ring-slate-800/60">
-                no channel hints
-              </span>
-            )}
-            {event.sources?.length > 0 && (
-              <button
-                type="button"
-                onClick={onToggleExpand}
-                className="ml-auto text-[9px] font-mono uppercase tracking-[0.14em] text-slate-600 hover:text-slate-300 transition px-1"
-                title="Show sources"
-              >
-                {isExpanded ? 'less' : 'why?'}
-              </button>
-            )}
-          </div>
-
-          {/* Expanded: source links + full hint list */}
-          {isExpanded && (
-            <div className="mt-2 pt-2 border-t border-slate-800/60 space-y-1.5">
-              {event.channel_hints?.length > 0 && (
-                <div className="text-[10px] text-slate-500 font-mono">
-                  All hints: {event.channel_hints.join(' · ')}
-                </div>
-              )}
-              {Array.isArray(event.sources) && event.sources.length > 0 && (
-                <div className="space-y-0.5">
-                  <div className="text-[9px] font-mono uppercase tracking-[0.14em] text-slate-600">Sources</div>
-                  {event.sources.slice(0, 3).map((url, i) => (
-                    <a
-                      key={i}
-                      href={url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block text-[10.5px] text-slate-400 hover:text-cyan-200 underline-offset-2 hover:underline truncate"
-                    >
-                      ↗ {url.replace(/^https?:\/\//, '')}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-    </li>
-  );
-};
-
-/* ────────── Subcomponents ─────────────────────────────────────────── */
-
-const HelperBlock = ({ children }) => (
-  <div className="mx-2 mt-2 px-3 py-3 rounded-lg bg-slate-900/40 ring-1 ring-slate-800/70 text-xs text-slate-400 leading-relaxed">
-    {children}
-  </div>
-);
-
-const SpinnerBlock = ({ label, elapsedSec = 0, hint = null, sourceStatus = null, stage = null }) => (
-  <div className="px-3 py-8 flex flex-col items-center gap-3 text-slate-400">
-    <div className="relative w-10 h-10">
-      <div className="absolute inset-0 rounded-full border-2 border-slate-800" />
-      <div className="absolute inset-0 rounded-full border-2 border-t-transparent animate-spin border-cyan-400" />
-    </div>
-    <div className="flex items-baseline gap-2 text-xs font-mono tracking-tight text-slate-500">
-      <span>{label}</span>
-      {elapsedSec > 0 && (
-        <span className="text-cyan-400/80 tabular-nums">{elapsedSec}s</span>
-      )}
-    </div>
-
-    {/* Per-source progress — live updates as each upstream settles.
-        Once the LLM stage starts, the source rows lock to their final
-        state so the user can still see "Reddit ✓ 50 / GDELT ✗ 429" while
-        the LLM is doing its thing. */}
-    {sourceStatus && (
-      <div className="w-full max-w-xs grid grid-cols-2 gap-1.5 mt-1">
-        <SourceProgressRow label="Reddit" status={sourceStatus.reddit} />
-        <SourceProgressRow label="GDELT"  status={sourceStatus.gdelt}  />
-        {sourceStatus.grounding && (
-          <div className="col-span-2">
-            <SourceProgressRow label="AI Web Search" status={sourceStatus.grounding} />
-          </div>
-        )}
-      </div>
-    )}
-    {stage && stage !== 'sources' && (
-      <div className="flex items-center gap-1.5 mt-0.5">
-        <PipelineStageDot label="Sources"   active={stage === 'sources'}   done={stage !== 'sources'} />
-        <PipelineConnector />
-        <PipelineStageDot label="Synthesis" active={stage === 'synthesis'} done={stage === 'matching' || stage === 'done'} />
-        <PipelineConnector />
-        <PipelineStageDot label="Channels"  active={stage === 'matching'}  done={stage === 'done'} />
-      </div>
-    )}
-
-    {hint && (
-      <p className="max-w-xs text-center text-[10.5px] leading-snug text-slate-500/80 px-2">
-        {hint}
-      </p>
-    )}
-  </div>
-);
-
-const SourceProgressRow = ({ label, status }) => {
-  const state = status?.state || 'pending';
-  const tone =
-    state === 'ok'      ? 'text-emerald-300 ring-emerald-500/30 bg-emerald-500/5' :
-    state === 'err'     ? 'text-rose-300    ring-rose-500/30    bg-rose-500/5'    :
-    state === 'loading' ? 'text-amber-300   ring-amber-500/30   bg-amber-500/5'   :
-                          'text-slate-500   ring-slate-800/80   bg-slate-900/40';
-  const trailing =
-    state === 'ok'      ? <span className="font-mono tabular-nums">{status.count} <span className="text-slate-500">· {Math.round((status.ms || 0) / 100) / 10}s</span></span> :
-    state === 'err'     ? <span className="font-mono truncate max-w-[80px]" title={status.error}>{shortenErr(status.error)}</span> :
-    state === 'loading' ? <DotSpinner /> :
-                          <span className="font-mono text-slate-600">pending</span>;
-  return (
-    <div className={`flex items-center justify-between gap-2 h-6 px-2 rounded-sm ring-1 ${tone}`}>
-      <span className="font-mono text-[9.5px] uppercase tracking-[0.18em]">{label}</span>
-      <span className="text-[10px] leading-none">{trailing}</span>
-    </div>
-  );
-};
-
-const PipelineStageDot = ({ label, active, done }) => (
-  <span className={`inline-flex items-center gap-1 font-mono text-[8.5px] uppercase tracking-[0.16em] ${
-    active ? 'text-cyan-200' : done ? 'text-emerald-300' : 'text-slate-600'
-  }`}>
-    <span className={`w-1 h-1 rounded-full ${
-      active ? 'bg-cyan-300 animate-pulse' : done ? 'bg-emerald-400' : 'bg-slate-700'
-    }`} />
-    {label}
-  </span>
-);
-
-const PipelineConnector = () => (
-  <span aria-hidden className="w-3 h-px bg-slate-800" />
-);
-
-const DotSpinner = () => (
-  <span className="inline-block w-2 h-2 rounded-full bg-amber-300 animate-pulse" />
-);
-
-const shortenErr = (msg) => {
-  if (!msg) return 'err';
-  const m = String(msg).match(/\b(429|408|5\d{2})\b/);
-  if (m) return m[1] === '429' ? '429 rate' : m[1];
-  return String(msg).slice(0, 12);
-};
-
-/**
- * Strip a trailing channel-position number from a brand hint so the
- * downstream find-alternative search hits more variants.
- *
- *   "KCAL 9"       → "KCAL"
- *   "FOX 11 LA"    → "FOX LA"
- *   "ABC7 LA"      → "ABC LA"          (digits glued to letters too)
- *   "ESPN 2"       → "ESPN 2"          (kept — the 2 is part of the channel ID)
- *   "FOX NEWS"     → "FOX NEWS"        (no numbers, untouched)
- *
- * Heuristic: numbers immediately following CALL letters (KXXX) act as
- * a channel-position; numbers attached to *brand* names (ESPN 2, FS1,
- * CBS Sports 1) are part of the brand and must be preserved. We only
- * strip a bare number when it appears between a call-letter token
- * (KXXX or KXXXX or WXXX or WXXXX) and either end-of-string or a
- * location token.
- */
-function stripChannelNumber(s) {
-  if (!s) return s;
-  return String(s)
-    // "KCAL 9" / "KCAL-9" → "KCAL"; "KCAL 9 LA" → "KCAL LA"
-    .replace(/\b([KW][A-Z]{2,4})[-\s]+\d{1,3}\b/g, '$1')
-    // "FOX 11 LA" / "ABC 7 LA" → "FOX LA"
-    .replace(/\b(FOX|ABC|NBC|CBS|PBS|CW|MY)\s+\d{1,3}\b/gi, '$1')
-    // "ABC7" / "FOX13" (glued) → "ABC" / "FOX"
-    .replace(/\b(FOX|ABC|NBC|CBS|PBS|CW|MY)\d{1,3}\b/gi, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function formatAge(ts) {
-  if (!ts) return '—';
-  const secs = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-  return `${Math.floor(secs / 3600)}h`;
-}
 
 export default React.memo(BreakingModal);

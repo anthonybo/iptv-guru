@@ -16,6 +16,9 @@ export const useAuth = () => {
   return context;
 };
 
+const RESTORE_RETRY_MS = 2000;
+const RESTORE_RETRIES = 10;
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
@@ -24,22 +27,19 @@ export const AuthProvider = ({ children }) => {
 
   // Load token from localStorage on mount
   useEffect(() => {
-    const loadAuth = async () => {
+    let gone = false;
+    let timer = null;
+
+    const loadAuth = async (triesLeft) => {
+      const storedToken = localStorage.getItem('auth_token');
+      if (!storedToken) { setLoading(false); return; }
+
       try {
-        const storedToken = localStorage.getItem('auth_token');
-
-        if (!storedToken) {
-          setLoading(false);
-          return;
-        }
-
         // Verify token is still valid by fetching user info
         const response = await axios.get(`${API_BASE_URL}/api/auth/me`, {
-          headers: {
-            Authorization: `Bearer ${storedToken}`
-          }
+          headers: { Authorization: `Bearer ${storedToken}` }
         });
-
+        if (gone) return;
         if (response.data.success) {
           setToken(storedToken);
           setUser(response.data.user);
@@ -49,14 +49,17 @@ export const AuthProvider = ({ children }) => {
           localStorage.removeItem('auth_token');
         }
       } catch (error) {
+        if (gone) return;
+        // Only the server saying no ends a login. One that is restarting says nothing about it.
+        if (error.response?.status === 401) localStorage.removeItem('auth_token');
+        else if (triesLeft > 0) { timer = setTimeout(loadAuth, RESTORE_RETRY_MS, triesLeft - 1); return; }
         console.error('[AuthContext] Failed to restore session:', error);
-        localStorage.removeItem('auth_token');
-      } finally {
-        setLoading(false);
       }
+      setLoading(false);
     };
 
-    loadAuth();
+    loadAuth(RESTORE_RETRIES);
+    return () => { gone = true; clearTimeout(timer); };
   }, []);
 
   /**

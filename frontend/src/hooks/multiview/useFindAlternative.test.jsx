@@ -111,3 +111,20 @@ it('drops the replacement when the tile was closed, or a slow refresh played, du
   });
   expect(addToMultiview).not.toHaveBeenCalled();
 });
+
+it('a search still running when the page is left does not touch the saved wall', async () => {
+  const answer = fetch.getMockImplementation();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  fetch.mockImplementation(async (...args) => { await held; return answer(...args); });
+  const { result, unmount } = renderHook(() => useFindAlternative({
+    streams: [tile], setStreams: vi.fn(), setStreamQualities: vi.fn(), mutedStreams: new Set(), autoFillSettings: { minQuality: 0 }
+  }));
+  let search;
+  act(() => { search = result.current.handleFindAlternative(tile, true); });
+  unmount();
+  release();
+  await search;
+  expect(addToMultiview).not.toHaveBeenCalled();
+  expect(removeFromMultiview).not.toHaveBeenCalled();
+});

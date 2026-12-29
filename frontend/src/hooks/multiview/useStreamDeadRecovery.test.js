@@ -57,6 +57,18 @@ describe('a tile declared dead', () => {
     expect(handleFindAlternative).toHaveBeenCalledWith(tile, true, { unlessPlaying: true });
   });
 
+  it('leaving the page ends the wait, so no saved tile is swapped behind the user\'s back', () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const handleFindAlternative = vi.fn();
+    const { result, unmount } = renderHook(() => useStreamDeadRecovery({ refreshStream: vi.fn(), handleFindAlternative }));
+    result.current(tile);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60000);
+    expect(handleFindAlternative).not.toHaveBeenCalled();
+  });
+
   it.each([[true, 0], [false, 1]])('three freezes with video loaded, other tiles freezing too: %s', (together, swaps) => {
     vi.useFakeTimers();
     vi.spyOn(console, 'info').mockImplementation(() => {});

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 /**
  * What happens when IPTVPlayer declares a tile dead (frozen, fatal error, ...).
@@ -26,6 +26,11 @@ export default function useStreamDeadRecovery({ refreshStream, handleFindAlterna
   // (`iptv:streamPlaying`, from utils/player/initHls.js).
   const refreshAttempted = useRef(new Set());
   const deaths = useRef(new Map()); // slotKey -> recent deaths, { at, local }
+  const waiting = useRef(new Set()); // stops each refresh still being waited for
+  useEffect(() => {
+    const stops = waiting.current;
+    return () => { stops.forEach((stop) => stop()); };
+  }, []);
 
   return useCallback((stream, reason) => {
     if (!stream || !stream.id || !stream.sourceId) return;
@@ -61,18 +66,23 @@ export default function useStreamDeadRecovery({ refreshStream, handleFindAlterna
     refreshStream(stream.id, stream.sourceId);
 
     let timeoutId = null;
+    const stopWaiting = () => {
+      window.removeEventListener('iptv:streamPlaying', onPlay);
+      clearTimeout(timeoutId);
+      waiting.current.delete(stopWaiting);
+    };
     const onPlay = (e) => {
       const d = e.detail || {};
       if (d.sourceId === stream.sourceId && d.channelId === stream.id) {
         console.info(`[multiview][recovery] ${channelName}: auto-refresh succeeded after ${Date.now() - startedAt}ms ✓`);
-        window.removeEventListener('iptv:streamPlaying', onPlay);
-        clearTimeout(timeoutId);
+        stopWaiting();
         refreshAttempted.current.delete(slotKey);
       }
     };
     window.addEventListener('iptv:streamPlaying', onPlay);
+    waiting.current.add(stopWaiting);
     timeoutId = setTimeout(() => {
-      window.removeEventListener('iptv:streamPlaying', onPlay);
+      stopWaiting();
       if (refreshAttempted.current.has(slotKey) && ownFault(death)) {
         console.warn(`[multiview][recovery] ${channelName}: auto-refresh did NOT confirm playback within ${Date.now() - startedAt}ms — escalating to find-alternative`);
         refreshAttempted.current.delete(slotKey);

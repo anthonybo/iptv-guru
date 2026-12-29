@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import SessionManager from '../../utils/sessionManager';
 import { API_BASE_URL } from '../../config';
+import { getToken } from '../../utils/authToken';
 
 const resolveApiBase = () => {
   if (API_BASE_URL) {
@@ -84,7 +85,10 @@ export function ServerStatusModal({ isOpen, onClose }) {
       setIsChecking(true);
       try {
         const baseUrl = resolveApiBase();
-        const response = await fetch(`${baseUrl}/api/status/cleanup`, { method: 'POST' });
+        const response = await fetch(`${baseUrl}/api/status/cleanup`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${getToken()}` },
+        });
         if (response.ok) {
           const result = await response.json();
           alert(`Cleanup complete. Removed ${result.sessionsDiff} sessions.`);

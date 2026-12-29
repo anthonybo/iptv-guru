@@ -643,6 +643,7 @@ export default memo(IPTVPlayer, (prevProps, nextProps) => {
     prevProps.playbackMethod === nextProps.playbackMethod &&
     prevProps.theatreMode === nextProps.theatreMode &&
     prevProps.muted === nextProps.muted &&
-    prevProps.volume === nextProps.volume
+    prevProps.volume === nextProps.volume &&
+    prevProps.skipRecovery === nextProps.skipRecovery
   );
 });

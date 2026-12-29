@@ -19,7 +19,11 @@ describe('page addresses', () => {
     act(() => ctx.setActiveTab('movies'));
     expect(window.location.pathname).toBe('/movies');
     expect(ctx.activeTab).toBe('movies');
-    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 30)); });
+    await act(async () => {
+      const returned = new Promise((r) => { window.addEventListener('popstate', r, { once: true }); });
+      window.history.back();
+      await returned;
+    });
     expect(ctx.activeTab).toBe('guide');
   });
 

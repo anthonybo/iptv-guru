@@ -410,31 +410,7 @@ export const buildCredentialsText = (source) => {
   return lines.join('\n');
 };
 
-export const copyToClipboard = async (text) => {
-  if (!text) return false;
-  if (navigator?.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_err) {
-      // Fall through to the legacy path.
-    }
-  }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return ok;
-  } catch (_err) {
-    return false;
-  }
-};
+export { copyToClipboard } from '../../utils/copyToClipboard';
 
 // ── Health buckets ──────────────────────────────────────────────────────────
 // Which filter tab a source belongs to. Buckets PARTITION the list: every
