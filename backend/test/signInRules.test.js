@@ -115,6 +115,7 @@ test('live streams still load from a page on another address (CORS and ?token=)'
 // network may use it. The live streams
 // go by a session id, which nothing tells a caller without a login.
 const OPEN_BY_CHOICE = [
+  'GET /:username/:password/:id(\\d+).:ext?',
   'GET /api/epg/:sessionId',
   'GET /api/epg/:sessionId/categories',
   'GET /api/epg/:sessionId/search',
@@ -140,17 +141,21 @@ const OPEN_BY_CHOICE = [
   'GET /api/stream/resilient/:sessionId/:channelId',
   'GET /api/stream/xtream/:sessionId/:type/:id',
   'GET /api/tv/pair/status/:pairId',
+  'GET /api/xtream/:username/:password/:id(\\d+).:ext?',
   'GET /api/xtream/get.php',
-  'GET /api/xtream/live/:username/:password/:streamFile',
+  'GET /api/xtream/live/:username/:password/:id(\\d+).:ext?',
   'GET /api/xtream/player_api.php',
-  'GET /api/xtream/stream/:channelId',
   'GET /api/xtream/xmltv.php',
+  'GET /get.php',
+  'GET /live/:username/:password/:id(\\d+).:ext?',
+  'GET /player_api.php',
   'GET /stream/:sessionId',
   'GET /stream/:sessionId/:channelId',
   'GET /stream/:sessionId/:channelId/:segment',
   'GET /stream/:sessionId/:channelId/hls.m3u8',
   'GET /stream/resilient/:sessionId/:channelId',
   'GET /stream/xtream/:sessionId/:type/:id',
+  'GET /xmltv.php',
   'POST /api/auth/login',
   'POST /api/auth/logout',
   'POST /api/auth/register',
@@ -162,6 +167,8 @@ const OPEN_BY_CHOICE = [
   'POST /api/session/register',
   'POST /api/stream/hls/:sessionId/:channelId/release',
   'POST /api/tv/pair/start',
+  'POST /api/xtream/player_api.php',
+  'POST /player_api.php',
 ];
 
 test('no new route is open to the whole network by accident', async () => {

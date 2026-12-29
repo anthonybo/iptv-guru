@@ -88,7 +88,7 @@ const SearchBar = ({
                                 ? 'border-emerald-500/40 bg-emerald-500/[0.14] text-emerald-200'
                                 : 'border-emerald-500/40 bg-emerald-500/[0.06] text-emerald-200 hover:border-emerald-400/70 hover:bg-emerald-500/[0.16] disabled:opacity-50'
                         }`}
-                        title={addedToGuide ? "Channel saved — check IPTV Editor" : "Save this channel + EPG to your Guide"}
+                        title={addedToGuide ? "Channel saved" : "Save this channel + EPG to your Guide"}
                     >
                         {loading ? (
                             <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none">

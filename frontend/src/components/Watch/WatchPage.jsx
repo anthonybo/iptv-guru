@@ -13,7 +13,7 @@
  * the quality probe; an account a Multi-View tile is streaming from is never
  * read without a warning, because many accounts allow one connection.
  *
- * The EPG matcher lives in the IPTV Editor now ("Fix guide data").
+ * The EPG matcher opens over this page ("Fix guide data").
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import IPTVPlayer from '../../IPTVPlayer';
@@ -475,8 +475,8 @@ export default function WatchPage({
               <div className={`wp-state ${previewing ? 'peek' : 'watch'}`}>
                 {previewing ? <><span className="wp-ring" aria-hidden="true" />Previewing</> : <><span className="wp-dot" aria-hidden="true" />Watching</>}
                 {onFixGuide && (
-                  <button type="button" className="wp-fix" onClick={fixGuide} title="Open the matcher for this channel in the IPTV Editor">
-                    Guide data wrong? Fix in Editor <Icon d={I.ext} />
+                  <button type="button" className="wp-fix" onClick={fixGuide} title="Pick the right guide for this channel">
+                    Guide data wrong? Fix it <Icon d={I.ext} />
                   </button>
                 )}
               </div>

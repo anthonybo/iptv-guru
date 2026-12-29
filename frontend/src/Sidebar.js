@@ -48,8 +48,7 @@ export const NAV_ITEMS = [
   { id: 'movies',     label: 'Movies',       icon: <IconFilm /> },
   { id: 'series',     label: 'TV Series',    icon: <IconSeries /> },
   { id: 'dashboard',  label: 'Dashboard',    icon: <IconRefresh /> },
-  { id: 'editor',     label: 'IPTV Editor',  countKey: 'totalMatchesCount',  icon: <IconEdit /> },
-  { id: 'publish',    label: 'Credentials',  icon: <IconCard /> }
+  { id: 'tvlists',    label: 'TV Lists',     icon: <IconTvList /> }
 ];
 
 const EXPANDED_STORAGE_KEY = 'iptvguru.sidebar.expanded';
@@ -439,8 +438,7 @@ function IconGrid()   { return <svg {...SVG_PROPS}><rect x="3" y="3" width="7" h
 function IconFilm()   { return <svg {...SVG_PROPS}><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 8h20M2 16h20M7 4v16M17 4v16" /></svg>; }
 function IconSeries() { return <svg {...SVG_PROPS}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4M8 12h8" /></svg>; }
 function IconRefresh(){ return <svg {...SVG_PROPS}><path d="M3 3v6h6M21 21v-6h-6M3 9a9 9 0 0 1 15-6.7M21 15a9 9 0 0 1-15 6.7" /></svg>; }
-function IconEdit()   { return <svg {...SVG_PROPS}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" /></svg>; }
-function IconCard()   { return <svg {...SVG_PROPS}><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 9.5h20" /></svg>; }
+function IconTvList() { return <svg {...SVG_PROPS}><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M7 8.5h.01M10.5 8.5H17M7 12.5h.01M10.5 12.5H17" /></svg>; }
 function IconRefreshSm(){ return <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 1 3 6.7" /><path d="M3 21v-6h6" /></svg>; }
 function IconExpand() { return <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>; }
 function IconCollapse(){ return <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>; }

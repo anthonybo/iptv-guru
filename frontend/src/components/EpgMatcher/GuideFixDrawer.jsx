@@ -3,10 +3,9 @@ import EPGMatcher from '../../EPGMatcher';
 
 /**
  * "Fix guide data": the EPG matcher for one channel, in a drawer over the
- * IPTV Editor. Opened from the Watch page ("Guide data wrong?") or from a
- * channel's detail drawer. The guide links most channels on its own; this is
- * for the ones it got wrong or missed, and the matches saved here are what the
- * published playlist's guide uses.
+ * page. Opened from the Watch page ("Guide data wrong?").
+ * The guide links most channels on its own; this is
+ * for the ones it got wrong or missed.
  */
 const GuideFixDrawer = ({ channel, sessionId, matchedChannels, onEpgMatch, onClose }) => {
   useEffect(() => {
@@ -30,7 +29,7 @@ const GuideFixDrawer = ({ channel, sessionId, matchedChannels, onEpgMatch, onClo
             <div className="min-w-0">
               <h2 className="truncate text-xl font-bold text-slate-100">Fix guide data: {channel.name}</h2>
               <p className="mt-1 text-sm text-slate-400">
-                Pick the guide channel this stream really is. The match is saved for this channel and used in your published guide.
+                Pick the guide channel this stream really is. The match is saved for this channel.
               </p>
             </div>
           </div>

@@ -8,7 +8,10 @@ const OTHERS = [
   /^\/(?:api\/)?stream\/diagnostics\/?$/,
   /^\/api\/stream\/hls\//,
   /^\/api\/vod-stream(?:\/|$)/,
-  /^\/api\/xtream\/(?:live|stream)\//, // the Xtream output's channels, as VLC and TVs open them
+  // The user's own lists, as VLC and TVs open their channels: /live/<user>/<password>/<number>.ts,
+  // also without the /live or the ending.
+  /^\/(?:api\/xtream\/)?live\/[^/]+\/[^/]+\/\d+(?:\.\w+)?$/,
+  /^\/(?!api\/|stream\/)[^/]+\/[^/]+\/\d+(?:\.\w+)?$/,
 ];
 
 const isStreamPath = (path) => LIVE.test(path) || OTHERS.some((re) => re.test(path));

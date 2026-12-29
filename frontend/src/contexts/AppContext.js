@@ -3,7 +3,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 // Pages have addresses (2026-11-25): /movies, /guide, /multiview, … so a refresh
 // keeps the page and Back/Forward move between pages. The first path segment is
 // the page; pages may own the rest (Movies & TV: /movies/title/m:12).
-export const PAGES = ['myiptvs', 'epg', 'channels', 'guide', 'liveevents', 'player', 'multiview', 'movies', 'series', 'dashboard', 'editor', 'publish'];
+export const PAGES = ['myiptvs', 'epg', 'channels', 'guide', 'liveevents', 'player', 'multiview', 'movies', 'series', 'dashboard', 'tvlists'];
 const pageFromPath = () => {
   const seg = window.location.pathname.split('/')[1];
   return PAGES.includes(seg) ? seg : null;

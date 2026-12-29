@@ -9,8 +9,6 @@ import { AppLayout } from './components/layout/AppLayout';
 import { ToastContainer } from './components/Toast';
 import TestRunDrawer from './components/TestRunDrawer';
 import iptvSourcesService from './services/iptvSourcesService';
-import apiClient from './utils/apiClient';
-import { copyToClipboard as copyText } from './utils/copyToClipboard';
 
 // Each page is its own chunk, loaded when first opened (2026-11-26): the app was one
 // 2.6 MB script, with hls.js (512 KB), Multi-View (421 KB) and the dashboard charts
@@ -18,9 +16,9 @@ import { copyToClipboard as copyText } from './utils/copyToClipboard';
 const Configuration = lazyPage(() => import('./Configuration'));
 const ChannelsView = lazyPage(() => import('./components/ChannelsView'));
 const WatchPage = lazyPage(() => import('./components/Watch/WatchPage'));
-const ResultView = lazyPage(() => import('./ResultView'));
 const CouchGuide = lazyPage(() => import('./components/Guide/CouchGuide'));
-const IPTVEditor = lazyPage(() => import('./IPTVEditor'));
+const TvLists = lazyPage(() => import('./pages/TvLists/TvLists'));
+const GuideFixDrawer = lazyPage(() => import('./components/EpgMatcher/GuideFixDrawer'));
 const LiveEventsView = lazyPage(() => import('./LiveEventsView'));
 const MultiViewPage = lazyPage(() => import('./MultiViewPage'));
 const DashboardView = lazyPage(() => import('./DashboardView'));
@@ -31,8 +29,7 @@ const VodPage = lazyPage(() => import('./pages/VOD/VodPage'));
 const PageLoading = () => <div className="min-h-[40vh]" aria-busy="true" aria-label="Loading page" />;
 
 const TAB_LABELS = {
-  guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', editor: 'IPTV Editor',
-  multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series'
+  guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series', tvlists: 'TV Lists'
 };
 
 function AppContent() {
@@ -43,17 +40,12 @@ function AppContent() {
     selectedChannel,
     setSelectedChannel,
     matchedChannels,
-    setMatchedChannels,
     epgSources,
     userSources,
     setUserSources,
     selectedSourceFilter,
     setSelectedSourceFilter,
     loadingError,
-    isGenerating,
-    setIsGenerating,
-    setStatus,
-    setStatusType,
     backgroundLoadings,
     setBackgroundLoadings,
     showLoadingPicker,
@@ -81,7 +73,7 @@ function AppContent() {
     if (activeTab === 'player' && prevTabRef.current !== 'player') setWatchReturnTab(prevTabRef.current || 'guide');
     prevTabRef.current = activeTab;
   }, [activeTab]);
-  // A channel whose guide data the Watch page asked the Editor to fix.
+  // A channel whose guide data the Watch page asked to fix.
   const [fixGuideChannel, setFixGuideChannel] = useState(null);
   // While the Watch page's video is in picture-in-picture it stays mounted
   // (hidden) on other tabs; unmounting it would end the floating window.
@@ -146,40 +138,6 @@ function AppContent() {
       setSelectedSourceFilter(null);
     }
   }, [userSources, selectedSourceFilter, setSelectedSourceFilter]);
-
-  // Generate new XTREAM credentials
-  const handleGenerate = async () => {
-    setIsGenerating(true);
-    setStatus('Generating new XTREAM credentials...');
-    setStatusType('info');
-
-    try {
-      await apiClient.post('/generate', {
-        sessionId,
-        matchedChannels
-      });
-      setStatus('Generated new XTREAM credentials!');
-      setStatusType('success');
-      setActiveTab('publish');
-    } catch (error) {
-      setStatus(`Error: ${error.response?.data?.error || error.message}`);
-      setStatusType('error');
-    } finally {
-      setIsGenerating(false);
-    }
-  };
-
-  // Copy text to clipboard
-  const copyToClipboard = async (text) => {
-    if (await copyText(text)) {
-      setStatus('Copied to clipboard');
-      setStatusType('success');
-      setTimeout(() => setStatus(''), 3000);
-    } else {
-      setStatus('Could not copy. Select the text and copy it by hand.');
-      setStatusType('error');
-    }
-  };
 
   // Render the active tab content
   const renderActiveTabContent = () => {
@@ -257,39 +215,8 @@ function AppContent() {
       case 'player':
         return null; // rendered below, so picture-in-picture can outlive the tab
 
-      case 'editor':
-        return (
-          <IPTVEditor
-            sessionId={sessionId}
-            matchedChannels={matchedChannels}
-            onUpdateMatches={setMatchedChannels}
-            onNavigateToPlayer={(channel) => {
-              setSelectedChannel({
-                id: channel.iptv_channel_id,
-                name: channel.name || channel.iptv_channel_name,
-                logo: channel.logo,
-                url: channel.url,
-                sourceId: channel.source_id, // or a guide fix from there saves the match without its account
-                sourceName: channel.source_name
-              });
-              setActiveTab('player');
-            }}
-            fixGuideChannel={fixGuideChannel}
-            onFixGuideClose={() => setFixGuideChannel(null)}
-            onEpgMatch={handleEpgMatch}
-          />
-        );
-
-      case 'publish':
-        return (
-          <ResultView
-            onCopyToClipboard={copyToClipboard}
-            onBackToPlayer={() => setActiveTab('player')}
-            onGenerate={handleGenerate}
-            isGenerating={isGenerating}
-            matchedChannelsCount={Object.keys(matchedChannels).length}
-          />
-        );
+      case 'tvlists':
+        return <TvLists sources={userSources} />;
 
       case 'myiptvs':
         return (
@@ -339,12 +266,18 @@ function AppContent() {
             backLabel={TAB_LABELS[watchReturnTab] || 'Back'}
             onBack={() => setActiveTab(watchReturnTab || 'guide')}
             onTune={handleChannelSelect}
-            onFixGuide={(channel) => { setFixGuideChannel(channel); setActiveTab('editor'); }}
+            onFixGuide={setFixGuideChannel}
             onPipChange={setWatchPip}
             onShow={() => setActiveTab('player')}
           />
           </Suspense>
         </div>
+      )}
+      {fixGuideChannel && (
+        <Suspense fallback={null}>
+          <GuideFixDrawer channel={fixGuideChannel} sessionId={sessionId} matchedChannels={matchedChannels}
+            onEpgMatch={handleEpgMatch} onClose={() => setFixGuideChannel(null)} />
+        </Suspense>
       )}
     </AppLayout>
   );

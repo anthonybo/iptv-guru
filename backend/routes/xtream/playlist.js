@@ -1,44 +1,18 @@
-const fs = require('fs');
-const logger = require('../../config/logger');
-const { validateCredentials } = require('./credentials');
+/** get.php: the list as M3U. Built when asked, for the address it was asked on, so it never goes stale. */
+const { ofList } = require('../../services/tvLists/channels');
+const { guideIdOf } = require('./shape');
 
-/**
- * GET /api/xtream/get.php
- * Xtream-compatible endpoint for M3U playlist
- */
-async function playlist(req, res) {
-  const { username, password, type = 'm3u_plus', output = 'ts' } = req.query;
+const attr = (s) => String(s || '').replace(/["\r\n]/g, ' ').trim();
 
-  if (!username || !password) {
-    logger.error('Missing credentials for XTREAM M3U');
-    return res.status(400).send('Missing username or password');
+module.exports = async function playlist(req, res) {
+  const list = req.tvList;
+  const base = `${req.protocol}://${req.get('host')}`;
+  const login = `${encodeURIComponent(list.username)}/${encodeURIComponent(list.password)}`;
+  const guide = `${base}/xmltv.php?username=${encodeURIComponent(list.username)}&password=${encodeURIComponent(list.password)}`;
+  const lines = [`#EXTM3U url-tvg="${guide}" x-tvg-url="${guide}"`];
+  for (const c of await ofList(list)) {
+    lines.push(`#EXTINF:-1 tvg-id="${guideIdOf(c)}" tvg-chno="${c.number}" tvg-name="${attr(c.name)}" tvg-logo="${attr(c.logo)}" group-title="${attr(c.category)}",${attr(c.name)}`);
+    lines.push(`${base}/live/${login}/${c.id}.ts`);
   }
-
-  const credential = await validateCredentials(username, password);
-
-  if (!credential) {
-    logger.error('Invalid credentials for XTREAM M3U', { username });
-    return res.status(403).send('Invalid credentials');
-  }
-
-  logger.debug('Serving XTREAM M3U', { username, type, output, channelCount: credential.channel_count });
-
-  // Read M3U file from disk
-  try {
-    if (!credential.m3u_file || !fs.existsSync(credential.m3u_file)) {
-      logger.error('M3U file not found', { file: credential.m3u_file });
-      return res.status(404).send('M3U file not found');
-    }
-
-    const m3uContent = fs.readFileSync(credential.m3u_file, 'utf8');
-
-    res.set('Content-Type', 'application/x-mpegurl');
-    res.set('Content-Disposition', `attachment; filename="playlist_${username}.m3u"`);
-    res.send(m3uContent);
-  } catch (error) {
-    logger.error('Error reading M3U file:', error);
-    res.status(500).send('Error reading M3U file');
-  }
-}
-
-module.exports = playlist;
+  res.type('application/x-mpegurl').set('Content-Disposition', 'attachment; filename="playlist.m3u"').send(`${lines.join('\n')}\n`);
+};

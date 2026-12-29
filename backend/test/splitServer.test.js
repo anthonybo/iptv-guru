@@ -81,9 +81,9 @@ after(async () => {
 test('which requests are streams', () => {
   for (const p of ['/api/stream/s/c', '/stream/s/c', '/api/stream/resilient/s/c', '/api/stream/s/c/hls.m3u8', '/api/stream/s/c/segment1.ts',
     '/api/stream/hls/s/c/index.m3u8', '/api/stream/hls/status', '/api/stream/diagnostics', '/api/vod-stream/movie/1', '/api/vod-stream/capabilities',
-    '/api/xtream/live/u/p/1.ts', '/api/xtream/stream/1']) assert.equal(isStreamPath(p), true, p);
+    '/api/xtream/live/u/p/1.ts', '/live/u/p/1.ts', '/live/u/p/1', '/u/p/1', '/u/p/1.ts']) assert.equal(isStreamPath(p), true, p);
   for (const p of ['/api/stream/session-1', '/api/stream/xtream/s/live/1', '/api/stream-updates/s', '/api/stream-updates/s/x', '/api/xtream/get.php', '/api/xtream/player_api.php',
-    '/api/xtream/xmltv.php', '/api/vod/movies', '/api/multiview', '/api/tv/sync', '/', '/streams/x/y']) assert.equal(isStreamPath(p), false, p);
+    '/api/xtream/xmltv.php', '/api/vod/movies', '/api/multiview', '/api/tv/sync', '/', '/streams/x/y', '/player_api.php', '/xmltv.php', '/get.php', '/api/vod/1', '/api/tv-lists/1', '/api/xtream/1']) assert.equal(isStreamPath(p), false, p);
 });
 
 test('every route of the streaming routers is served by the streams process, except the two that need the main server', () => {

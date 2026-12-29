@@ -145,9 +145,6 @@ const SearchResults = ({
                             </svg>
                             Dummy EPG attached
                         </span>
-                        <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-600">
-                            Check IPTV Editor to verify
-                        </span>
                     </>
                 ) : (
                     <>

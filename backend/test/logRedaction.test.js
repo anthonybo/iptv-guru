@@ -27,3 +27,10 @@ test('leaves ordinary addresses readable', () => {
     assert.strictEqual(redact(line), line);
   }
 });
+
+test('a TV opening a channel of the user\'s own list leaves no login in the access log', () => {
+  const { redact } = require('../config/logger');
+  assert.equal(redact('GET /den/secret/41.ts 200 - 5 ms'), 'GET /[redacted]/[redacted]/41.ts 200 - 5 ms');
+  assert.equal(redact('[REQUEST] GET /live/den/secret/41 from ::1'), '[REQUEST] GET /live/[redacted]/[redacted]/41 from ::1');
+  assert.equal(redact('GET /api/things/12 200'), 'GET /api/things/12 200');
+});

@@ -4946,6 +4946,151 @@ ALTER TABLE ONLY public.youtube_favorites
     ADD CONSTRAINT youtube_favorites_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
+-- Name: tv_list_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tv_list_channels (
+    id integer NOT NULL,
+    list_id integer NOT NULL,
+    number integer NOT NULL,
+    name text NOT NULL,
+    logo text,
+    category text DEFAULT 'Other'::text NOT NULL,
+    epg_source_id text,
+    epg_channel_id text,
+    feeds jsonb DEFAULT '[]'::jsonb NOT NULL,
+    only_chosen boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: tv_list_channels_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.tv_list_channels_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: tv_list_channels_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.tv_list_channels_id_seq OWNED BY public.tv_list_channels.id;
+
+
+--
+-- Name: tv_lists; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tv_lists (
+    id integer NOT NULL,
+    user_id integer NOT NULL,
+    name text NOT NULL,
+    username text NOT NULL,
+    password text NOT NULL,
+    source_ids integer[],
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used timestamp with time zone
+);
+
+
+--
+-- Name: tv_lists_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.tv_lists_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: tv_lists_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.tv_lists_id_seq OWNED BY public.tv_lists.id;
+
+
+--
+-- Name: tv_list_channels id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_channels ALTER COLUMN id SET DEFAULT nextval('public.tv_list_channels_id_seq'::regclass);
+
+
+--
+-- Name: tv_lists id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_lists ALTER COLUMN id SET DEFAULT nextval('public.tv_lists_id_seq'::regclass);
+
+
+--
+-- Name: tv_list_channels tv_list_channels_list_id_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_channels
+    ADD CONSTRAINT tv_list_channels_list_id_number_key UNIQUE (list_id, number) DEFERRABLE INITIALLY DEFERRED;
+
+
+--
+-- Name: tv_list_channels tv_list_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_channels
+    ADD CONSTRAINT tv_list_channels_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tv_lists tv_lists_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_lists
+    ADD CONSTRAINT tv_lists_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tv_lists tv_lists_username_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_lists
+    ADD CONSTRAINT tv_lists_username_key UNIQUE (username);
+
+
+--
+-- Name: idx_tv_lists_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_tv_lists_user ON public.tv_lists USING btree (user_id);
+
+
+--
+-- Name: tv_list_channels tv_list_channels_list_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_channels
+    ADD CONSTRAINT tv_list_channels_list_id_fkey FOREIGN KEY (list_id) REFERENCES public.tv_lists(id) ON DELETE CASCADE;
+
+
+--
+-- Name: tv_lists tv_lists_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_lists
+    ADD CONSTRAINT tv_lists_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- PostgreSQL database dump complete
 --
 

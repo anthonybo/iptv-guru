@@ -39,6 +39,8 @@ const REDACTIONS = [
   [/\b(password|pass|pwd|username|user|token|play_token|api_key|apikey|auth)=([^&\s"'`]+)/gi, '$1=[redacted]'],
   // Xtream path form: /live/<user>/<pass>/<id>, also /movie/ and /series/
   [/\/(live|movie|series)\/([^/\s]+)\/([^/\s]+)\//gi, '/$1/[redacted]/[redacted]/'],
+  // The same without /live, in an access-log line of the user's own lists: GET /<user>/<pass>/<id>.ts
+  [/\b((?:GET|HEAD) \/)(?!api\/|stream\/)[^/\s]+\/[^/\s]+(?=\/\d+(?:\.\w+)?(?:[\s?]|$))/g, '$1[redacted]/[redacted]'],
   // Stalker MAC cookies
   [/\bmac=([0-9A-Fa-f]{2}(?:(?::|%3A)[0-9A-Fa-f]{2}){2,})/gi, 'mac=[redacted]'],
   // Bearer tokens

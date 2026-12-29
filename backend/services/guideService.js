@@ -141,4 +141,4 @@ async function getFeeds(userId, epgSourceId, epgChannelId) {
   return rows[0]?.feeds || [];
 }
 
-module.exports = { getLineup, getPrograms, getFeeds };
+module.exports = { getLineup, getPrograms, getFeeds, getChannels, DEFAULT_MARKET };

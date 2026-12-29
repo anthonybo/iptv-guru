@@ -53,7 +53,7 @@ export function createMatchActions({
             console.log('Dummy match saved:', response.data);
 
             // Update status with success message
-            setStatus(`✓ Successfully added "${m3uChannel.name}" with dummy EPG! Go to IPTV Editor to see it.`);
+            setStatus(`✓ Successfully added "${m3uChannel.name}" with a placeholder guide.`);
             setStatusType('success');
             setDummyEpgAdded(true);
 
@@ -136,7 +136,7 @@ export function createMatchActions({
             console.log('Channel added to Guide:', response.data);
 
             // Update status with success message
-            setStatus(`✓ Successfully added "${m3uChannel.name}" to Guide! Check IPTV Editor to see it.`);
+            setStatus(`✓ Successfully added "${m3uChannel.name}".`);
             setStatusType('success');
             setAddedToGuide(true);
 

@@ -45,6 +45,7 @@ app.use('/api/stream', require('./routes/stream'));
 app.use('/stream', require('./routes/stream'));
 app.use('/api/vod-stream', require('./routes/vodStream'));
 app.use('/api/xtream', require('./routes/xtream'));
+app.use(require('./routes/xtream'));
 
 require('./config/server/processHandlers');
 app.listen(PORT, () => logger.info(`[streams] on http://localhost:${PORT}, passing the rest to ${API_PORT}`));

@@ -31,7 +31,7 @@
 - **Accounts.** Bulk add from pasted text, health and expiry at a glance, and a ranking built from
   real stream tests.
 - **Channels.** Search every account at once; filter by category, account, guide data or feed health.
-- **Use it elsewhere.** Publish your matched channels and guide as an Xtream login for other players,
+- **Use it elsewhere.** Make your own channel lists, each with its own Xtream login and guide, for other players,
   or pair the companion Fire TV app.
 
 <p align="center">

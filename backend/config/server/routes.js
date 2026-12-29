@@ -10,7 +10,6 @@ module.exports = function mountRoutes(app) {
   // Clear require cache for routes in development to ensure fresh code loads
   if (process.env.NODE_ENV === 'development' || process.env.DEBUG === 'true') {
     const routesToClear = [
-      './routes/generate',
       './routes/liveEvents',
       './routes/epg',
       './routes/xtream'
@@ -32,7 +31,6 @@ module.exports = function mountRoutes(app) {
   const streamRoutes = require('../../routes/stream');
   const xtreamRoutes = require('../../routes/xtream');
   const loadRoute = require('../../routes/load');
-  const generateRoute = require('../../routes/generate');
   const downloadRoute = require('../../routes/download');
   const apiRoutes = require('../../routes/api');
   const indexRouter = require('../../routes/index');
@@ -108,7 +106,7 @@ module.exports = function mountRoutes(app) {
     '/api/source-refresh',
   ], foregroundWork.middleware);
   app.use('/api/load', loadRoute);
-  app.use('/api/generate', generateRoute);
+  app.use('/api/tv-lists', require('../../routes/tvLists')); // My channels: the user's own lists, one TV login each
   app.use('/api/download', downloadRoute);
   app.use('/api', apiRoutes);
   app.use('/api', indexRouter);
@@ -157,6 +155,9 @@ module.exports = function mountRoutes(app) {
 
   // Import routes for streaming
   app.use('/stream', require('../../routes/stream'));
+
+  // The same lists at the root, where TV apps look when given only this server's address.
+  app.use(xtreamRoutes);
 
   // Health check endpoint
   app.get('/api/health', (req, res) => {
