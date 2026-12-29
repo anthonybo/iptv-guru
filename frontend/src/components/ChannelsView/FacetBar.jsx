@@ -56,7 +56,7 @@ function Menu({ label, count, active, children, width = 'w-80', onOpen }) {
 
 function Option({ checked, onChange, children, count, note }) {
   return (
-    <label className="flex items-center gap-2.5 h-8 px-2 rounded-md text-[13px] text-slate-200 hover:bg-slate-800/70 cursor-pointer">
+    <label className="flex items-center gap-2.5 h-8 pointer-coarse:h-11 px-2 rounded-md text-[13px] text-slate-200 hover:bg-slate-800/70 cursor-pointer">
       <input type="checkbox" checked={checked} onChange={onChange} className="accent-cyan-400" />
       <span className="truncate">{children}</span>
       {note && <span className="text-[11px] text-slate-400 truncate">{note}</span>}

@@ -3,7 +3,8 @@ import { showToast } from '../Toast';
 import { getToken } from '../MultiView/slateData';
 import { ensureFontsLoaded } from '../MultiView/slateFonts';
 import { addToMultiview } from '../../utils/multiviewManager';
-import useMediaQuery, { PHONE_QUERY } from '../../hooks/useMediaQuery';
+import useMediaQuery, { STACKED_QUERY } from '../../hooks/useMediaQuery';
+import ChannelList, { laterTimes } from './ChannelList';
 import './CouchGuide.css';
 
 /**
@@ -22,11 +23,6 @@ import './CouchGuide.css';
  * view gets near the end of what is loaded; a channel's feeds only on Watch.
  */
 const SPAN_MIN = 150;
-// Phones (2026-11-28): 150 min across ~260 px left 30-min cells ~50 px wide; 90 min reads.
-const PHONE_SPAN_MIN = 90;
-function useSpanMin() {
-  return useMediaQuery(PHONE_QUERY) ? PHONE_SPAN_MIN : SPAN_MIN;
-}
 const STEP_MIN = 30;
 const VISIBLE_ROWS = 5;
 const IDLE_SNAP_MS = 10 * 60 * 1000;
@@ -66,7 +62,8 @@ function isMatchup(p) {
 }
 
 export default function CouchGuide({ onChannelSelect }) {
-  const spanMin = useSpanMin();
+  const stacked = useMediaQuery(STACKED_QUERY);   // touch screens and narrow windows: a list instead
+  const [scrollTo, setScrollTo] = useState(null);
   const [data, setData] = useState(null);          // { channels, guideUpdatedAt }
   const [programs, setPrograms] = useState({});    // channel key → listings, merged across chunks
   const [loadedTo, setLoadedTo] = useState(0);
@@ -167,7 +164,7 @@ export default function CouchGuide({ onChannelSelect }) {
   }, [load]);
 
   useEffect(() => { try { localStorage.setItem(DISTANCE_KEY, distance); } catch { /* private mode */ } }, [distance]);
-  useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, [data]);
+  useEffect(() => { if (!stacked) rootRef.current?.focus({ preventScroll: true }); }, [data, stacked]);
 
   const allChannels = useMemo(
     () => (data?.channels || []).map(c => ({ ...c, programs: programs[c.key] || [] })),
@@ -181,7 +178,7 @@ export default function CouchGuide({ onChannelSelect }) {
     return m;
   }, [data]);
 
-  const winEnd = winStart + spanMin * MIN;
+  const winEnd = winStart + SPAN_MIN * MIN;
   useEffect(() => {
     if (loadedTo && winEnd + 60 * MIN > loadedTo) loadMore(loadedTo);
   }, [winEnd, loadedTo, loadMore]);
@@ -298,11 +295,14 @@ export default function CouchGuide({ onChannelSelect }) {
   const closeSearch = () => { setSearchOpen(false); setQuery(''); setHit(0); rootRef.current?.focus({ preventScroll: true }); };
   const pick = (r) => {
     if (!r) return;
+    const later = r.kind === 'show' && t(r.program.start) > Date.now();
+    if (stacked && !later) { closeSearch(); watch(r.channel); return; }
+    setScrollTo(r.channel.key);
     followRow.current = true;
     lastInput.current = Date.now();
     setCategory('All');
     setRow(Math.max(0, allChannels.indexOf(r.channel)));
-    if (r.kind === 'show' && t(r.program.start) > Date.now()) {
+    if (later) {
       followNow.current = false;
       setFocusTime(t(r.program.start) + 1);
       setWinStart(floorTo(t(r.program.start) - 20 * MIN, STEP_MIN));
@@ -355,8 +355,8 @@ export default function CouchGuide({ onChannelSelect }) {
   // Listings past loadedTo haven't arrived yet; they shimmer until the chunk lands.
   const pendingFrom = loadedTo ? Math.max(loadedTo, winStart) : winEnd;
   wheelState.current = { first, count: channels.length };
-  const pct = (ms) => Math.max(0, Math.min(100, ((ms - winStart) / (spanMin * MIN)) * 100));
-  const ticks = [0, 30, 60, 90, 120].filter(m => m < spanMin).map(m => winStart + m * MIN);
+  const pct = (ms) => Math.max(0, Math.min(100, ((ms - winStart) / (SPAN_MIN * MIN)) * 100));
+  const ticks = [0, 30, 60, 90, 120].map(m => winStart + m * MIN);
   const updated = data?.guideUpdatedAt ? Math.round((now - t(data.guideUpdatedAt)) / MIN) : null;
 
   let body;
@@ -377,6 +377,29 @@ export default function CouchGuide({ onChannelSelect }) {
         <p>The background guide sync links TV networks and your local stations to the channels in your accounts.
           It runs every 30 minutes; the Guide status at the bottom of the sidebar shows when it's working.</p>
       </div>
+    );
+  } else if (stacked) {
+    const at = focusTime > now + MIN ? focusTime : now;
+    const goTo = (ms) => { lastInput.current = Date.now(); followNow.current = false; setFocusTime(ms + 1); setWinStart(ms); };
+    body = (
+      <>
+        <div className="cg-bar2">
+          <div className="cg-cats" role="tablist" aria-label="Category">
+            {CATEGORIES.filter(c => counts[c]).map(c => (
+              <button key={c} type="button" role="tab" aria-selected={c === category} className={c === category ? 'on' : ''}
+                onClick={() => { setCategory(c); setScrollTo(null); }}>{c} <span className="num">{counts[c]}</span></button>
+            ))}
+          </div>
+          <div className="cg-times" role="group" aria-label="Time">
+            <button type="button" aria-pressed={at === now} className={at === now ? 'on' : ''} onClick={backToNow}>On now</button>
+            {laterTimes(now).map(ms => (
+              <button key={ms} type="button" className={`num ${at === ms + 1 ? 'on' : ''}`} aria-pressed={at === ms + 1} onClick={() => goTo(ms)}>{fmt(ms)}</button>
+            ))}
+          </div>
+          <div className={`cg-loadbar ${fetching ? 'on' : ''}`} role="progressbar" aria-label="Loading later listings" aria-hidden={!fetching} />
+        </div>
+        <ChannelList channels={channels} listOf={c => c.programs} now={now} at={at} scrollTo={scrollTo} onPick={watch} />
+      </>
     );
   } else {
     const game = focused?.game || null;
@@ -525,8 +548,8 @@ export default function CouchGuide({ onChannelSelect }) {
   }
 
   return (
-    <div ref={rootRef} className={`cg-root ${distance}`} tabIndex={0} onKeyDown={onKeyDown}
-      aria-label="TV guide. Arrow keys move, Enter watches, W adds to the wall.">
+    <div ref={rootRef} className={`cg-root ${stacked ? 'stacked' : distance}`} tabIndex={stacked ? undefined : 0} onKeyDown={stacked ? undefined : onKeyDown}
+      aria-label={stacked ? 'TV guide' : 'TV guide. Arrow keys move, Enter watches, W adds to the wall.'}>
       <div className="cg-search" role="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
         <input ref={searchRef} type="search" value={query} placeholder="Search channels and shows"

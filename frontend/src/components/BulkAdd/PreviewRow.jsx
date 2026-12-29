@@ -88,7 +88,7 @@ export const renderPreviewRow = (entry, i, { accountCheck, toggleEntry, handleRe
             e.stopPropagation();
             handleRemove(i);
           }}
-          className="shrink-0 -mr-1 p-1.5 rounded-md text-slate-500 hover:text-red-400 hover:bg-slate-800/80 transition-colors opacity-0 group-hover:opacity-100 focus:opacity-100"
+          className="shrink-0 -mr-1 p-1.5 rounded-md text-slate-500 hover:text-red-400 hover:bg-slate-800/80 transition-colors opacity-0 touch-show group-hover:opacity-100 focus:opacity-100"
           title="Remove from list"
           aria-label="Remove from list"
         >

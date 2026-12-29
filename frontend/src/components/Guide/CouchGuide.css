@@ -146,28 +146,19 @@
 .cg-rtext em { font-style: normal; color: var(--live-ink); font-weight: 700; }
 .cg-results li.cg-noresult { color: var(--faint); cursor: default; font-size: .9em; }
 
-/* Phones (2026-11-28): a narrow channel column (logo only), tighter gutters, a smaller
-   title, categories that scroll sideways, and no keyboard hints on touch screens. */
-@media (max-width: 639px) {
-  .cg-hero { padding: 4.25em 1.25em .75em; }
-  .cg-hero h1 { font-size: 2.6em; }
-  .cg-hero p { -webkit-line-clamp: 2; }
-  .cg-marks { width: 100%; height: 55%; opacity: .35; }
-  .cg-cats { flex-wrap: nowrap; overflow-x: auto; padding: 0 1.25em .75em; scrollbar-width: none; }
-  .cg-cats::-webkit-scrollbar { display: none; }
-  .cg-cats button { flex: none; padding: .55em 1em; }
-  .cg-head, .cg-row { grid-template-columns: 5.5em 1fr; padding: 0 1em; }
-  .cg-ch { gap: 0; }
-  .cg-ch .n { display: none; }
-  .cg-head > span:first-child { visibility: hidden; } /* the date collided with the first hour */
-  .cg-ch .cg-logo { width: 5em; height: 2.5em; }
-  .cg-search { left: 1.25em; width: calc(100% - 8em); }
-  .cg-corner { right: 1.25em; top: 1.6em; }
-  .cg-corner .cg-pill, .cg-dist { display: none; }
-  .cg-clock { font-size: 1.6em; }
-  .cg-search input { font-size: 16px; }
-}
-@media (hover: none) {
-  .cg-hint kbd, .cg-search kbd { display: none; }
-  .cg-hint > span:not(.cg-faint) { display: none; }
-}
+/* Touch screens and narrow windows (STACKED_QUERY): search, categories and times stay on top,
+   the channels are one long list the page scrolls. */
+.cg-root.stacked { display: block; height: auto; min-height: 100%; overflow: visible; font-size: 14px; }
+.stacked .cg-search { position: relative; top: auto; left: auto; width: auto; margin: 0 16px; height: 44px; }
+.stacked .cg-search input { font-size: 16px; } /* smaller, and iPhones zoom the page in */
+.stacked .cg-search kbd, .stacked .cg-corner { display: none; }
+.stacked .cg-search { margin-top: 12px; }
+.stacked .cg-results { max-height: 60dvh; }
+.stacked .cg-results li { min-height: 48px; }
+.cg-bar2 { position: sticky; top: 0; z-index: 5; padding-top: 10px; background: var(--ground); }
+.stacked .cg-cats, .cg-times { display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; padding: 0 16px 10px; scrollbar-width: none; overscroll-behavior-x: contain; }
+.stacked .cg-cats::-webkit-scrollbar, .cg-times::-webkit-scrollbar { display: none; }
+.stacked .cg-cats button { flex: none; min-height: 40px; padding: 0 16px; font-size: 14px; }
+.cg-times button { flex: none; min-height: 40px; padding: 0 4px; margin-right: 10px; color: var(--dim); font-weight: 600; font-size: 14px; border-bottom: 2px solid transparent; }
+.cg-times button.on { color: var(--text); border-color: var(--live); }
+.stacked .cg-loadbar { margin: 0; }

@@ -14,6 +14,7 @@ import {
 import { SortableStreamCell } from './StreamCell';
 import { getGridContainerStyle, getStreamGridPosition } from './layoutModes';
 import { calculateLayout } from '../../utils/multiviewManager';
+import useMediaQuery, { PHONE_QUERY } from '../../hooks/useMediaQuery';
 
 const keyOf = (s) => `${s.sourceId}_${s.id}_${s._refreshKey || ''}`;
 // Stable identity for the parked set — excludes _refreshKey (which changes
@@ -132,6 +133,11 @@ const MultiViewGrid = ({
     };
   }, [layoutMode, isTheatreMode, activeStreams.length, shelfExpanded]);
 
+  // A phone held upright: whole-width 16:9 pictures under each other. Side by side they were
+  // half a screen wide between black bars.
+  const phone = useMediaQuery(PHONE_QUERY);
+  const phoneStyle = { position: 'relative', display: 'grid', gap: 10, ...(shelfExpanded ? { paddingBottom: `${SHELF_H}px` } : {}) };
+
   // Responsive parked-tile width: clamp(min readable, even split, max).
   const wExpr = `min(200px, (100% - ${SHELF_PAD * 2 + Math.max(0, minCount - 1) * SHELF_GAP}px) / ${minCount || 1})`;
   const shelfTileStyle = useCallback((idx) => ({
@@ -224,7 +230,7 @@ const MultiViewGrid = ({
           </div>
           <h3 className="text-xl font-semibold text-slate-300 mb-2">No Streams Yet</h3>
           <p className="text-slate-500 max-w-md mx-auto">
-            Add streams to multiview by clicking the <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-sm font-mono">+</span> button on any player.
+            Add streams to Multi-View with the <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-sm font-mono">+</span> button on any player.
           </p>
           <p className="text-slate-600 text-sm mt-2">
             Your streams will persist even after leaving this page.
@@ -246,8 +252,8 @@ const MultiViewGrid = ({
             layout. Parked streams stay in this same map (so they never
             remount) and just get absolute shelf positioning. */}
         <div
-          className="h-full"
-          style={containerStyle}
+          className={phone ? '' : 'h-full'}
+          style={phone ? phoneStyle : containerStyle}
         >
           {streams.map((stream) => {
             const streamKey = keyOf(stream);
@@ -314,7 +320,7 @@ const MultiViewGrid = ({
             );
             const style = {
               order: visualOrder,
-              ...(gridColumn || gridRow ? { gridColumn, gridRow } : {})
+              ...(phone ? { aspectRatio: '16 / 9' } : gridColumn || gridRow ? { gridColumn, gridRow } : {})
             };
 
             return (

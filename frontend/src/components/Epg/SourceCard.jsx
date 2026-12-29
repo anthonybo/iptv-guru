@@ -57,7 +57,7 @@ const SourceCard = ({
 
   return (
     <article
-      className={`rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5 shadow-lg shadow-slate-950/20 transition-colors hover:border-slate-700 hover:bg-slate-900 ${
+      className={`min-w-0 rounded-2xl border border-slate-800/80 bg-slate-900/70 p-5 shadow-lg shadow-slate-950/20 transition-colors hover:border-slate-700 hover:bg-slate-900 ${
         statusKey === 'disabled' ? 'opacity-60' : ''
       }`}
     >
@@ -67,7 +67,7 @@ const SourceCard = ({
             {source.name || source.title || 'Unnamed Source'}
           </p>
           {source.url && (
-            <p className="mt-1 break-words text-xs font-mono text-slate-500">
+            <p className="mt-1 break-all text-xs font-mono text-slate-500">
               {source.url}
             </p>
           )}

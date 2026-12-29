@@ -18,7 +18,7 @@ const ConfigurationTabs = ({
   };
 
   return (
-    <div className={`${embedded ? 'mt-2' : 'mt-8'} flex items-center gap-2 border-b border-slate-800/70 pb-2`}>
+    <div className={`${embedded ? 'mt-2' : 'mt-8'} flex items-center gap-2 max-sm:gap-0 overflow-x-auto whitespace-nowrap border-b border-slate-800/70 pb-2`}>
 
       {isXtreamAllowed && (
         <button

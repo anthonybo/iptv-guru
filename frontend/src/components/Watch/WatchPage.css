@@ -237,3 +237,51 @@
 .wp-pipnote .wp-btn { margin-top: 8px; }
 .wp-i.lg { width: 36px; height: 36px; color: var(--dim); }
 .wp-root .wp-btn.quiet.on { color: #fff; background: rgba(255,255,255,.16) !important; }
+
+/* Touch screens and narrow windows (STACKED_QUERY): the picture across the top and staying there,
+   then the programme, the buttons and the guide as a list, scrolled by the page. */
+.wp-root.stacked { --gut: 16px; height: auto; min-height: 100%; overflow: visible; font-size: 14px; }
+.stacked .wp-main { height: auto; padding: 0; }
+.stacked .wp-top { height: 48px; padding: 0 12px 0 4px; gap: 4px; }
+.stacked .wp-top .wp-pill, .stacked .wp-clock, .stacked .wp-hints { display: none; }
+.stacked .wp-upper { --w: min(100cqw, calc(62dvh * 16 / 9)); display: contents; }
+.stacked .wp-stage { position: sticky; top: 0; z-index: 10; margin: 0 auto; border-radius: 0; box-shadow: 0 0 0 100vmax #000; clip-path: inset(0 -100vmax); }
+.stacked .wp-stage:fullscreen { width: 100%; height: 100%; aspect-ratio: auto; clip-path: none; }
+.stacked .wp-info { display: block; height: auto; padding: 16px var(--gut) 20px; }
+.stacked .wp-state .wp-dot, .stacked .wp-state.watch { font-size: 0; }
+.stacked .wp-state.watch { height: auto; justify-content: flex-end; float: right; }
+.stacked .wp-state.watch .wp-dot { display: none; }
+.stacked .wp-fix { min-height: 32px; font-size: 13px; }
+.stacked .wp-chrow { margin-top: 0; min-height: 32px; }
+.stacked .wp-pane h1 { font-size: clamp(28px, 8.5cqw, 44px); line-height: 1; -webkit-line-clamp: 3; }
+.stacked .wp-ep { white-space: normal; }
+.stacked .wp-meta { flex-wrap: wrap; gap: 6px 12px; }
+.stacked .wp-desc { font-size: 15px; -webkit-line-clamp: 4; }
+.stacked .wp-next { white-space: normal; }
+.stacked .wp-grow { min-height: 18px; }
+.stacked .wp-btn:not(.sm), .stacked .wp-btn.icon { min-height: 44px; }
+.stacked .wp-btn.icon:not(.sm) { width: 44px; }
+.stacked .wp-btn.sm { height: 36px; }
+.stacked .wp-btn kbd, .stacked .wp-feedbox kbd, .stacked .wp-pipnote kbd { display: none; }
+.stacked .wp-link { padding: 8px 0; }
+
+/* The controls: shown by a tap, and not touchable before. Phones set the volume with their own buttons. */
+.stacked .wp-ctrl { opacity: 0; pointer-events: none; height: 64px; }
+.stacked .wp-stage.tapped .wp-ctrl { opacity: 1; pointer-events: auto; }
+.stacked .wp-vol, .stacked .wp-guidebtn, .stacked .wp-ctrl-t { display: none; }
+@media (pointer: fine) { .stacked .wp-stage:hover .wp-ctrl { opacity: 1; pointer-events: auto; } .stacked .wp-vol { display: block; } }
+.stacked .wp-onair { display: none; }
+.stacked .wp-q { top: 8px; right: 8px; opacity: 0; transition: opacity .2s; }
+.stacked .wp-stage.tapped .wp-q { opacity: 1; }
+
+/* Feeds and playback open as sheets from the bottom, above the app's own menu bar. */
+.stacked .wp-feeds, .stacked .wp-menu { position: fixed; z-index: 60; inset: auto 0 0 0; width: auto; max-height: 80dvh; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); box-shadow: 0 0 0 100vmax rgba(0,0,0,.6); }
+.stacked .wp-menu { padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
+.stacked .wp-menu button { min-height: 52px; }
+
+.wp-list > h2 { margin: 0; padding: 14px var(--gut) 10px; font-size: 17px; font-weight: 700; }
+.wp-list > p { margin: 0; padding: 0 var(--gut) 16px; color: var(--dim); }
+@media (orientation: landscape) and (max-height: 500px) {
+  .stacked .wp-upper { --w: min(100cqw, calc((100dvh - 48px) * 16 / 9)); }
+  .stacked .wp-stage { position: relative; } /* it fills the screen; stuck, nothing else would ever show */
+}

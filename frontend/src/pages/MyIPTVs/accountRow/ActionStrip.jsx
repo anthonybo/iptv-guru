@@ -47,7 +47,7 @@ const ActionStrip = ({
       <div className={`flex items-center gap-0.5 ${
         isRefreshActive || isTesting || refreshMenuOpen
           ? 'opacity-100'
-          : 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100'
+          : 'opacity-0 touch-show group-hover/row:opacity-100 focus-within:opacity-100'
       } transition-opacity`}>
         {(source.type === 'xtream' || source.type === 'stalker') && (
           <>

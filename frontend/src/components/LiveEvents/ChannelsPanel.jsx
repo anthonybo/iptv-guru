@@ -11,12 +11,12 @@ const ChannelsPanel = ({
     <>
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/50 z-40"
+        className="fixed inset-0 !m-0 bg-black/50 z-[70]"
         onClick={handleCloseSidePanel}
       />
 
       {/* Side Panel */}
-      <div className="fixed right-0 top-0 bottom-0 w-full sm:w-[700px] bg-slate-900 border-l border-slate-800 shadow-2xl z-50 flex flex-col">
+      <div className="fixed right-0 top-0 bottom-0 !m-0 w-full sm:w-[700px] bg-slate-900 border-l border-slate-800 shadow-2xl z-[71] flex flex-col pb-[env(safe-area-inset-bottom)]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 p-4">
           <div className="flex-1">

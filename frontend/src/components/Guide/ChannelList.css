@@ -1,0 +1,20 @@
+/* The guide as a list. Colours and fonts come from the page around it (.cg-root, .wp-root). */
+.cl-list { list-style: none; margin: 0; padding: 0; }
+.cl-list li { content-visibility: auto; contain-intrinsic-size: auto 88px; border-top: 1px solid rgba(255,255,255,.07); }
+.cl-list li button { width: 100%; min-height: 76px; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; align-items: center; padding: 10px 16px; text-align: left; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.cl-list li button:active { background: var(--raised); }
+.cl-list li button.playing { background: rgba(229,9,20,.1); box-shadow: inset 3px 0 0 var(--live); }
+.cl-ch { display: grid; justify-items: center; gap: 4px; min-width: 0; }
+.cl-ch img { width: 64px; height: 30px; object-fit: contain; }
+.cl-ch img.ink { filter: brightness(0) invert(1); opacity: .92; }
+.cl-ch b { font-size: 12px; line-height: 1.2; font-weight: 700; text-align: center; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.cl-ch small { font-size: 12px; font-weight: 600; color: var(--faint); font-variant-numeric: tabular-nums; }
+.cl-show { display: grid; gap: 3px; min-width: 0; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.cl-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cl-title b { font-size: 16px; line-height: 1.3; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-live { flex: none; padding: 2px 5px; border-radius: 3px; background: var(--live); color: #fff; font: 800 10px/1.2 var(--body); letter-spacing: .04em; }
+.cl-meta, .cl-next { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-meta em { font-style: normal; font-weight: 700; color: var(--live-ink); margin-right: 8px; }
+.cl-next { color: var(--faint); }
+.cl-bar { height: 3px; margin: 2px 0; border-radius: 3px; background: rgba(255,255,255,.14); overflow: hidden; }
+.cl-bar i { display: block; height: 100%; background: var(--text); }

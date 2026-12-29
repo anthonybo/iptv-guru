@@ -139,7 +139,7 @@ function MediaItem({ m, postUrl, onExpandImage }) {
         <button
           onClick={(e) => { e.stopPropagation(); onExpandImage(m.url || m.thumb); }}
           aria-label="Expand image" title="Expand"
-          className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white/90 opacity-0 group-hover/media:opacity-100 transition hover:bg-black/80"
+          className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white/90 opacity-0 touch-show group-hover/media:opacity-100 transition hover:bg-black/80"
         >
           {ExpandIcon}
         </button>
@@ -183,7 +183,7 @@ function MediaItem({ m, postUrl, onExpandImage }) {
       <button
         onClick={enterFs}
         aria-label="Fullscreen" title="Fullscreen"
-        className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white/90 opacity-0 group-hover/media:opacity-100 transition hover:bg-black/80"
+        className="absolute top-1 right-1 p-1 rounded bg-black/60 text-white/90 opacity-0 touch-show group-hover/media:opacity-100 transition hover:bg-black/80"
       >
         {ExpandIcon}
       </button>

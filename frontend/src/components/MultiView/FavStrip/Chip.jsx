@@ -159,7 +159,7 @@ export default React.forwardRef(function Chip({
           tabIndex={-1}
           onClick={(e) => { e.stopPropagation(); onRemove?.(); }}
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-0 right-0 opacity-0 group-hover/chip:opacity-100 transition flex items-center justify-center w-3.5 h-3.5 rounded-bl-md bg-zinc-950/90 text-zinc-500 hover:text-rose-300"
+          className="absolute top-0 right-0 opacity-0 touch-show group-hover/chip:opacity-100 transition flex items-center justify-center w-3.5 h-3.5 rounded-bl-md bg-zinc-950/90 text-zinc-500 hover:text-rose-300"
           title="Remove from presets"
         >
           <svg className="w-2 h-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">

@@ -35,6 +35,9 @@ import ProgramInfo from './ProgramInfo';
 import FeedsPopover from './FeedsPopover';
 import PlaybackMenu from './PlaybackMenu';
 import GuideStrip from './GuideStrip';
+import { applyMuted } from '../../utils/player/startVideo';
+import ChannelList from '../Guide/ChannelList';
+import useMediaQuery, { STACKED_QUERY } from '../../hooks/useMediaQuery';
 import { copyToClipboard } from '../../utils/copyToClipboard';
 import './WatchPage.css';
 
@@ -53,6 +56,7 @@ export default function WatchPage({
   onShow
 }) {
   useEffect(() => { ensureFontsLoaded(); }, []);
+  const stacked = useMediaQuery(STACKED_QUERY);   // one scrolling column, with the guide as a list
   const { lineup, lineupError, now, loadLineup } = useLineup();
 
   const channels = useMemo(() => lineup?.channels || [], [lineup]);
@@ -158,7 +162,7 @@ export default function WatchPage({
   const onVideoElement = useCallback((el) => {
     videoRef.current = el;
     if (!el) return;
-    el.muted = muted;
+    applyMuted(el, muted);
     el.addEventListener('pause', () => setPaused(true));
     el.addEventListener('play', () => setPaused(false));
     el.addEventListener('enterpictureinpicture', () => { setPip(true); pipCallbacks.current.onPipChange?.(true); });
@@ -203,8 +207,20 @@ export default function WatchPage({
   const fullscreen = () => {
     const el = stageRef.current;
     if (!el) return;
-    if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.();
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (el.requestFullscreen) el.requestFullscreen();
+    else videoRef.current?.webkitEnterFullscreen?.(); // iPhones only let the video itself fill the screen
   };
+  // A finger has no hover: a tap on the picture shows its controls for a while.
+  const [tapped, setTapped] = useState(false);
+  const tapTimer = useRef(null);
+  const showControls = () => {
+    if (!stacked) return;
+    setTapped(true);
+    clearTimeout(tapTimer.current);
+    tapTimer.current = setTimeout(() => setTapped(false), 4000);
+  };
+  useEffect(() => () => clearTimeout(tapTimer.current), []);
 
   // ---------- strip ----------
   const [hi, setHi] = useState(null);            // highlighted row index; null = the playing row
@@ -346,7 +362,7 @@ export default function WatchPage({
   const keyState = useRef({});
   keyState.current = { active, move, tune, hiCh, previewing, flip, feedsOpen, menuOpen, onBack, addToWall, togglePause, toggleMute, togglePip };
   useWatchKeys(keyState, { setFeedsOpen, setMenuOpen, setGuideHidden, setConfirmKey, setHi });
-  useEffect(() => { if (videoRef.current) videoRef.current.muted = muted; }, [muted]);
+  useEffect(() => { if (videoRef.current) applyMuted(videoRef.current, muted); }, [muted]);
 
   // ---------- what the info column shows ----------
   const subject = previewing ? hiCh : guideCh;
@@ -378,7 +394,7 @@ export default function WatchPage({
   }
 
   return (
-    <div className={`wp-root ${guideHidden ? 'theatre' : ''}`}>
+    <div className={`wp-root ${stacked ? 'stacked' : guideHidden ? 'theatre' : ''}`}>
       <div className="wp-main">
         <header className="wp-top">
           <button type="button" className="wp-btn quiet" onClick={onBack} title="Back (Esc)">
@@ -399,7 +415,7 @@ export default function WatchPage({
         </header>
 
         <section className="wp-upper">
-          <div className="wp-stage" ref={stageRef}>
+          <div className={`wp-stage ${tapped || paused ? 'tapped' : ''}`} ref={stageRef} onClick={showControls}>
             {gaveUp ? (
               <div className="wp-gaveup">
                 <h2>Couldn&rsquo;t play {playingName}</h2>
@@ -520,7 +536,15 @@ export default function WatchPage({
           </aside>
         </section>
 
-        {!guideHidden && (
+        {stacked && (
+          <section className="wp-list" aria-label="What else is on">
+            <h2>What else is on</h2>
+            {!lineup && !lineupError && <p>Loading the guide…</p>}
+            {lineupError && <p>Couldn&rsquo;t load the guide: {lineupError} <button type="button" className="wp-link" onClick={loadLineup}>Try again</button></p>}
+            <ChannelList channels={channels} listOf={listOf} now={now} playingKey={guideCh?.key} onPick={tune} />
+          </section>
+        )}
+        {!guideHidden && !stacked && (
           <GuideStrip
             now={now} channels={channels} cursor={cursor} ticks={ticks} pct={pct} stripRef={stripRef}
             lineup={lineup} lineupError={lineupError} loadLineup={loadLineup}

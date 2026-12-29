@@ -392,7 +392,7 @@ const MultiViewPage = ({ sessionId }) => {
   const dockWidth = panels.minimizedPanels.length > 0 ? 48 : 0;
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ background: '#0e0f12' }}>
+    <div className="flex h-dvh overflow-hidden max-md:h-[calc(100dvh-3.5rem-env(safe-area-inset-bottom))]" style={{ background: '#0e0f12' }}>
       {/* Left rail — page-scoped controls. Hidden in theatre mode for
           true distraction-free viewing. */}
       {!isTheatreMode && chrome.rail !== 'open' && (

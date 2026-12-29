@@ -70,7 +70,7 @@ export function RowHeading({ title, note, onSeeAll, badge }) {
       {badge}
       {title}
       {onSeeAll && (
-        <button type="button" onClick={onSeeAll} className="text-[13px] font-semibold text-white/50 transition hover:text-white focus-visible:outline-none focus-visible:text-white">
+        <button type="button" onClick={onSeeAll} className="pointer-coarse:py-2.5 text-[13px] font-semibold text-white/50 transition hover:text-white focus-visible:outline-none focus-visible:text-white">
           See all ›
         </button>
       )}
@@ -122,7 +122,7 @@ export function ContinueRow({ items, onOpen, onRemove }) {
               onClick={() => onRemove(p)}
               aria-label={`Remove ${p.title} from Continue Watching`}
               title="Remove from Continue Watching"
-              className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 transition hover:text-white focus-visible:opacity-100 group-hover/c:opacity-100"
+              className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 touch-show transition hover:text-white focus-visible:opacity-100 group-hover/c:opacity-100"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="h-3.5 w-3.5" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
             </button>

@@ -93,7 +93,7 @@ const PopoverRow = ({
 
         {/* Action menu on hover — remove-from-folder + delete */}
         {!isLive && (
-          <div className="flex-shrink-0 flex items-center gap-0.5 opacity-0 group-hover/row:opacity-100 transition-opacity">
+          <div className="flex-shrink-0 flex items-center gap-0.5 opacity-0 touch-show group-hover/row:opacity-100 transition-opacity">
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onMoveOut?.(); }}

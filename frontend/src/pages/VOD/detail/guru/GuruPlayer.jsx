@@ -62,9 +62,11 @@ export default function GuruPlayer({
     return () => { document.body.style.overflow = prev; };
   }, []);
 
+  const touch = useRef(false);
   const toggleFull = useCallback(() => {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-    else root.current?.requestFullscreen?.().catch(() => {});
+    else if (root.current?.requestFullscreen) root.current.requestFullscreen().catch(() => {});
+    else root.current?.querySelector('video')?.webkitEnterFullscreen?.(); // iPhones only let the video itself fill the screen
   }, []);
   useEffect(() => {
     const on = () => setFull(!!document.fullscreenElement);
@@ -154,13 +156,14 @@ export default function GuruPlayer({
           poster && <img src={poster} alt="" className="h-full w-full object-cover opacity-40" />
         )}
       </div>
-      {/* Click the picture to pause, double-click for full screen */}
+      {/* Click the picture to pause, double-click for full screen. A tap only brings up the controls. */}
       <button
         type="button"
         aria-label={st.paused ? 'Play' : 'Pause'}
         tabIndex={-1}
         className="absolute inset-0 cursor-[inherit]"
-        onClick={() => { if (panel) setPanel(false); else player.current?.toggle(); }}
+        onPointerDown={(e) => { touch.current = e.pointerType === 'touch'; }}
+        onClick={() => { if (panel) setPanel(false); else if (!touch.current) player.current?.toggle(); }}
         onDoubleClick={toggleFull}
       />
 
@@ -231,7 +234,8 @@ export default function GuruPlayer({
       {/* Bottom: timeline and controls */}
       <div className={`absolute inset-x-0 bottom-0 z-[5] transition-opacity duration-300 ${showControls ? 'opacity-100' : 'pointer-events-none opacity-0'}`}>
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-black/85 to-transparent" />
-        <div className="relative px-4 pb-3 sm:px-6">
+        <div className="relative px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-6">
+          <p className="mb-1 truncate text-[15px] font-bold sm:hidden">{subtitle ? `${title} · ${subtitle}` : title}</p>
           <Scrubber pos={st.pos} duration={st.duration} buffered={st.buffered} canSeek={canSeek} onSeek={(t) => player.current?.seek(t)} />
           <div className="mt-1 flex items-center gap-1">
             <button type="button" onClick={() => player.current?.toggle()} className={btn} aria-label={st.paused ? 'Play' : 'Pause'}>
@@ -239,7 +243,7 @@ export default function GuruPlayer({
             </button>
             {canSeek && <button type="button" onClick={() => seekBy(-10)} className={btn} aria-label="Back 10 seconds"><Icon name="back10" /></button>}
             {canSeek && <button type="button" onClick={() => seekBy(10)} className={btn} aria-label="Forward 10 seconds"><Icon name="fwd10" /></button>}
-            <div className="group/vol flex items-center">
+            <div className="group/vol flex items-center [@media(hover:none)]:hidden">
               <button type="button" onClick={() => setSound((s) => ({ ...s, muted: !s.muted }))} className={btn} aria-label={sound.muted ? 'Unmute' : 'Mute'}>
                 <Icon name={sound.muted || sound.volume === 0 ? 'muted' : 'volume'} />
               </button>
@@ -254,7 +258,7 @@ export default function GuruPlayer({
             <span className="ml-2 whitespace-nowrap text-[13.5px] tabular-nums text-white/75">
               {clock(st.pos)}{remaining != null && <span className="text-white/45"> / {clock(st.duration)}</span>}
             </span>
-            <div className="min-w-0 flex-1 px-3">
+            <div className="min-w-0 flex-1 px-3 max-sm:invisible">
               <p className="truncate text-[16px] font-bold leading-tight">{subtitle || title}</p>
               {subtitle && <p className="truncate text-[13px] text-white/60">{title}</p>}
             </div>

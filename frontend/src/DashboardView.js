@@ -180,7 +180,7 @@ const DashboardView = () => {
   const { streams, bandwidth, requests, connections, system } = metrics;
 
   return (
-    <div className="min-h-screen bg-slate-950 p-6">
+    <div className="min-h-full bg-slate-950 p-4 sm:p-6">
       {/* Header */}
       <div className="mb-6">
         <div className="flex items-center justify-between">

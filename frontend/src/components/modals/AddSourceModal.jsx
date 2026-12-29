@@ -73,7 +73,7 @@ export default function AddSourceModal() {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-200 ${
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 max-sm:p-2 transition-opacity duration-200 ${
         showAddModal ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
       style={{
@@ -84,7 +84,7 @@ export default function AddSourceModal() {
       }}
     >
       <div
-        className={`relative w-full ${modalWidth} max-h-[92vh] bg-slate-950 border border-slate-800/80 rounded-2xl shadow-[0_30px_80px_-15px_rgba(0,0,0,0.8),0_0_0_1px_rgba(148,163,184,0.04)] overflow-hidden flex flex-col transition-[max-width,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none ${
+        className={`relative w-full ${modalWidth} max-h-[92dvh] bg-slate-950 border border-slate-800/80 rounded-2xl shadow-[0_30px_80px_-15px_rgba(0,0,0,0.8),0_0_0_1px_rgba(148,163,184,0.04)] overflow-hidden flex flex-col transition-[max-width,transform] duration-300 ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none ${
           showAddModal ? 'scale-100' : 'scale-95'
         }`}
       >
@@ -191,7 +191,7 @@ export default function AddSourceModal() {
         </header>
 
         {/* ── BODY ───────────────────────────────────────────────── */}
-        <div className="flex-1 overflow-y-auto p-5 [scrollbar-width:thin] [scrollbar-color:rgb(51_65_85)_transparent]">
+        <div className="flex-1 overflow-y-auto p-5 max-sm:p-3 [scrollbar-width:thin] [scrollbar-color:rgb(51_65_85)_transparent]">
           {decodeOpen && (
             <div className="mb-5">
               <DecodeTool

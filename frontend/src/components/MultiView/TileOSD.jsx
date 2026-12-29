@@ -87,7 +87,7 @@ const TileOSD = ({
 
   return (
     <div
-      className="absolute top-0 left-0 right-0 z-20 px-1.5 pt-1.5 pb-2 pointer-events-none flex items-start gap-1.5"
+      className="absolute top-0 left-0 right-0 pointer-coarse:bottom-0 z-20 px-1.5 pt-1.5 pb-2 pointer-events-none flex items-start gap-1.5"
     >
       {/* ─── LEFT: title chip + drag handle ───────────────────
           Self-contained pill rather than a full-width gradient
@@ -160,8 +160,9 @@ const TileOSD = ({
             scoreboards, stadium lights, white studio walls). No drag
             listeners — buttons stay clickable. Volume + overflow
             popovers open DOWNWARD into the video area so they don't
-            get clipped at the top of the tile. */}
-        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md opacity-0 group-hover/cell:opacity-100 focus-within:opacity-100 transition-opacity duration-200 bg-zinc-950/70 ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
+            get clipped at the top of the tile. On a touch screen the row
+            is always there, along the bottom, clear of the channel name. */}
+        <div className="pointer-events-auto flex items-center gap-0.5 flex-shrink-0 px-1 py-0.5 rounded-md pointer-coarse:absolute pointer-coarse:inset-x-1 pointer-coarse:bottom-1 pointer-coarse:justify-between pointer-coarse:gap-0 opacity-0 touch-show group-hover/cell:opacity-100 focus-within:opacity-100 transition-opacity duration-200 bg-zinc-950/70 ring-1 ring-white/[0.06] shadow-[0_2px_8px_rgba(0,0,0,0.35)]">
           <VolumeControl
             isMuted={isMuted}
             volume={volume}
@@ -297,7 +298,7 @@ const TileOSD = ({
             {overflowOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-full mt-1.5 w-48 rounded-lg border border-slate-700/80 bg-slate-900/95 shadow-2xl shadow-black/60 backdrop-blur-md overflow-hidden mv-anim-palette-in z-30"
+                className="absolute right-0 top-full mt-1.5 pointer-coarse:top-auto pointer-coarse:bottom-full pointer-coarse:mb-1.5 w-48 rounded-lg border border-slate-700/80 bg-slate-900/95 shadow-2xl shadow-black/60 backdrop-blur-md overflow-hidden mv-anim-palette-in z-30"
               >
                 {onFindDifferentGame && (
                   <OverflowItem
@@ -378,7 +379,7 @@ const OSDButton = ({ children, onClick, title, color = 'slate', active = false, 
       onClick={(e) => { e.stopPropagation(); onClick?.(e); }}
       title={title}
       disabled={disabled}
-      className={`relative inline-flex items-center justify-center w-7 h-7 rounded-md transition ${
+      className={`relative inline-flex items-center justify-center w-7 h-7 pointer-coarse:!min-w-7 rounded-md transition ${
         disabled ? 'opacity-50 cursor-not-allowed' : (active ? palette.active : palette.rest)
       }`}
       {...rest}
@@ -457,7 +458,7 @@ const VolumeControl = ({ isMuted, volume, onToggleMute, onVolumeChange }) => {
 
       {open && onVolumeChange && (
         <div
-          className="absolute top-full left-1/2 -translate-x-1/2 mt-1 flex items-center gap-2 px-2 py-1.5 rounded-md border border-slate-700/80 bg-slate-900/95 shadow-2xl shadow-black/60 backdrop-blur-md mv-anim-osd-in z-30"
+          className="absolute top-full left-1/2 -translate-x-1/2 mt-1 pointer-coarse:hidden flex items-center gap-2 px-2 py-1.5 rounded-md border border-slate-700/80 bg-slate-900/95 shadow-2xl shadow-black/60 backdrop-blur-md mv-anim-osd-in z-30"
           onMouseEnter={show}
           onMouseLeave={hideSoon}
         >

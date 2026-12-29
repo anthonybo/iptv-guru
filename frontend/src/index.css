@@ -169,3 +169,21 @@
     transparent 2px 6px
   );
 }
+
+/* Buttons that appear when the mouse is over their row or tile. A finger never is: always show them. */
+@media (hover: none) {
+  .touch-show { opacity: 1; }
+}
+
+@media (pointer: coarse) {
+  /* iPhones zoom the whole page in when a field's text is under 16px. */
+  input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea { font-size: 16px; }
+  /* Icon buttons and check boxes drawn for a mouse: big enough for a finger. */
+  button.h-6.w-6, button.h-7.w-7 { min-width: 38px; min-height: 38px; }
+  button[class~='p-1.5'] { padding: 10px; }
+  input[type='checkbox']:not(.sr-only) { min-width: 20px; min-height: 20px; }
+}
+@media (max-width: 639px) {
+  /* Labels of 9 and 10px are for a desk; a phone is held further from the eye than they can take. */
+  .text-\[9px\], .text-\[9\.5px\], .text-\[10px\], .text-\[10\.5px\] { font-size: 11px; }
+}

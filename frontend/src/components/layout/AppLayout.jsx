@@ -61,7 +61,7 @@ export function AppLayout({ children, fetchCategoriesFromApi, onExitTheatre, onE
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-slate-950 font-sans text-slate-100">
+    <div className="flex h-dvh flex-col overflow-hidden bg-slate-950 font-sans text-slate-100">
       {isTheatreMode && activeTab === 'player' && (
         <Suspense fallback={null}>
         <TheatreView

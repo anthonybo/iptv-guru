@@ -144,7 +144,7 @@ const DrawerShell = ({
       aria-label={title}
       aria-hidden={!isVisible}
       style={{
-        width: `${width}px`,
+        width: `min(${width}px, 100%)`,
         top: topGap,
         bottom: bottomGap,
         boxShadow: isVisible
@@ -226,7 +226,7 @@ const DrawerShell = ({
               onClick={onMinimize}
               title="Minimize · keeps running in the dock (Esc)"
               aria-label="Minimize"
-              className="group/min h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:bg-slate-800 hover:border-slate-700 hover:text-cyan-200 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
+              className="group/min h-8 w-8 max-sm:h-11 max-sm:w-11 inline-flex items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:bg-slate-800 hover:border-slate-700 hover:text-cyan-200 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
             >
               <svg className="w-3.5 h-3.5 transition group-hover/min:-translate-y-px" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 19h14" />
@@ -238,7 +238,7 @@ const DrawerShell = ({
               onClick={onClose}
               title="Close · ends the session (Shift+Esc)"
               aria-label="Close"
-              className="group/x h-8 w-8 inline-flex items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-200 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
+              className="group/x h-8 w-8 max-sm:h-11 max-sm:w-11 inline-flex items-center justify-center rounded-md border border-slate-800 bg-slate-900/60 text-slate-400 hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-200 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]"
             >
               <svg className="w-3.5 h-3.5 transition group-hover/x:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
@@ -268,7 +268,7 @@ const DrawerShell = ({
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 19h14" />
           </svg>
           <span className="font-mono text-[10px] uppercase tracking-[0.18em]">Dock</span>
-          <kbd className="ml-0.5 px-1 py-px rounded bg-slate-950/80 border border-slate-700 font-mono text-[9px] normal-case tracking-normal text-slate-500">Esc</kbd>
+          <kbd className="ml-0.5 hidden px-1 sm:inline py-px rounded bg-slate-950/80 border border-slate-700 font-mono text-[9px] normal-case tracking-normal text-slate-500">Esc</kbd>
         </button>
       </div>
 

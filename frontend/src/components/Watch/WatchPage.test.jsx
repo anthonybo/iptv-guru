@@ -241,4 +241,34 @@ describe('WatchPage', () => {
     expect(onTune).not.toHaveBeenCalled();
     expect(toast.showToast).toHaveBeenCalledWith('No feed for Movies Three in your accounts', 'info');
   });
+
+  describe('on a phone', () => {
+    beforeEach(() => { window.matchMedia = (q) => ({ matches: q.includes('pointer: coarse'), addEventListener() {}, removeEventListener() {} }); });
+    afterEach(() => { delete window.matchMedia; });
+
+    it('lists every channel under the picture instead of the five-row timeline, and a tap tunes', async () => {
+      const many = Array.from({ length: 40 }, (_, i) => ch(`m${i}`, 200 + i, `More ${i}`, 'News'));
+      lineupResponse = () => json({ ...LINEUP, channels: [...LINEUP.channels, ...many] });
+      const onTune = vi.fn();
+      render(<WatchPage sessionId="sess-9" selectedChannel={SELECTED} onBack={vi.fn()} onTune={onTune} />);
+      const row = await within(strip()).findByRole('button', { name: 'Sports Two: Big Match' });
+      expect(within(strip()).getAllByRole('listitem')).toHaveLength(43);
+      expect(within(strip()).getByRole('button', { name: /News One.*watching/ }).getAttribute('aria-current')).toBe('true');
+      fireEvent.click(row);
+      await waitFor(() => expect(onTune).toHaveBeenCalledWith(expect.objectContaining({ id: 'xtream_77', guideKey: 'k2' })));
+    });
+
+    it('a tap on the picture shows its controls, for a while', async () => {
+      const { container } = render(<WatchPage sessionId="sess-9" selectedChannel={SELECTED} onBack={vi.fn()} onTune={vi.fn()} />);
+      await within(strip()).findByRole('button', { name: /Sports Two/ });
+      vi.useFakeTimers();
+      try {
+        const stage = container.querySelector('.wp-stage');
+        fireEvent.click(stage);
+        expect(stage.className).toContain('tapped');
+        act(() => { vi.advanceTimersByTime(4100); });
+        expect(stage.className).not.toContain('tapped');
+      } finally { vi.useRealTimers(); }
+    });
+  });
 });

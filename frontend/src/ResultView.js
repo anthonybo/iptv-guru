@@ -15,7 +15,7 @@ const LabelValueRow = ({ label, value, onCopy, copiedId, setCopiedId, copyId }) 
         <button
           type="button"
           onClick={handleCopy}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 pointer-coarse:py-2.5 text-xs font-semibold transition ${
             copiedId === copyId
               ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
               : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
@@ -185,7 +185,7 @@ const CredentialCard = ({ credential, onDelete, onCopy, copiedId, setCopiedId })
                 setCopiedId(`${credential.credential_id}-m3u`);
                 setTimeout(() => setCopiedId(null), 2000);
               }}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1 pointer-coarse:py-2.5 text-xs font-semibold transition ${
                 copiedId === `${credential.credential_id}-m3u`
                   ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
                   : 'border-blue-700 bg-blue-900 text-blue-200 hover:bg-blue-800'
@@ -276,8 +276,8 @@ const ResultView = ({ onCopyToClipboard, onBackToPlayer, onGenerate, isGeneratin
   }
 
   return (
-    <section className="space-y-6 px-6 py-12">
-      <div className="flex items-center justify-between">
+    <section className="space-y-6 px-4 py-6 sm:px-6 sm:py-12">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-3 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-200">
           <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>

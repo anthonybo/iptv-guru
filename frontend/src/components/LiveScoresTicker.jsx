@@ -385,7 +385,7 @@ function LiveScoresTicker({ position = 'bottom', updateInterval = 60000, onEvent
       <button
         id="ticker-toggle-btn"
         onClick={handleToggleVisibility}
-        className={`absolute ${position === 'top' ? '-bottom-7' : '-top-7'} left-1/2 -translate-x-1/2 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-xs text-slate-400 hover:text-slate-200 z-[61]`}
+        className={`absolute ${position === 'top' ? '-bottom-7' : '-top-7 pointer-coarse:-top-8'} left-1/2 -translate-x-1/2 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 pointer-coarse:px-4 pointer-coarse:py-1.5 text-xs text-slate-400 hover:text-slate-200 z-[61]`}
       >
         Hide
       </button>

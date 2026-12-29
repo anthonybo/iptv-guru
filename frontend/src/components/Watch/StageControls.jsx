@@ -27,7 +27,7 @@ export default function StageControls({
         )}
       </span>
       <span className="wp-sp" />
-      <button type="button" className="wp-btn quiet icon" onClick={() => setGuideHidden(h => !h)} title={guideHidden ? 'Show guide (G)' : 'Hide guide (G)'}>
+      <button type="button" className="wp-btn quiet icon wp-guidebtn" onClick={() => setGuideHidden(h => !h)} title={guideHidden ? 'Show guide (G)' : 'Hide guide (G)'}>
         <Icon d={I.guide} />
       </button>
       {pipSupported && (

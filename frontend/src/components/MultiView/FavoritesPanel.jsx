@@ -321,7 +321,7 @@ const SortableRow = ({ fav, isLive, isPlaying, isRemoving, onPlay, onRemove }) =
             type="button"
             onClick={onRemove}
             disabled={isRemoving}
-            className="flex-shrink-0 self-stretch w-7 flex items-center justify-center text-slate-600 opacity-0 group-hover/row:opacity-100 hover:text-rose-300 hover:bg-rose-500/10 transition"
+            className="flex-shrink-0 self-stretch w-7 flex items-center justify-center text-slate-600 opacity-0 touch-show group-hover/row:opacity-100 hover:text-rose-300 hover:bg-rose-500/10 transition"
             title="Remove from favorites"
           >
             <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">

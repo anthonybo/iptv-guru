@@ -129,7 +129,7 @@ const TaskChip = ({ panel, onRestore, onClose }) => {
         type="button"
         onClick={(e) => { e.stopPropagation(); onClose?.(); }}
         title="Close · discard this panel"
-        className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-slate-950 border border-slate-700 text-slate-500 opacity-0 group-hover/chip:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/50 transition flex items-center justify-center shadow"
+        className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-slate-950 border border-slate-700 text-slate-500 opacity-0 touch-show group-hover/chip:opacity-100 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/50 transition flex items-center justify-center shadow"
       >
         <svg className="w-2 h-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={3}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />

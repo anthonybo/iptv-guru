@@ -155,12 +155,12 @@ const XtreamPanel = ({
 
       {/* Footer action band — Test connection (placeholder) on the
           left, primary Load button on the right. */}
-      <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/60">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/60">
         <button
           type="button"
           disabled
           title="Coming soon — quick credentials check without a full load"
-          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-800 bg-slate-900/40 text-slate-600 cursor-not-allowed"
+          className="inline-flex items-center gap-1.5 h-8 px-2.5 whitespace-nowrap rounded-md border border-slate-800 bg-slate-900/40 text-slate-600 cursor-not-allowed"
         >
           <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />

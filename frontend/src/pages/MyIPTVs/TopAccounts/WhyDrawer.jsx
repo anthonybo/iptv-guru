@@ -34,7 +34,7 @@ export default function WhyDrawer({ data, n, onN, onClose, onJump, onView, onMor
         aria-label={`Top ${data.top.length} accounts`}
         className={`absolute inset-y-0 right-0 flex w-full ${theme.wide ? 'max-w-[680px]' : 'max-w-[460px]'} flex-col border-l border-slate-700/80 bg-[#0b1222] shadow-[-30px_0_60px_rgba(0,0,0,0.5)] animate-[drawerIn_220ms_cubic-bezier(.2,.8,.2,1)]`}
       >
-        <header className="flex items-center gap-2 whitespace-nowrap border-b border-slate-800 px-[18px] py-2.5">
+        <header className="flex items-center gap-2 max-sm:gap-1 whitespace-nowrap border-b border-slate-800 px-[18px] max-sm:px-2.5 py-2.5">
           <h3 className="shrink-0 text-[15px] font-extrabold text-slate-100">Top {data.top.length} accounts</h3>
           <Hint
             className="shrink-0"

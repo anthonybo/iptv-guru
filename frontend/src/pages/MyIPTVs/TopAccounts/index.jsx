@@ -82,7 +82,7 @@ export default function TopAccountsDock({ changeKey, onJump, getSource, onView }
             type="button"
             onClick={() => setOpen(true)}
             title="What each score is made of"
-            className="mr-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.2em] text-cyan-400 transition-colors hover:bg-cyan-400/10 hover:text-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            className="mr-1 inline-flex h-7 pointer-coarse:h-10 shrink-0 items-center gap-1 rounded-md px-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.2em] text-cyan-400 transition-colors hover:bg-cyan-400/10 hover:text-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
             Top {n}
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="h-3 w-3" aria-hidden="true"><path d="m9 6 6 6-6 6" strokeLinecap="round" strokeLinejoin="round" /></svg>
