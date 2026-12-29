@@ -308,7 +308,7 @@ test('a channel that answers with a web page fails the page test, with ffprobe\'
   assert.strictEqual(r.stream, 'noVideo');
   assert.strictEqual(r.streamPasses, 0);
   assert.strictEqual(r.streamSamples, 5);
-  assert.strictEqual(r.streamReason, 'Input/output error');
+  assert.match(r.streamReason, /^(?:Input\/output error|Invalid data found when processing input)$/); // ffmpeg 9, ffmpeg 8
   assert.ok(r.streamResults.every((x) => !/novideo|\/\//.test(x.error)), 'no URL or credentials in the reasons');
 });
 

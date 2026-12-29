@@ -10,7 +10,7 @@
     "start:jobs": "cross-env NODE_ENV=development LOG_NAME=jobs POSTGRES_MAX_CONNECTIONS=10 node scripts/keepAlive.js jobs --max-old-space-size=1024 jobsWorker.js",
     "restart:streams": "node scripts/keepAlive.js --restart streams",
     "restart:jobs": "node scripts/keepAlive.js --restart jobs",
-    "test": "cross-env LOG_LEVEL=error node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test": "cross-env LOG_LEVEL=error node --test --test-concurrency=1 --test-timeout=300000 \"test/**/*.test.js\"",
     "test:db:setup": "sh scripts/test-db-setup.sh",
     "x-login": "node scripts/xLogin.js"
   },

@@ -14,6 +14,8 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');
 const pg = require('../services/postgresService');
+// The catalog rows here are made by hand: on a new database the background rebuild deletes them.
+require('../services/vodCatalogService').ensureFresh = async () => {};
 const ffmpegService = require('../services/ffmpegService');
 const { redactUrl, redactText } = require('../utils/redactUrl');
 const { catalogPage } = require('../routes/vod/catalogQuery');

@@ -170,6 +170,7 @@ test('a channel only the main server knows is asked of it', async () => {
 test('what plays is told to the main server only', async () => {
   const res = await H.request(`${base}/api/stream/s/xtream_1?source_id=${SOURCE}&token=${token}`);
   assert.equal(res.status, 200);
+  assert.ok(await H.until(() => res.received > 0), 'some video came');
   const inside = `http://127.0.0.1:${port}/internal/metrics`;
   const got = await (await fetch(inside, { headers: { 'x-internal': '1' } })).json();
   assert.equal(got.streams.length, 1);

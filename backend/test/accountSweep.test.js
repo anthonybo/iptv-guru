@@ -86,7 +86,10 @@ test("a verify of the user's top accounts ends the sweep's test, which then does
     });
     try {
         await sleep(250); // past the user's own work of the first test
+        // The test above tried them all; on an empty database there would be no account to test.
+        await pg.query('DELETE FROM source_sweep_tries WHERE source_id = $1', [NEVER]);
         const row = await sweep.nextAccount();
+        assert.ok(row, 'an account waits for its test');
         const tick = sweep.tick();
         const signal = await started;
         const tests = async () => (await pg.query('SELECT count(*)::int AS n FROM source_sweep_tries WHERE source_id = $1 AND tried_at > now() - interval \'2 seconds\'', [row.id])).rows[0].n;
