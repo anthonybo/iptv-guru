@@ -657,3 +657,14 @@ frame went missing at every join.
 
 **Lesson:** a reconnect in the log looks like the provider's fault. Look at what we made of it
 (segment sizes and frame times) before saying it can't be fixed here.
+
+## Waiting for the first bytes before reading a stream's byte count (2026-12-29)
+
+- **Changed:** `splitServer.test.js` failed now and then on `bandwidth.total.sent > 0`. It was made to
+  wait until the player had received some video.
+- **Looked right:** the count was read right after the stream opened.
+- **What happened:** passed on `dev`, then failed on `main` with the same commit.
+- **Measured:** `routes/stream/live.js` reports bytes once a second, not as they are sent. Run alone, the
+  test failed every time; it only passed when an earlier test had streamed for over a second.
+- **Lesson:** run a flaky test alone, several times. One green run of a test that fails now and then
+  proves nothing.

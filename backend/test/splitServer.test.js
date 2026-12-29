@@ -20,7 +20,12 @@ const { isStreamPath } = require('../config/server/streamPaths');
 
 const USER = 990771, SOURCE = 990771;
 const lan = Object.values(os.networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal)?.address || '127.0.0.1';
-const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const { port } = s.address(); s.close(() => r(port)); }); });
+// Below the range that outgoing connections take theirs from: one of those could have it before the process does.
+const freePort = async () => {
+  const port = 20000 + Math.floor(Math.random() * 10000);
+  const free = await new Promise((r) => { const s = net.createServer().on('error', () => r(false)).listen(port, () => s.close(() => r(true))); });
+  return free ? port : freePort();
+};
 
 let provider, child, port, mainPort, main, base, token;
 const seen = [];
@@ -171,7 +176,7 @@ test('a channel only the main server knows is asked of it', async () => {
 test('what plays is told to the main server only', async () => {
   const res = await H.request(`${base}/api/stream/s/xtream_1?source_id=${SOURCE}&token=${token}`);
   assert.equal(res.status, 200);
-  assert.ok(await H.until(() => res.received > 0), 'some video came');
+  assert.equal((await fetch(`${base}/api/stream/hls/status?token=${token}`)).status, 200); // a finished request, to be counted
   const inside = `http://127.0.0.1:${port}/internal/metrics`;
   const got = await (await fetch(inside, { headers: { 'x-internal': '1' } })).json();
   assert.equal(got.streams.length, 1);
@@ -182,10 +187,10 @@ test('what plays is told to the main server only', async () => {
   const metrics = require('../services/metricsService');
   metrics.recordsSystem = false;
   metrics.streamsUrl = `http://127.0.0.1:${port}`;
-  await metrics.syncStreams();
+  // A stream's bytes are counted once a second, so the first look can come too early.
+  assert.ok(await H.until(async () => { await metrics.syncStreams(); const s = metrics.getSnapshot(); return s.bandwidth.total.sent > 0 && s.requests.total > 0; }), 'the video and the requests are counted');
   const snap = metrics.getSnapshot();
   assert.equal(snap.streams.active, 1);
-  assert.ok(snap.bandwidth.total.sent > 0);
   const requests = snap.requests.total;
   assert.ok(requests > 0, 'the requests answered there count too');
   await metrics.resetStreams();
