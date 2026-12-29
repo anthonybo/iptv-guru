@@ -17,7 +17,10 @@ const iso = (ms) => new Date(ms).toISOString();
 const json = (body) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
 let from;
 
+const at = (time) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(`2026-12-28T${time}Z`) });
+
 beforeEach(() => {
+  if (!vi.isFakeTimers()) at('10:10:00');
   Element.prototype.scrollIntoView = vi.fn();
   const now = Date.now();
   from = laterTimes(now)[0];
@@ -31,7 +34,7 @@ beforeEach(() => {
     return json({ feeds: [{ id: 'xtream_5', sourceId: 9, url: 'http://a.test/5.ts' }] });
   });
 });
-afterEach(() => { cleanup(); delete window.matchMedia; });
+afterEach(() => { cleanup(); vi.useRealTimers(); delete window.matchMedia; });
 const phone = () => { window.matchMedia = (q) => ({ matches: q.includes('pointer: coarse'), addEventListener() {}, removeEventListener() {} }); };
 
 it('a touch screen gets every channel as a list, and a tap plays one', async () => {
@@ -54,6 +57,12 @@ it('shows what is on later, and one category', async () => {
   expect(screen.getAllByRole('listitem')).toHaveLength(15);
   fireEvent.click(within(times).getByRole('button', { name: 'On now' }));
   await screen.findByRole('button', { name: 'Channel 3: Now 3' });
+});
+
+it('offers no time that is about to start: tapping it did nothing', () => {
+  const now = Date.parse('2026-12-28T10:29:10Z');
+  expect(new Date(laterTimes(now)[0]).toISOString()).toBe('2026-12-28T11:00:00.000Z');
+  expect(new Date(laterTimes(now - 5 * MIN)[0]).toISOString()).toBe('2026-12-28T10:30:00.000Z');
 });
 
 it('a time past what is loaded fetches more listings', async () => {

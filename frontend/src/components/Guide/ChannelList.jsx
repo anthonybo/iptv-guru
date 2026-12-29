@@ -62,7 +62,8 @@ export default memo(ChannelList);
 
 /** Times to jump to: now, then every half hour for three hours and every hour up to twelve. */
 export function laterTimes(now) {
-  const first = Math.floor(now / (30 * MIN)) * 30 * MIN + 30 * MIN;
+  // A time about to start counts as now: tapping it in its last minute did nothing.
+  const first = Math.floor((now + 2 * MIN) / (30 * MIN)) * 30 * MIN + 30 * MIN;
   const half = Array.from({ length: 6 }, (_, i) => first + i * 30 * MIN);
   const hour = Math.floor(half[5] / (60 * MIN)) * 60 * MIN + 60 * MIN;
   return [...half, ...Array.from({ length: 9 }, (_, i) => hour + i * 60 * MIN)];
