@@ -2,6 +2,7 @@ import Hls from 'hls.js';
 import { addAuthToStreamUrl } from '../streamAuth';
 import { detectVideoQuality } from '../videoQuality';
 import { streamBase } from '../streamBase';
+import { startVideo, playInPage } from './startVideo';
 import { createHealthReport, liveReserveConfig, secondsAhead } from './liveReserve';
 import { createUnsticker } from './unstick';
 
@@ -98,7 +99,7 @@ export function initializeHlsPlayer(ctx) {
         videoEl.style.height = '100%';
         videoEl.controls = !theatreMode;
         videoEl.muted = muted;
-        videoEl.playsInline = true;
+        playInPage(videoEl);
         videoEl.autoplay = true;
         containerRef.current.appendChild(videoEl);
 
@@ -335,7 +336,7 @@ export function initializeHlsPlayer(ctx) {
         if (!Hls.isSupported() && videoEl.canPlayType('application/vnd.apple.mpegurl')) {
             console.log(`${tag} taking NATIVE HLS path (no MSE) — recoverMediaError unavailable`);
             videoEl.src = playlistUrl;
-            videoEl.play().catch(() => {});
+            startVideo(videoEl);
             startWatchdog();
             playerInstanceRef.current = {
                 destroy: () => {
@@ -418,7 +419,7 @@ export function initializeHlsPlayer(ctx) {
         });
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            videoEl.play().catch(() => {});
+            startVideo(videoEl);
             startWatchdog();
         });
 

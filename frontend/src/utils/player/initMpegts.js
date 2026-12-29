@@ -1,6 +1,7 @@
 import { addAuthToStreamUrl } from '../streamAuth';
 import { detectVideoQuality } from '../videoQuality';
 import { streamBase } from '../streamBase';
+import { startVideo, playInPage, blockedOf } from './startVideo';
 
 /**
  * mpegts.js playback setup for IPTVPlayer — the primary path for
@@ -176,6 +177,7 @@ export function initializeMpegtsPlayerInstance(ctx) {
     videoEl.style.height = '100%';
     videoEl.controls = !theatreMode;
     videoEl.muted = muted;
+    playInPage(videoEl);
     containerRef.current.appendChild(videoEl);
 
     videoElementRef.current = videoEl;
@@ -275,6 +277,7 @@ export function initializeMpegtsPlayerInstance(ctx) {
     const NO_PLAY_TIMEOUT_MS = 20000;
     const noPlayTimer = setTimeout(() => {
       if (isUnmounted()) return;
+      if (blockedOf(videoEl) === 'play') return; // waiting for a tap, not for the stream
       if (videoEl.currentTime > 0) return;
       if (getChannelId() !== currentChannelIdRef.current) return;
       log('error', `[init] no playback within ${NO_PLAY_TIMEOUT_MS}ms — escalating to stream-dead`);
@@ -611,9 +614,7 @@ export function initializeMpegtsPlayerInstance(ctx) {
       attemptSoftRecovery('Stream ended (video element)');
     });
 
-    player.play().catch(() => {
-      // Autoplay blocked — expected in many browsers, not an error.
-    });
+    startVideo(videoEl);
 
     playerInstanceRef.current = player;
   } catch (e) {

@@ -9,6 +9,8 @@ import apiClient from './utils/apiClient';
 import PlayerErrorModal from './components/player/PlayerErrorModal';
 import PlayerRecoveryBanner from './components/player/PlayerRecoveryBanner';
 import PlayerLoadingOverlay from './components/player/PlayerLoadingOverlay';
+import PlayerTapPrompt, { useStartBlocked } from './components/player/PlayerTapPrompt';
+import { applyMuted } from './utils/player/startVideo';
 import PlayerEmptyState from './components/player/PlayerEmptyState';
 import PlayerDebugPanel from './components/player/PlayerDebugPanel';
 import PlayerChannelInfoOverlay from './components/player/PlayerChannelInfoOverlay';
@@ -197,9 +199,10 @@ const IPTVPlayer = ({
   // Update video element muted state when muted prop changes OR video element changes
   useEffect(() => {
     if (videoElementRef.current) {
-      videoElementRef.current.muted = muted;
+      applyMuted(videoElementRef.current, muted);
     }
   }, [muted, videoElementKey]);
+  const startBlocked = useStartBlocked(videoElementRef.current);
 
   // Sync the per-tile volume (0..1) onto the underlying <video> element.
   // Clamp defensively — bad inputs would throw on assignment.
@@ -575,10 +578,11 @@ const IPTVPlayer = ({
           initial-load window (no recovery message yet). This prevents
           the user from seeing TWO copies of the same status text plus
           a native <video> spinner all at once. */}
-      <PlayerRecoveryBanner recoveryStatus={recoveryStatus} />
+      <PlayerRecoveryBanner recoveryStatus={startBlocked === 'play' ? null : recoveryStatus} />
+      <PlayerTapPrompt video={videoElementRef.current} blocked={startBlocked} muted={muted} />
 
       <PlayerLoadingOverlay
-        visible={loading && !recoveryStatus}
+        visible={loading && !recoveryStatus && startBlocked !== 'play'}
         status={loading ? 'Connecting…' : null}
         onCancel={onCancel}
       />
