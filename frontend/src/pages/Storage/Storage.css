@@ -1,12 +1,4 @@
-/* Storage page. A theme sets its ground, its text and the kinds' colours (looks.js says how they were checked). */
-.sto, .sto-themes label { --ground: #0b1220; --page: #020617; --raised: #131d31; --line: #22304a; --text: #e8eef7; --soft: #a3b3ca; --accent: #22d3ee; --on-accent: #06202a; --accent-block: #0891b2; --warn: #fbbf24; --rest: #33425b; --others: #62718a; --track: #1a2740; --on-block: #fff;
-  --k-channels: #0ea5c6; --k-vod: #d97706; --k-search: #8b5cf6; --k-guide: #16a34a; --k-files: #64748b; }
-.sto[data-theme=steel], .sto-themes [data-theme=steel] { --ground: #131619; --page: #0a0c0e; --raised: #1f2429; --line: #323a42; --text: #eceff2; --soft: #a9b3bd; --accent: #8fb4ff; --on-accent: #0a1a38; --accent-block: #3a66bd; --rest: #3b444d; --others: #6b7680; --track: #22282e; --k-channels: #4f86e0; --k-vod: #d97706; --k-search: #1f9e8f; --k-guide: #a855c7; --k-files: #6b7680; }
-.sto[data-theme=grove], .sto-themes [data-theme=grove] { --ground: #0c1712; --page: #060d0a; --raised: #15251d; --line: #263b30; --text: #e9f3ed; --soft: #a3baad; --accent: #5fe0a5; --on-accent: #052316; --accent-block: #16794f; --rest: #34473d; --others: #5f7469; --track: #192a22; --k-channels: #22a06b; --k-vod: #3b82f6; --k-search: #c98500; --k-guide: #d0508c; --k-files: #667a70; }
-.sto[data-theme=ember], .sto-themes [data-theme=ember] { --ground: #1a1210; --page: #0f0a08; --raised: #291c18; --line: #453029; --text: #f7ece7; --soft: #c5aca2; --accent: #ff9d73; --on-accent: #3a1405; --accent-block: #b0481f; --rest: #4e3a33; --others: #806a61; --track: #2c1f1b; --k-channels: #e0632f; --k-vod: #3b82f6; --k-search: #c98500; --k-guide: #c0408a; --k-files: #84736c; }
-.sto[data-theme=dusk], .sto-themes [data-theme=dusk] { --ground: #170f1f; --page: #0d0813; --raised: #251a31; --line: #3d2d4e; --text: #f3ecf8; --soft: #b9a8c8; --accent: #f29ac4; --on-accent: #3b0f25; --accent-block: #a03a6c; --rest: #46365a; --others: #75638a; --track: #271c33; --k-channels: #d0508c; --k-vod: #2f8fd0; --k-search: #c98500; --k-guide: #8b5cf6; --k-files: #786a86; }
-.sto[data-theme=paper], .sto-themes [data-theme=paper] { --ground: #fff; --page: #eef2f6; --raised: #e1e8ef; --line: #cbd5e0; --text: #14202e; --soft: #4a5a6c; --accent: #0b6c8a; --on-accent: #fff; --accent-block: #0b6c8a; --warn: #8a5a00; --rest: #7f8d9d; --others: #5d6b7a; --track: #cfd9e3; --k-channels: #0b7fa3; --k-vod: #c05f00; --k-search: #7c3aed; --k-guide: #15803d; --k-files: #5d6b7a; }
-
+/* Storage page. Its colours come from src/themes. */
 .sto { min-height: 100%; padding: 24px 28px 44px; background: var(--page); color: var(--text); font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .sto h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
 .sto h2 { font-size: 17px; font-weight: 650; }
@@ -21,16 +13,6 @@
 .sto ::selection { background: var(--accent); color: var(--on-accent); }
 .sto-link, .sto-crumb button, .sto-table .more { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .sto-wait { min-height: 560px; }
-
-.sto-themes { display: flex; align-items: center; gap: 6px; }
-.sto-themes legend { float: left; margin-right: 8px; color: var(--soft); font-size: 14px; }
-.sto-themes label { position: relative; display: block; border-radius: 8px; cursor: pointer; }
-.sto-themes input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-.sto-themes span { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; width: 34px; height: 34px; padding: 6px; border-radius: 8px; background: var(--ground); border: 1px solid var(--line); }
-.sto-themes i { border-radius: 2px; background: var(--k-channels); }
-.sto-themes i:nth-child(2) { background: var(--k-vod); } .sto-themes i:nth-child(3) { background: var(--k-search); } .sto-themes i:nth-child(4) { background: var(--k-guide); }
-.sto-themes input:checked + span { outline: 2px solid var(--accent); outline-offset: 1px; }
-.sto-themes input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 3px; }
 
 .sto-views { display: inline-flex; gap: 2px; margin: 18px 0 20px; padding: 3px; border-radius: 11px; background: var(--raised); max-width: 100%; }
 .sto-views button { min-height: 36px; padding: 0 16px; border-radius: 8px; color: var(--soft); font-weight: 550; }
@@ -113,6 +95,5 @@
   .sto-rings, .sto-computer .rooms { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .sto-table .wide { display: none; } .sto-table tr:not(.kind) > td:first-child { padding-left: 24px; }
   .sto-views { display: flex; } .sto-views button { flex: 1; min-height: 42px; padding: 0 4px; }
-  .sto-themes span { width: 40px; height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) { .sto *, .sto *::after { transition: none !important; } }

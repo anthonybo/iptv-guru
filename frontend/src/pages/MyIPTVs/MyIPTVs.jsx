@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { clear, peek } from '../../utils/handOff';
 import StreamDiagnosticsModal from '../../components/StreamDiagnosticsModal';
 import DomainSection from './DomainSection';
 import { useTestResults } from './useTestResults';
@@ -44,7 +45,8 @@ const MyIPTVs = ({
   // Which health bucket the list is filtered to. Not persisted: the page
   // should open showing everything, and the summary banner is what routes the
   // user to Failing after a refresh.
-  const [activeTab, setActiveTab] = useState('all');
+  const [activeTab, setActiveTab] = useState(() => peek('accounts') || 'all'); // the dashboard may ask for some
+  useEffect(() => { clear('accounts'); }, []);
 
   // Sort state — global default + per-domain overrides (persisted).
   const {

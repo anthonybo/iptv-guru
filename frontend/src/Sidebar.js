@@ -47,7 +47,7 @@ export const NAV_ITEMS = [
   { id: 'multiview',  label: 'Multi-View',   icon: <IconGrid /> },
   { id: 'movies',     label: 'Movies',       icon: <IconFilm /> },
   { id: 'series',     label: 'TV Series',    icon: <IconSeries /> },
-  { id: 'dashboard',  label: 'Dashboard',    icon: <IconRefresh /> },
+  { id: 'dashboard',  label: 'Dashboard',    icon: <IconDashboard /> },
   { id: 'tvlists',    label: 'TV Lists',     icon: <IconTvList /> },
   { id: 'storage',    label: 'Storage',      icon: <IconStorage /> }
 ];
@@ -438,8 +438,8 @@ function IconPlay()   { return <svg {...SVG_PROPS}><circle cx="12" cy="12" r="10
 function IconGrid()   { return <svg {...SVG_PROPS}><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></svg>; }
 function IconFilm()   { return <svg {...SVG_PROPS}><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M2 8h20M2 16h20M7 4v16M17 4v16" /></svg>; }
 function IconSeries() { return <svg {...SVG_PROPS}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4M8 12h8" /></svg>; }
-function IconRefresh(){ return <svg {...SVG_PROPS}><path d="M3 3v6h6M21 21v-6h-6M3 9a9 9 0 0 1 15-6.7M21 15a9 9 0 0 1-15 6.7" /></svg>; }
 function IconTvList() { return <svg {...SVG_PROPS}><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M7 8.5h.01M10.5 8.5H17M7 12.5h.01M10.5 12.5H17" /></svg>; }
+function IconDashboard() { return <svg {...SVG_PROPS}><path d="M3.5 17.5a9 9 0 1 1 17 0M12 14.5l4-5" /><circle cx="12" cy="15.5" r="1.4" /></svg>; }
 function IconStorage() { return <svg {...SVG_PROPS}><ellipse cx="12" cy="5.5" rx="8" ry="2.8" /><path d="M4 5.5v13c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8v-13M4 12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8" /></svg>; }
 function IconRefreshSm(){ return <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 1 3 6.7" /><path d="M3 21v-6h6" /></svg>; }
 function IconExpand() { return <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>; }

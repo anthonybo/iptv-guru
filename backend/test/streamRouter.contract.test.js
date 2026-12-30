@@ -302,7 +302,9 @@ test('resilient: ffmpeg\'s bytes and arguments, and closing the player stops ffm
   assert.equal(res.headers['cache-control'], 'no-cache, no-store, must-revalidate');
   assert.equal(res.headers['access-control-allow-origin'], '*');
   assert.equal(res.headers['x-stream-mode'], 'resilient');
+  const counted = metrics.bytes;
   assert.ok(await until(() => res.received > 3000));
+  assert.ok(await until(() => metrics.bytes - counted > 3000), 'what is sent is counted');
   const run = ffmpeg.runs().find((r) => r.args.includes(rows[id].url));
   const { liveInputArgs } = require('../services/liveInputArgs');
   assert.deepEqual(run.args, [

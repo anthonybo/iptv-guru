@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
+const { countResponse } = require('../services/metrics/countResponse');
 const logger = require('../config/logger');
 const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
 const { killOrphan } = require('../utils/orphanFfmpeg');
@@ -397,6 +398,7 @@ router.get('/:sessionId/:channelId/seg-:n.ts', authMiddleware, (req, res) => {
     res.setHeader('Content-Type', 'video/mp2t');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Access-Control-Allow-Origin', '*');
+    countResponse(res, `hls_${key}`, { channel: sess?.channelName, channelId, sourceId, type: 'hls' });
     res.sendFile(segPath);
 });
 

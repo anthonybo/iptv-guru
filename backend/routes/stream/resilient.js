@@ -88,6 +88,7 @@ async function streamResilient(req, res) {
             // (e.g. two different usernames on lordstreams.live) get
             // independent circuits.
             source_username: channelRow.source_username,
+            source_id: account,
         };
 
         // Handle Stalker portal URLs - request fresh link

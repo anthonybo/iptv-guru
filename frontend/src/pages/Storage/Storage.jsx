@@ -1,8 +1,11 @@
 import React, { Suspense } from 'react';
+import { THEMES, pick } from '../../themes/themes';
+import ThemePicker from '../../themes/ThemePicker';
+import useChoice from '../../themes/useChoice';
 import { showToast } from '../../components/Toast';
-import { THEMES, VIEWS, pick } from './looks';
+import { VIEWS } from './looks';
 import { count, size } from './measure';
-import useStorage, { useChoice } from './useStorage';
+import useStorage from './useStorage';
 import './Storage.css';
 
 const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -40,20 +43,16 @@ function CleanUp({ clean, job, onClean, onAuto }) {
 /** Storage: what the app keeps, how big it is and where, seen five ways in six colour themes. */
 export default function Storage() {
   const { data, error, job, load, clean, setAuto } = useStorage();
-  const [viewId, setView] = useChoice('view');
-  const [themeId, setTheme] = useChoice('theme');
+  const [viewId, setView] = useChoice('storage.view');
+  const [themeId, setTheme] = useChoice('storage.theme');
   const view = pick(VIEWS, viewId);
   const theme = pick(THEMES, themeId);
   const auto = async (on) => { if (!await setAuto(on)) showToast('Not saved. Try again', 'error'); };
   return (
-    <div className="sto" data-theme={theme.id}>
+    <div className="sto themed" data-theme={theme.id}>
       <header>
         <div><h1>Storage</h1><p>{data ? `IPTV Guru uses ${size(data.bytes)}. ${size(data.disk.free)} is free on ${data.computer}.` : 'What IPTV Guru keeps, and where'}</p></div>
-        <fieldset className="sto-themes"><legend>Theme: {theme.name}</legend>
-          {THEMES.map((t) => (
-            <label key={t.id} data-theme={t.id} title={t.name}><input type="radio" name="sto-theme" checked={t.id === theme.id} onChange={() => setTheme(t.id)} aria-label={t.name} /><span aria-hidden="true"><i /><i /><i /><i /></span></label>
-          ))}
-        </fieldset>
+        <ThemePicker theme={theme} onChoose={setTheme} />
       </header>
       <div className="sto-views" role="group" aria-label="View">{VIEWS.map((v) => <button key={v.id} type="button" aria-pressed={v.id === view.id} onClick={() => setView(v.id)} title={v.about}>{v.name}</button>)}</div>
       {error && <p className="bad" role="alert">{data ? 'Couldn’t update these numbers' : 'Couldn’t measure what is stored'}: {error}. <button type="button" className="sto-link" onClick={load}>Try again</button></p>}

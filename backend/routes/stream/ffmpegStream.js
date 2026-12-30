@@ -154,6 +154,7 @@ function createFfmpegStreamConnection(streamUrl, streamKey, channel, res, req, l
             recordSourceSuccess(streamUrl, channel?.source_username);
         }
         totalBytesStreamed += chunk.length;
+        metricsService.trackBandwidth(streamKey, chunk.length, 0);
         try {
             const ok = res.write(chunk);
             // Backpressure: pause ffmpeg's stdout if the client can't keep up.
@@ -248,6 +249,7 @@ function createFfmpegStreamConnection(streamUrl, streamKey, channel, res, req, l
         channel: channel.name,
         channelId: channel.id,
         source: channel.groupTitle || 'Unknown',
+        sourceId: channel.source_id,
         type: 'ffmpeg'
     });
 }

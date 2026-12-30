@@ -8,6 +8,7 @@ const xtreamVod = require('../services/xtreamVodService');
 const stalkerVod = require('../services/stalkerVodService');
 const ffmpegService = require('../services/ffmpegService');
 const { relay } = require('../services/vodUpstreamRelay');
+const { countResponse } = require('../services/metrics/countResponse');
 const { authMiddleware, requireAuth } = require('../middleware/authMiddleware');
 
 router.use(authMiddleware);
@@ -120,12 +121,15 @@ async function streamUrlThrough(req, res, upstreamUrl) {
 // HTTP code. Headers include Stalker MAC cookies when needed; the
 // raw proxy and ffmpeg pipeline both consume them.
 
+const count = (req, res, watching) => countResponse(res, `vod_${req.user.id}_${watching.channelId}`, { ...watching, userId: req.user.id });
+
 async function resolveMovieUpstream(userId, id) {
   const r = await postgresService.query(
-    `SELECT ms.provider_stream_id, ms.container_extension, ms.raw_meta,
+    `SELECT ms.provider_stream_id, ms.container_extension, ms.raw_meta, COALESCE(m.title, ms.provider_name) AS title,
             s.id AS source_id, s.type AS source_type, s.url, s.username, s.password, s.mac_address
      FROM movie_streams ms
      JOIN iptv_sources s ON s.id = ms.source_id
+     LEFT JOIN movies m ON m.id = ms.movie_id
      WHERE ms.id = $1 AND s.user_id = $2`,
     [id, userId]
   );
@@ -140,10 +144,11 @@ async function resolveMovieUpstream(userId, id) {
 
 async function resolveEpisodeUpstream(userId, id) {
   const r = await postgresService.query(
-    `SELECT es.provider_episode_id AS provider_stream_id, es.container_extension, es.raw_meta,
+    `SELECT es.provider_episode_id AS provider_stream_id, es.container_extension, es.raw_meta, COALESCE(sr.title, es.provider_title) AS title,
             s.id AS source_id, s.type AS source_type, s.url, s.username, s.password, s.mac_address
      FROM episode_streams es
      JOIN iptv_sources s ON s.id = es.source_id
+     LEFT JOIN episodes e ON e.id = es.episode_id LEFT JOIN seasons sn ON sn.id = e.season_id LEFT JOIN series sr ON sr.id = sn.series_id
      WHERE es.id = $1 AND s.user_id = $2`,
     [id, userId]
   );
@@ -188,7 +193,8 @@ async function buildUpstreamFromRow(row, kind, id) {
     headers,
     container: (row.container_extension || '').toLowerCase(),
     sourceType: row.source_type,
-    id
+    id,
+    watching: { channel: row.title || 'Movie', channelId: `${kind}_${id}`, sourceId: row.source_id, type: kind }
   };
 }
 
@@ -358,9 +364,10 @@ router.get('/transmux/movie/:id', requireAuth, async (req, res) => {
     const allowed = [480, 720, 1080, 1440, 2160];
     const requestedHeight = parseInt(req.query.height, 10);
     const height = allowed.includes(requestedHeight) ? requestedHeight : 0;
-    const { upstreamUrl, headers } = await resolveMovieUpstream(req.user.id, id);
+    const { upstreamUrl, headers, watching } = await resolveMovieUpstream(req.user.id, id);
     const { mode, acodec } = await resolveTransmuxPlan(req.query.mode, upstreamUrl, headers);
     logger.info(`[VOD transmux] movie ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s height=${height || 'source'}`);
+    count(req, res, watching);
     handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, height, acodec });
   } catch (e) {
     logger.error(`[VOD transmux movie] ${e.message}`);
@@ -384,9 +391,10 @@ router.get('/transmux/episode/:id', requireAuth, async (req, res) => {
     const allowed = [480, 720, 1080, 1440, 2160];
     const requestedHeight = parseInt(req.query.height, 10);
     const height = allowed.includes(requestedHeight) ? requestedHeight : 0;
-    const { upstreamUrl, headers } = await resolveEpisodeUpstream(req.user.id, id);
+    const { upstreamUrl, headers, watching } = await resolveEpisodeUpstream(req.user.id, id);
     const { mode, acodec } = await resolveTransmuxPlan(req.query.mode, upstreamUrl, headers);
     logger.info(`[VOD transmux] episode ${id} mode=${mode} audio=${acodec || '?'} seek=${seek}s height=${height || 'source'}`);
+    count(req, res, watching);
     handleTransmuxResponse(req, res, upstreamUrl, headers, mode, { seek, height, acodec });
   } catch (e) {
     logger.error(`[VOD transmux episode] ${e.message}`);
@@ -417,8 +425,9 @@ router.get('/movie/:movieStreamId', requireAuth, async (req, res) => {
   try {
     const id = parseInt(req.params.movieStreamId, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
-    const { upstreamUrl, sourceType } = await resolveMovieUpstream(req.user.id, id);
+    const { upstreamUrl, sourceType, watching } = await resolveMovieUpstream(req.user.id, id);
     logger.info(`[VOD proxy] movie ${id} (${sourceType}) → ${redactUrl(upstreamUrl)}`);
+    count(req, res, watching);
     return streamUrlThrough(req, res, upstreamUrl);
   } catch (e) {
     logger.error(`[VOD proxy movie] failed: ${e.message}`);
@@ -434,8 +443,9 @@ router.get('/episode/:episodeStreamId', requireAuth, async (req, res) => {
   try {
     const id = parseInt(req.params.episodeStreamId, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ success: false, error: 'Invalid id' });
-    const { upstreamUrl, sourceType } = await resolveEpisodeUpstream(req.user.id, id);
+    const { upstreamUrl, sourceType, watching } = await resolveEpisodeUpstream(req.user.id, id);
     logger.info(`[VOD proxy] episode ${id} (${sourceType}) → ${redactUrl(upstreamUrl)}`);
+    count(req, res, watching);
     return streamUrlThrough(req, res, upstreamUrl);
   } catch (e) {
     logger.error(`[VOD proxy episode] failed: ${e.message}`);

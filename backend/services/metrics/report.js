@@ -1,6 +1,9 @@
 const logger = require('../../config/logger');
 const MetricsSessions = require('./sessions');
 
+const SPEED_OVER_MS = 10e3;
+const mbps = (bytes) => ((bytes * 8) / 1e6).toFixed(2); // megabits, as internet speeds are given
+
 /** What the metrics page reads: rates, system numbers, the snapshot, the graphs. */
 class MetricsReport extends MetricsSessions {
   /** What plays in this process, for the main server (streamServer.js). */
@@ -54,29 +57,21 @@ class MetricsReport extends MetricsSessions {
     }
   }
 
-  /**
-   * Calculate current bandwidth rate (bytes per second)
-   */
+  /** One stream's speed over the last seconds, in bytes a second. Quiet for longer than that: none. */
+  speedOf({ sent, received, lastUpdate, marks }, now = Date.now()) {
+    if (now - lastUpdate > SPEED_OVER_MS) return { sent: 0, received: 0 };
+    if (!marks) return { sent: 0, received: 0 }; // from a streams process that runs older code
+    const [at, sentThen, receivedThen] = marks[0];
+    const seconds = Math.max(1, (now - at) / 1000);
+    return { sent: (sent - sentThen) / seconds, received: (received - receivedThen) / seconds };
+  }
+
+  /** What all streams together send and receive a second. */
   getBandwidthRate() {
-    const rates = { upload: 0, download: 0 };
-    const now = Date.now();
-
-    for (const [streamKey, bandwidth] of this.bandwidthStats.streamBandwidth) {
-      const timeSinceUpdate = (now - bandwidth.lastUpdate) / 1000; // seconds
-
-      // Only calculate rate if updated within last 10 seconds
-      if (timeSinceUpdate <= 10) {
-        rates.upload += bandwidth.sent / Math.max(timeSinceUpdate, 1);
-        rates.download += bandwidth.received / Math.max(timeSinceUpdate, 1);
-      }
-    }
-
-    return {
-      uploadBps: Math.round(rates.upload),
-      downloadBps: Math.round(rates.download),
-      uploadMbps: (rates.upload / 1024 / 1024).toFixed(2),
-      downloadMbps: (rates.download / 1024 / 1024).toFixed(2)
-    };
+    const speeds = [...this.bandwidthStats.streamBandwidth.values()].map((b) => this.speedOf(b));
+    const upload = speeds.reduce((n, s) => n + s.sent, 0);
+    const download = speeds.reduce((n, s) => n + s.received, 0);
+    return { uploadBps: Math.round(upload), downloadBps: Math.round(download), uploadMbps: mbps(upload), downloadMbps: mbps(download) };
   }
 
   /**
@@ -162,6 +157,7 @@ class MetricsReport extends MetricsSessions {
         userId: stream.userId,
         ip: stream.ip,
         type: stream.type,
+        mbps: bandwidth ? Number(mbps(this.speedOf(bandwidth).sent)) : 0,
         currentRate: bandwidth ? {
           sent: bandwidth.sent,
           received: bandwidth.received
@@ -236,4 +232,5 @@ class MetricsReport extends MetricsSessions {
   }
 }
 
+MetricsReport.SPEED_OVER_MS = SPEED_OVER_MS;
 module.exports = MetricsReport;

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import apiClient from '../../utils/apiClient';
 import { forgetAll } from '../../utils/lastSeen';
 import Storage from './Storage';
-import { THEMES, VIEWS } from './looks';
+import { THEMES } from '../../themes/themes';
+import { VIEWS } from './looks';
 import { blocks, fold, heights } from './measure';
 
 vi.mock('../../utils/apiClient', () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));

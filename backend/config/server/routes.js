@@ -119,6 +119,8 @@ module.exports = function mountRoutes(app) {
   app.use('/api/top-accounts', require('../../routes/topAccounts')); // My IPTV Sources: Top accounts dock and its stream tests
   app.use('/api/source-stats', require('../../routes/sourceStats')); // My IPTV Sources map: channels, HD, 4K, movies, shows per account
   app.use('/api/tv', require('../../routes/tv')); // Pairing Guru Home (Fire TV) with an account
+  app.use('/api/dashboard', require('../../routes/dashboard')); // Dashboard page: everything at a glance
+  app.use('/api/ui-prefs', require('../../routes/uiPrefs')); // a login's chosen themes and views
   app.use('/api/storage', require('../../routes/storage')); // Storage page: what is kept, how big, cleaning up
   app.use('/api/epg-sources', require('../../routes/epgSources')); // EPG page: guide sources, their numbers, add and remove
   app.use('/api/epg-sync', require('../../routes/epgSync')); // background EPG sync status + Update now

@@ -37,7 +37,7 @@ test('one shared instance with every method', () => {
   names.delete('constructor');
   assert.deepStrictEqual([...names].sort(), ['addToTimeSeries', 'cleanupOldMetrics', 'cleanupOldRequests', 'cleanupSessionCache', 'exportStreams', 'flushWriteQueue',
     'formatUptime', 'getActiveSessions', 'getBandwidthRate', 'getRequestsPerMinute', 'getSnapshot', 'getSystemMetrics', 'getTimeSeries', 'initDatabase',
-    'markInactiveSessions', 'persistStreamEnd', 'persistStreamStart', 'populateSessionCache', 'queueWrite', 'requestTotals', 'reset', 'resetStreams', 'sampleAndPersistMetrics', 'shutdown', 'syncStreams',
+    'markInactiveSessions', 'persistStreamEnd', 'persistStreamStart', 'populateSessionCache', 'queueWrite', 'requestTotals', 'reset', 'resetStreams', 'sampleAndPersistMetrics', 'shutdown', 'speedOf', 'syncStreams',
     'trackBandwidth', 'trackPageView', 'trackRequest', 'trackSession', 'trackStreamEnd', 'trackStreamStart', 'updateSSECount']);
   assert.equal(metrics.constructor.name, 'MetricsService');
   assert.strictEqual(require('../services/metricsService'), metrics);
@@ -61,9 +61,9 @@ test('a stream: counted, listed, and its start and end written', async () => {
   assert.deepEqual(Object.keys(snap), ['timestamp', 'streams', 'bandwidth', 'requests', 'connections', 'system']);
   assert.deepEqual(snap.streams, { active: 1, list: [{
     streamKey: 'k', channel: 'News', channelId: 'c1', source: 'S', sourceId: 3, duration: 0, durationFormatted: '0s', bytesTransferred: 2097152, bytesMB: '2.00',
-    user: 'ann', userId: 7, ip: '1.2.3.4', type: 'stream', currentRate: { sent: 2097152, received: 10 }
+    user: 'ann', userId: 7, ip: '1.2.3.4', type: 'stream', mbps: 16.78, currentRate: { sent: 2097152, received: 10 }
   }] });
-  assert.deepEqual([snap.bandwidth.total.sentMB, snap.bandwidth.current.uploadMbps, snap.bandwidth.current.downloadBps], ['3.00', '2.00', 10]);
+  assert.deepEqual([snap.bandwidth.total.sentMB, snap.bandwidth.current.uploadMbps, snap.bandwidth.current.downloadBps], ['3.00', '16.78', 10]);
   metrics.trackStreamEnd('k');
   metrics.trackStreamEnd('k');
   assert.equal(metrics.getSnapshot().streams.active, 0);
@@ -73,6 +73,35 @@ test('a stream: counted, listed, and its start and end written', async () => {
   assert.deepEqual(w[0][1].slice(0, 9), ['k', 'News', 'c1', 'S', 3, 'stream', 'ann', 7, '1.2.3.4']);
   assert.match(w[1][0], /^UPDATE metrics_streams SET end_time = \$1/);
   assert.deepEqual(w[1][1].slice(1), [0, 2097152, 'k']);
+});
+
+test('speed is what was sent lately, not since the start', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  metrics.reset();
+  metrics.trackStreamStart('s', { channel: 'News' });
+  for (let i = 0; i < 60; i += 1) { t.mock.timers.tick(1000); metrics.trackBandwidth('s', i < 30 ? 5e6 : 1e6); } // 40 Mbps, then 8
+  assert.equal(metrics.getSnapshot().streams.list[0].mbps, 8);
+  assert.equal(metrics.getSnapshot().bandwidth.current.uploadMbps, '8.00');
+  assert.ok(metrics.bandwidthStats.streamBandwidth.get('s').marks.length < 14, 'only the last seconds are kept');
+  t.mock.timers.tick(11e3);
+  assert.equal(metrics.getSnapshot().streams.list[0].mbps, 0, 'quiet');
+  metrics.reset();
+});
+
+test('a movie or a phone stream is many requests but one thing being watched', async () => {
+  const { countResponse } = require('../services/metrics/countResponse');
+  metrics.reset();
+  await flushed();
+  const sent = [];
+  const response = () => { const res = { write: (c) => sent.push(c) }; countResponse(res, 'm', { channel: 'Heat', sourceId: 3, type: 'movie' }, 120); return res; };
+  response();
+  assert.equal(metrics.getSnapshot().streams.active, 0, 'nothing sent yet: an error page is not watching');
+  response().write(Buffer.alloc(1000)); response().write(Buffer.alloc(500));
+  const [row] = metrics.getSnapshot().streams.list;
+  assert.deepEqual([metrics.getSnapshot().streams.active, row.channel, row.bytesTransferred, sent.length], [1, 'Heat', 1500, 2]);
+  await new Promise((r) => { setTimeout(r, 400); });
+  assert.equal(metrics.getSnapshot().streams.active, 0);
+  assert.equal((await flushed()).length, 2, 'one start, one end');
 });
 
 test('requests, sessions and page views', async () => {

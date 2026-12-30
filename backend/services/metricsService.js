@@ -7,6 +7,8 @@
 const logger = require('../config/logger');
 const MetricsReport = require('./metrics/report');
 
+const { SPEED_OVER_MS } = MetricsReport;
+
 class MetricsService extends MetricsReport {
   constructor() {
     super();
@@ -109,7 +111,8 @@ class MetricsService extends MetricsReport {
     this.bandwidthStats.streamBandwidth.set(streamKey, {
       sent: 0,
       received: 0,
-      lastUpdate: Date.now()
+      lastUpdate: Date.now(),
+      marks: [[Date.now(), 0, 0]]
     });
 
     // Persist to database
@@ -121,14 +124,14 @@ class MetricsService extends MetricsReport {
   /**
    * Track when a stream ends
    */
-  trackStreamEnd(streamKey) {
+  trackStreamEnd(streamKey, endedAt = Date.now()) {
     const streamInfo = this.activeStreams.get(streamKey);
     if (streamInfo) {
-      const duration = Date.now() - streamInfo.startTime;
+      const duration = endedAt - streamInfo.startTime;
       logger.debug(`[MetricsService] Stream ended: ${streamKey}, duration: ${Math.round(duration / 1000)}s, bytes: ${streamInfo.bytesTransferred}`);
 
       // Persist to database
-      this.persistStreamEnd(streamKey, Date.now(), Math.floor(duration / 1000), streamInfo.bytesTransferred);
+      this.persistStreamEnd(streamKey, endedAt, Math.floor(duration / 1000), streamInfo.bytesTransferred);
     }
 
     this.activeStreams.delete(streamKey);
@@ -144,7 +147,14 @@ class MetricsService extends MetricsReport {
     if (streamBandwidth) {
       streamBandwidth.sent += bytesSent;
       streamBandwidth.received += bytesReceived;
-      streamBandwidth.lastUpdate = Date.now();
+      const now = Date.now();
+      streamBandwidth.lastUpdate = now;
+      // Once a second, for the speed: what was sent since the oldest of these.
+      const marks = streamBandwidth.marks;
+      if (now - marks[marks.length - 1][0] >= 1000) {
+        marks.push([now, streamBandwidth.sent, streamBandwidth.received]);
+        while (marks.length > 2 && now - marks[1][0] >= SPEED_OVER_MS) marks.shift();
+      }
     }
 
     // Update stream info

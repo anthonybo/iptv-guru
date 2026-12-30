@@ -21,14 +21,14 @@ const TvLists = lazyPage(() => import('./pages/TvLists/TvLists'));
 const GuideFixDrawer = lazyPage(() => import('./components/EpgMatcher/GuideFixDrawer'));
 const LiveEventsView = lazyPage(() => import('./LiveEventsView'));
 const MultiViewPage = lazyPage(() => import('./MultiViewPage'));
-const DashboardView = lazyPage(() => import('./DashboardView'));
+const Dashboard = lazyPage(() => import('./pages/Dashboard/Dashboard'));
 const Guides = lazyPage(() => import('./pages/Guides/Guides'));
 const Storage = lazyPage(() => import('./pages/Storage/Storage'));
 const MyIPTVs = lazyPage(() => import('./pages/MyIPTVs/MyIPTVs'));
 const VodPage = lazyPage(() => import('./pages/VOD/VodPage'));
 
 // Likeliest first.
-const PAGES = [CouchGuide, ChannelsView, LiveEventsView, VodPage, WatchPage, MultiViewPage, MyIPTVs, TvLists, Guides, DashboardView, Storage];
+const PAGES = [CouchGuide, ChannelsView, LiveEventsView, VodPage, WatchPage, MultiViewPage, MyIPTVs, TvLists, Guides, Dashboard, Storage];
 
 const TAB_LABELS = {
   guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series', tvlists: 'TV Lists', epg: 'EPG', storage: 'Storage'
@@ -222,7 +222,7 @@ function AppContent() {
         return <Storage />;
 
       case 'dashboard':
-        return <DashboardView />;
+        return <Dashboard />;
 
       default:
         setActiveTab('myiptvs');

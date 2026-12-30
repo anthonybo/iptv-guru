@@ -5316,3 +5316,16 @@ ALTER TABLE ONLY public.guide_catalog_state
 -- PostgreSQL database dump complete
 --
 
+
+--
+-- Name: ui_prefs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ui_prefs (
+    user_id integer NOT NULL,
+    key text NOT NULL,
+    value jsonb NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ui_prefs_pkey PRIMARY KEY (user_id, key),
+    CONSTRAINT ui_prefs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
+);

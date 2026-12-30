@@ -18,10 +18,15 @@ export default function useTheme() {
     let live = true;
     uiPrefsService.get(KEY)
       .then((v) => {
-        if (!live || typeof v !== 'string') return;
+        if (!live) return undefined;
+        if (typeof v !== 'string') { // chosen before choices were saved to the login
+          const here = localStorage.getItem(CACHE);
+          return here ? uiPrefsService.set(KEY, here) : undefined;
+        }
         const t = themeById(v).id;
         setId(t);
         try { localStorage.setItem(CACHE, t); } catch (_) { /* private mode */ }
+        return undefined;
       })
       .catch(() => { /* not saved yet, or offline: keep the local copy */ });
     return () => { live = false; };
