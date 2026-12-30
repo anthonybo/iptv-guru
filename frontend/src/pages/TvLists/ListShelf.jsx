@@ -1,10 +1,13 @@
 import React, { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { Feeds, Icon, Logo, SaveField, Sure } from './parts';
-import { Loading } from './AddShelf';
+import { Feeds, Icon, Loading, Logo, SaveField, Sure } from './parts';
 import { groups } from './order';
 import { useDragRows } from './useDragRows';
+import ListGuide from './ListGuide';
+import './ListGuide.css';
 
 const FIND_FROM = 25; // a shorter list is seen at a glance
+const VIEW_KEY = 'tvLists.view';
+const viewBefore = () => { try { return localStorage.getItem(VIEW_KEY) === 'edit' ? 'edit' : 'guide'; } catch { return 'guide'; } };
 
 const Row = React.memo(function Row({ c, open, onEdit, onRemove, onStep }) {
   return (
@@ -43,9 +46,12 @@ function Heading({ group, first, last, on }) {
   );
 }
 
-/** Right: the open list, as the TV shows it. */
+/** Right: the open list, as the TV's guide shows it, or as rows to order and remove. */
 export default function ListShelf({ list, channels, editing, on, onSettings, onAddFirst }) {
   const box = useRef(null);
+  const [view, setView] = useState(viewBefore);
+  const look = (v) => { setView(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage blocked */ } };
+  const guide = view === 'guide' && channels?.length > 0;
   const [text, setText] = useState('');
   const query = useDeferredValue(text.trim().toLowerCase());
   useDragRows(box, on.drop);
@@ -61,9 +67,16 @@ export default function ListShelf({ list, channels, editing, on, onSettings, onA
         {channels?.length >= FIND_FROM && (
           <label className="tvl-search slim"><Icon name="search" /><input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Find in this list" aria-label="Find in this list" /></label>
         )}
+        {channels?.length > 0 && (
+          <div className="tvl-view" role="group" aria-label="Show this list as">
+            <button type="button" aria-pressed={guide} onClick={() => look('guide')}>TV guide</button>
+            <button type="button" aria-pressed={!guide} onClick={() => look('edit')}>Edit</button>
+          </div>
+        )}
         <button type="button" className="tvl-b" onClick={onSettings}><Icon name="sliders" /> List settings</button>
       </div>
-      <div className="tvl-sc" ref={box}>
+      {guide && <ListGuide list={list} channels={channels} shown={shown} editing={editing} onEdit={on.edit} />}
+      <div className={guide ? 'tvl-find' : 'tvl-sc'} ref={box}>
         {!channels && <Loading label="Loading the list" />}
         {channels && !channels.length && (
           <div className="tvl-empty">
@@ -71,7 +84,7 @@ export default function ListShelf({ list, channels, editing, on, onSettings, onA
             <button type="button" className="tvl-b tvl-phone" onClick={onAddFirst}><Icon name="plus" /> Add channels</button>
           </div>
         )}
-        {shown.map((g) => (
+        {!guide && shown.map((g) => (
           <section key={g.name}>
             <Heading group={{ ...g, items: all[place(g.name)].items }} first={place(g.name) === 0} last={place(g.name) === all.length - 1} on={on} />
             <ul>{g.items.map((c) => <Row key={c.id} c={c} open={c.id === editing} onEdit={on.edit} onRemove={removeOne} onStep={on.step} />)}</ul>

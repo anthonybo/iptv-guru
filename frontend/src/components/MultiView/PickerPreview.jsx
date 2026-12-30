@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import IPTVPlayer from '../../IPTVPlayer';
 
@@ -15,8 +15,14 @@ import IPTVPlayer from '../../IPTVPlayer';
  * that starts making noise on every test is worse than no preview at all.
  * Sound is one click away for when the picture alone is ambiguous.
  */
-const PickerPreview = ({ channel, sessionId, verdict, onClose, onAdd, adding }) => {
+const PickerPreview = ({ channel, sessionId, verdict, onClose, onAdd, adding, onFailed }) => {
   const [muted, setMuted] = useState(true);
+  // The player leaves finding another feed to its page. `onFailed` may show another one and answer
+  // true; otherwise the point is this one feed, so say it failed.
+  const [dead, setDead] = useState(false);
+  const [tries, setTries] = useState(0);
+  const which = channel && `${channel.sourceId}-${channel.id}`;
+  useEffect(() => { setDead(false); }, [which]);
 
   if (!channel) return null;
 
@@ -80,8 +86,14 @@ const PickerPreview = ({ channel, sessionId, verdict, onClose, onAdd, adding }) 
       </div>
 
       <div className="relative aspect-video w-full bg-black">
-        <IPTVPlayer
-          key={`${channel.sourceId}-${channel.id}`}
+        {dead ? (
+          <div role="alert" className="absolute inset-0 grid place-content-center justify-items-center gap-3 text-[13px] text-slate-200">
+            This feed didn't play.
+            <button type="button" onClick={() => { setDead(false); setTries((n) => n + 1); }} className="rounded-md border border-slate-600 px-3 py-1.5 text-[12px] font-semibold transition hover:border-slate-400">Try again</button>
+          </div>
+        ) : <IPTVPlayer
+          key={`${which}-${tries}`}
+          onStreamDead={() => { if (!onFailed?.()) setDead(true); }}
           sessionId={sessionId}
           selectedChannel={channel}
           playbackMethod="mpegts-player"
@@ -89,7 +101,7 @@ const PickerPreview = ({ channel, sessionId, verdict, onClose, onAdd, adding }) 
           theatreMode
           muted={muted}
           volume={1}
-        />
+        />}
       </div>
 
       <div className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/70 px-2.5 py-2">

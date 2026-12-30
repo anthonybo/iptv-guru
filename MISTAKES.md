@@ -668,3 +668,20 @@ frame went missing at every join.
   test failed every time; it only passed when an earlier test had streamed for over a second.
 - **Lesson:** run a flaky test alone, several times. One green run of a test that fails now and then
   proves nothing.
+
+## TV lists limited to some accounts: matching their channels on demand (2026-12-29)
+
+**The problem:** a limited list looked for its accounts among the Guide's 12 feeds a channel, picked
+from all 489 accounts, so half the accounts had no channel at all.
+
+**What was tried:** match the list's own accounts when the page or a TV asks, with the Guide's rules
+(sharing the matcher out of `workers/guideLinks.js`), kept in memory for 10 minutes. It looked right
+because a first measurement gave about 50 ms an account.
+
+**What happened:** that measurement read accounts already in memory. Cold, one account took 7-12 s
+(about 1,000 random page reads at 7 ms; the matching itself 3 ms), five took 15 s, forty over 25 s.
+Joining on names the Guide already knows took over 20 s. Never shipped.
+
+**Instead:** the guide rebuild, which reads every feed anyway, writes one row per account
+(`epg_guide_account_feeds`, migration 087). Reading them: 50-170 ms for 1-40 accounts, measured on the
+links that serve until the first rebuild.

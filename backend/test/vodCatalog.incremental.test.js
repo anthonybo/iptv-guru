@@ -11,10 +11,10 @@
  * These run against a real Postgres database, iptvguru_test (the live schema, no data;
  * create it with scripts/test-db-setup.sh). Without it they are skipped, loudly.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test'; // .env must not point the tests at live data
+process.env.POSTGRES_DB = require('./helpers/testDb'); // .env must not point the tests at live data
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -40,7 +40,7 @@ const q = (sql, args) => pg.query(sql, args);
 before(async () => {
   try {
     const db = (await q('SELECT current_database() AS d')).rows[0].d;
-    assert.strictEqual(db, 'iptvguru_test', 'refusing to run against a non-test database');
+    assert.strictEqual(db, require('./helpers/testDb'), 'refusing to run against a non-test database');
     await q('SELECT source_ids FROM vod_catalog_movies LIMIT 0');
     available = true;
   } catch (e) {

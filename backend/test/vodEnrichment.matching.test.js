@@ -6,10 +6,10 @@
  *
  * Real Postgres (iptvguru_test, see scripts/test-db-setup.sh); skipped without it.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -24,7 +24,7 @@ const it = (name, fn) => test(name, async (t) => { if (!available) return t.skip
 
 before(async () => {
   try {
-    assert.strictEqual((await q('SELECT current_database() AS d')).rows[0].d, 'iptvguru_test');
+    assert.strictEqual((await q('SELECT current_database() AS d')).rows[0].d, require('./helpers/testDb'));
     await q('SELECT enrich_failed_at FROM movie_streams LIMIT 0');
     available = true;
   } catch (e) {

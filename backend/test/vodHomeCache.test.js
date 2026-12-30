@@ -3,10 +3,10 @@
  * and the saved build of the rows (vod_home_cache, routes/vod/home.js) that
  * makes the page open at once after a restart. Runs against iptvguru_test.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');

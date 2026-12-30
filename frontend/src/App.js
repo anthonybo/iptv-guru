@@ -216,7 +216,7 @@ function AppContent() {
         return null; // rendered below, so picture-in-picture can outlive the tab
 
       case 'tvlists':
-        return <TvLists sources={userSources} />;
+        return <TvLists sources={userSources} sessionId={sessionId} />;
 
       case 'myiptvs':
         return (

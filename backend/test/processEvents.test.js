@@ -1,6 +1,6 @@
 /** What the main server tells the jobs process: a second process hears it, over Postgres. */
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 require('dotenv').config({ quiet: true });
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -69,7 +69,7 @@ test('only one copy of the jobs runs; the next one starts when it ends', async (
 
 test('it listens again after losing the database connection', async () => {
   const { rows } = await pg.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-     WHERE datname = 'iptvguru_test' AND query LIKE 'LISTEN iptvguru_process_events%'`);
+     WHERE datname = current_database() AND query LIKE 'LISTEN iptvguru_process_events%'`);
   assert.equal(rows.length, 2);
   let heard = false;
   processEvents.on('service-rows', () => { heard = true; });

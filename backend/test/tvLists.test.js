@@ -4,7 +4,7 @@
  */
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test'; // never the live database
+process.env.POSTGRES_DB = require('./helpers/testDb'); // never the live database
 
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert');
@@ -13,16 +13,17 @@ const os = require('node:os');
 const path = require('node:path');
 const pg = require('../services/postgresService');
 const lists = require('../services/tvLists/lists');
+const logins = require('../services/tvLists/logins');
 const channels = require('../services/tvLists/channels');
-const { available } = require('../services/tvLists/available');
-const { feedsFor, feedsOf, rest, forget } = require('../services/tvLists/feeds');
-const { programsFor, HOUR } = require('../services/tvLists/programs');
+const { available, forgetTitles } = require('../services/tvLists/available');
+const { feedsFor, feedsOf, feedsOfGuide, rest, forget } = require('../services/tvLists/feeds');
+const { guideFor, programsFor, HOUR } = require('../services/tvLists/programs');
 const { bringOver, hasOldLogin, plain } = require('../services/tvLists/bringOver');
 
 const ME = 992821, OTHER = 992822, A = 992821, B = 992822, THEIRS = 992823;
 const G = 'zz_guide';
 const cleanup = async () => {
-  for (const t of ['tv_lists', 'epg_guide_channels', 'epg_matches', 'credentials']) await pg.query(`DELETE FROM ${t} WHERE user_id = ANY($1)`, [[ME, OTHER]]);
+  for (const t of ['tv_lists', 'epg_guide_channels', 'epg_guide_links', 'epg_guide_account_feeds', 'epg_matches', 'credentials']) await pg.query(`DELETE FROM ${t} WHERE user_id = ANY($1)`, [[ME, OTHER]]);
   await pg.query('DELETE FROM epg_guide_programs WHERE source_id = $1', [G]);
   await pg.query('DELETE FROM iptv_channels WHERE source_id = ANY($1)', [[A, B, THEIRS]]);
   await pg.query('DELETE FROM iptv_channels_search WHERE source_id = ANY($1)', [[A, B, THEIRS]]);
@@ -32,6 +33,8 @@ const cleanup = async () => {
 const guideRow = (id, name, category, feeds) => pg.query(`
   INSERT INTO epg_guide_channels (user_id, epg_source_id, epg_channel_id, name, category, logo, feed_count, feeds)
   VALUES ($1, $2, $3, $4, $5, 'http://l.invalid/x.png', $6, $7)`, [ME, G, id, name, category, feeds.length, JSON.stringify(feeds)]);
+const linkRow = (channel, source, id, score = 1) => pg.query(`
+  INSERT INTO epg_guide_links (user_id, epg_source_id, epg_channel_id, iptv_source_id, iptv_channel_id, method, score) VALUES ($1, $2, $3, $4, $5, 'name', $6)`, [ME, G, channel, source, id, score]);
 
 before(async () => {
   await cleanup();
@@ -46,6 +49,7 @@ before(async () => {
   await guideRow('Bravo.us2', 'Bravo', 'Entertainment', [{ sourceId: A, id: 'x1' }, { sourceId: B, id: 'x1' }]);
   await guideRow('NHL.us2', 'NHL Network', 'Sports', [{ sourceId: B, id: 'x2' }]);
   await guideRow('AMC+.us2', 'AMC+', 'Movies', [{ sourceId: A, id: 'gone' }, { sourceId: A, id: 'x2' }]);
+  for (const link of [['Bravo.us2', A, 'x1'], ['Bravo.us2', B, 'x1'], ['NHL.us2', B, 'x2'], ['AMC+.us2', A, 'x2']]) await linkRow(...link);
   await pg.query("INSERT INTO epg_guide_programs (source_id, channel_id, start_time, stop_time, title) VALUES ($1, 'Bravo.us2', now() - interval '30 minutes', now() + interval '30 minutes', 'Top Chef')", [G]);
 });
 beforeEach(async () => { forget(); await pg.query('DELETE FROM tv_lists WHERE user_id = ANY($1)', [[ME, OTHER]]); });
@@ -63,7 +67,7 @@ const refuses = (work, status) => assert.rejects(work, (e) => e instanceof lists
 test('two lists have their own logins, and a change to one leaves the other alone', async () => {
   const den = await make();
   const kids = await lists.create(ME, { name: 'Kids', copyFrom: den.id });
-  assert.notEqual(den.username, kids.username);
+  assert.notEqual(den.logins[0].username, kids.logins[0].username);
   assert.deepEqual(await names(kids), ['Bravo', 'NHL Network', 'AMC+']);
   const [first] = await channels.ofList(kids);
   await channels.update(ME, kids.id, first.id, { name: 'My Bravo', category: 'Fun' });
@@ -104,7 +108,18 @@ test('categories stay together, numbers follow, and a moved channel goes last in
 
 test('what can be added, and a channel\'s feeds, count only the list\'s accounts and show no address', async () => {
   const den = await make(all, { sourceIds: [B] });
-  const can = await available(await lists.get(ME, den.id));
+  forgetTitles();
+  // A slow disk must not hold the channels up: they come without titles, and those follow.
+  const { query } = pg;
+  let read;
+  pg.query = (sql, params) => (/epg_guide_programs/.test(sql) ? new Promise((r) => { read = () => r(query(sql, params)); }) : query(sql, params));
+  try {
+    const early = await available(await lists.get(ME, den.id), { waitMs: 50 });
+    assert.deepEqual([early.late, early.channels.length, early.channels.some((c) => c.now)], [true, 3, false]);
+    read();
+  } finally { pg.query = query; }
+  const { channels: can, late } = await available(await lists.get(ME, den.id), { waitMs: 5000 });
+  assert.equal(late, false);
   assert.deepEqual(can.map((c) => [c.name, c.feed_count, c.now]), [['NHL Network', 1, null], ['Bravo', 1, 'Top Chef'], ['AMC+', 0, null]]);
   const bravo = (await channels.ofList(den)).find((c) => c.name === 'Bravo');
   await channels.update(ME, den.id, bravo.id, { feeds: [{ sourceId: A, id: 'x2' }] });
@@ -136,14 +151,28 @@ test('someone else\'s list cannot be read or changed', async () => {
   await refuses(lists.create(ME, { name: 'x', sourceIds: [THEIRS] }), 400);
 });
 
-test('a login opens its own list only; a new password shuts the old one out', async () => {
+test('a login opens its own list only; a list can have several, each changed or removed on its own', async () => {
   const den = await make();
-  assert.equal((await lists.byLogin(den.username, den.password)).id, den.id);
-  assert.equal(await lists.byLogin(den.username, 'no'), null);
-  assert.equal(await lists.byLogin(['a'], den.password), null);
-  const changed = await lists.update(ME, den.id, { newPassword: true });
-  assert.equal(await lists.byLogin(den.username, den.password), null);
-  assert.equal((await lists.byLogin(den.username, changed.password)).id, den.id);
+  const other = await lists.create(ME, { name: 'Kids' });
+  const first = den.logins[0];
+  const opens = async (l) => (await lists.byLogin(l.username, l.password))?.id;
+  assert.equal(await opens(first), den.id);
+  assert.equal(await lists.byLogin(first.username, 'no'), null);
+  assert.equal(await lists.byLogin(['a'], first.password), null);
+  const gran = await logins.add(den, { name: 'Gran', username: 'zz-gran', password: 'tele1' });
+  const made = await logins.add(den);
+  assert.deepEqual([await opens(gran), await opens(made), await lists.byLogin('zz-gran', first.password)], [den.id, den.id, null]);
+  assert.equal((await lists.get(ME, den.id)).logins.length, 3);
+  const changed = await logins.update(den, gran.id, { username: 'zz-nana' });
+  assert.deepEqual([changed.name, changed.password], ['Gran', 'tele1']);
+  assert.deepEqual([await opens(gran), await opens(changed), await opens(first)], [undefined, den.id, den.id]);
+  for (const bad of [{ username: 'ab' }, { username: 'a/bc' }, { username: '..x' }, { username: 'API' }, { password: 'a b c d' }, { username: 'zz-nana' }, { username: first.username }]) await refuses(logins.add(other, bad), 400);
+  await refuses(logins.update(other, gran.id, { name: 'x' }), 404); // another list's
+  await refuses(logins.remove(other, gran.id), 404);
+  await logins.remove(den, first.id);
+  await logins.remove(den, made.id);
+  assert.equal(await opens(first), undefined);
+  await refuses(logins.remove(den, gran.id), 400); // the last one
 });
 
 test('feeds: chosen first, then the Guide\'s, gone ones left out, a failed one rests', async () => {
@@ -174,6 +203,41 @@ test('feeds never come from an account outside the list, or from another user\'s
   assert.equal((await channels.ofList(den))[1].feed_count, 0);
 });
 
+test('a list limited to some accounts finds what they carry, though the Guide shows other accounts', async () => {
+  const den = await make(all, { sourceIds: [B] });
+  const amc = (await channels.ofList(den))[2];
+  const seen = async () => [(await channels.ofList(den))[2].feed_count, (await available(await lists.get(ME, den.id))).channels.find((c) => c.name === 'AMC+').feed_count,
+    (await feedsFor(den, amc.id)).feeds.map((f) => f.id), (await feedsOfGuide(den, `${G}|AMC+.us2`)).feeds.map((f) => [f.sourceId, f.id, f.name])];
+  assert.deepEqual(await seen(), [0, 0, [], []]);
+  try {
+    // Before the first rebuild that writes it: the links.
+    await linkRow('AMC+.us2', B, 'x1', 1);
+    await linkRow('AMC+.us2', B, 'x2', 3);
+    assert.deepEqual(await seen(), [2, 2, ['x2', 'x1'], [[B, 'x2', 'Provider x2'], [B, 'x1', 'Provider x1']]]);
+    // The Guide's own feeds count too, linked or not.
+    await pg.query("DELETE FROM epg_guide_links WHERE user_id = $1 AND epg_channel_id = 'NHL.us2'", [ME]);
+    assert.deepEqual((await feedsOfGuide(den, `${G}|NHL.us2`)).feeds.map((f) => f.id), ['x2']);
+    await linkRow('NHL.us2', B, 'x2');
+    // After it: every account's own row, and a feed that has gone from the account is left out.
+    await pg.query('INSERT INTO epg_guide_account_feeds (user_id, iptv_source_id, feeds) VALUES ($1, $2, $3), ($1, $4, $5)',
+      [ME, A, JSON.stringify({ [`${G}|AMC+.us2`]: ['x1'] }), B, JSON.stringify({ [`${G}|AMC+.us2`]: ['gone', 'x1'] })]);
+    assert.deepEqual(await seen(), [2, 2, ['x1'], [[B, 'x1', 'Provider x1']]]);
+    // Accounts take turns, so one that refuses doesn't use up the tries.
+    const both = await lists.update(ME, den.id, { sourceIds: [A, B] });
+    await pg.query('UPDATE epg_guide_account_feeds SET feeds = $2 WHERE user_id = $1', [ME, JSON.stringify({ [`${G}|AMC+.us2`]: ['x1', 'x2'] })]);
+    assert.deepEqual((await feedsFor(await lists.get(ME, both.id ?? den.id), amc.id)).feeds.map((f) => [f.sourceId, f.id]), [[A, 'x1'], [B, 'x1'], [A, 'x2'], [B, 'x2']]);
+  } finally {
+    await pg.query('DELETE FROM epg_guide_account_feeds WHERE user_id = $1', [ME]);
+    await pg.query("DELETE FROM epg_guide_links WHERE user_id = $1 AND epg_channel_id = 'AMC+.us2' AND iptv_source_id = $2", [ME, B]);
+  }
+});
+
+test('an unlimited list tests the Guide\'s own feeds, and nobody else\'s list can be asked', async () => {
+  const den = await make();
+  assert.deepEqual((await feedsOfGuide(await lists.get(ME, den.id), `${G}|Bravo.us2`)).feeds.map((f) => [Number(f.sourceId), f.id]), [[A, 'x1'], [B, 'x1']]);
+  await refuses(lists.get(OTHER, den.id), 404);
+});
+
 test('listings: real ones in real time, a placeholder for the rest', async () => {
   const den = await make();
   const rows = await channels.ofList(den);
@@ -182,6 +246,12 @@ test('listings: real ones in real time, a placeholder for the rest', async () =>
   const [real] = programs.get(rows[0].id);
   assert.equal(real.title, 'Top Chef');
   assert.ok(Math.abs(real.start.getTime() - (now - HOUR / 2)) < 60e3);
+  // The page's guide is what a TV is sent, from the last half hour on.
+  const page = await guideFor(rows, now);
+  assert.equal(page.from.getTime() % (HOUR / 2), 0);
+  const sent = await programsFor(rows, page.from.getTime(), page.to.getTime());
+  for (const c of rows) assert.deepEqual(page.programs[c.id].map((p) => [p.title, p.start, p.stop]), sent.get(c.id).map((p) => [p.title, p.start, p.stop]));
+  assert.equal(page.programs[rows[1].id][0].placeholder, true);
   const filler = programs.get(rows[1].id);
   assert.ok(filler.every((p) => p.placeholder && p.title === 'NHL Network'));
   assert.ok(filler[0].start <= now && filler.at(-1).stop >= now + 6 * HOUR);
@@ -231,4 +301,33 @@ test('names that mean the same channel, and ones that do not', () => {
   assert.notEqual(plain('AMC+'), plain('AMC'));
   assert.notEqual(plain('AMC (West)'), plain('AMC'));
   assert.equal(plain('US: History Channel'), plain('History'));
+});
+
+test('24/7 channels: one a title however it is written, by genre, with feeds of the list\'s accounts only', async () => {
+  const { titleOf, genreOf, genres, channels: onNow, forgetAlwaysOn } = require('../services/tvLists/alwaysOn');
+  assert.deepEqual(['24/7: Seinfeld', '24/7 SEINFELD HD', 'US| 24/7 Seinfeld (1989)', '##### 24/7 COMEDY #####', 'US - GOLD TV 24/7 |THE OFFICE [2] HD ', '24/7| مرايا'].map(titleOf),
+    ['Seinfeld', 'SEINFELD', 'Seinfeld', null, 'THE OFFICE', null]);
+  assert.deepEqual(['24/7 | COMEDY', '24/7 KIDS/FAMILY VIP', '24/7 CHANNELS ', '24/7 | ARABE', '24/7 - SERIES Y REALITY-N'].map(genreOf), ['Comedy', 'Kids', 'Shows', undefined, undefined]);
+  const add = (source, user, id, name, group) => Promise.all([
+    pg.query("INSERT INTO iptv_channels (channel_id, source_id, name, stream_url, group_title) VALUES ($1, $2, $3, 'http://s.invalid/1', $4)", [id, source, name, group]),
+    pg.query('INSERT INTO iptv_channels_search (channel_id, source_id, user_id, name, group_title) VALUES ($1, $2, $3, $4, $5)', [id, source, user, name, group])]);
+  await add(A, ME, 'on1', '24/7 SEINFELD', '24/7 | COMEDY');
+  await add(B, ME, 'on2', '24/7: Seinfeld', '24/7 COMEDY VIP');
+  await add(A, ME, 'on3', '24/7 Monk', '24/7 | CRIME');
+  await add(THEIRS, OTHER, 'on4', '24/7 Seinfeld', '24/7 | COMEDY');
+  forgetAlwaysOn();
+  try {
+    const den = await make([]);
+    assert.deepEqual(await genres(ME), ['Comedy', 'Crime']);
+    assert.deepEqual(await onNow(await lists.get(ME, den.id), 'Comedy'), [{ key: '24/7|Comedy|seinfeld', name: 'Seinfeld', category: '24/7', logo: null, feed_count: 2 }]);
+    const of = async (list) => (await feedsOfGuide(await lists.get(ME, list.id), '24/7|Comedy|seinfeld')).feeds.map((f) => [f.sourceId, f.id]);
+    assert.deepEqual(await of(den), [[A, 'on1'], [B, 'on2']]);
+    const one = await make([], { sourceIds: [B] });
+    assert.deepEqual(await of(one), [[B, 'on2']]);
+    assert.equal((await onNow(await lists.get(ME, one.id), 'Comedy'))[0].feed_count, null, 'not known for some accounts only');
+    await refuses(onNow(await lists.get(ME, den.id), 'Nope'), 404);
+  } finally {
+    for (const t of ['iptv_channels', 'iptv_channels_search']) await pg.query(`DELETE FROM ${t} WHERE source_id = ANY($1) AND channel_id LIKE 'on%'`, [[A, B, THEIRS]]);
+    forgetAlwaysOn();
+  }
 });

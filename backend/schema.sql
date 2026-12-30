@@ -515,6 +515,16 @@ COMMENT ON COLUMN public.epg_channels.id IS 'Channel ID from EPG source (e.g., I
 COMMENT ON COLUMN public.epg_channels.categories_csv IS 'Comma-separated list of categories';
 
 --
+-- Name: epg_guide_account_feeds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.epg_guide_account_feeds (
+    user_id integer NOT NULL,
+    iptv_source_id integer NOT NULL,
+    feeds jsonb NOT NULL
+);
+
+--
 -- Name: epg_guide_channels; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2760,6 +2770,13 @@ ALTER TABLE ONLY public.epg_channels
     ADD CONSTRAINT epg_channels_pkey PRIMARY KEY (id, source_id);
 
 --
+-- Name: epg_guide_account_feeds epg_guide_account_feeds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.epg_guide_account_feeds
+    ADD CONSTRAINT epg_guide_account_feeds_pkey PRIMARY KEY (user_id, iptv_source_id);
+
+--
 -- Name: epg_guide_channels epg_guide_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4992,12 +5009,9 @@ CREATE TABLE public.tv_lists (
     id integer NOT NULL,
     user_id integer NOT NULL,
     name text NOT NULL,
-    username text NOT NULL,
-    password text NOT NULL,
     source_ids integer[],
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    last_used timestamp with time zone
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -5060,14 +5074,6 @@ ALTER TABLE ONLY public.tv_lists
 
 
 --
--- Name: tv_lists tv_lists_username_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tv_lists
-    ADD CONSTRAINT tv_lists_username_key UNIQUE (username);
-
-
---
 -- Name: idx_tv_lists_user; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5088,6 +5094,111 @@ ALTER TABLE ONLY public.tv_list_channels
 
 ALTER TABLE ONLY public.tv_lists
     ADD CONSTRAINT tv_lists_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: tv_list_logins; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tv_list_logins (
+    id integer NOT NULL,
+    list_id integer NOT NULL,
+    name text DEFAULT ''::text NOT NULL,
+    username text NOT NULL,
+    password text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_used timestamp with time zone
+);
+
+
+--
+-- Name: tv_list_logins_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.tv_list_logins_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: tv_list_logins_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.tv_list_logins_id_seq OWNED BY public.tv_list_logins.id;
+
+
+--
+-- Name: tv_list_logins id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_logins ALTER COLUMN id SET DEFAULT nextval('public.tv_list_logins_id_seq'::regclass);
+
+
+--
+-- Name: tv_list_logins tv_list_logins_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_logins
+    ADD CONSTRAINT tv_list_logins_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tv_list_logins tv_list_logins_username_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_logins
+    ADD CONSTRAINT tv_list_logins_username_key UNIQUE (username);
+
+
+--
+-- Name: idx_tv_list_logins_list; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_tv_list_logins_list ON public.tv_list_logins USING btree (list_id);
+
+
+--
+-- Name: tv_list_logins tv_list_logins_list_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_list_logins
+    ADD CONSTRAINT tv_list_logins_list_id_fkey FOREIGN KEY (list_id) REFERENCES public.tv_lists(id) ON DELETE CASCADE;
+
+
+--
+-- Name: tv_server; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tv_server (
+    id integer DEFAULT 1 NOT NULL,
+    user_id integer NOT NULL,
+    host text,
+    port integer DEFAULT 8090 NOT NULL,
+    enabled boolean DEFAULT true NOT NULL,
+    addresses text[] DEFAULT '{}'::text[] NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tv_server_id_check CHECK ((id = 1))
+);
+
+
+--
+-- Name: tv_server tv_server_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_server
+    ADD CONSTRAINT tv_server_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tv_server tv_server_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tv_server
+    ADD CONSTRAINT tv_server_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --

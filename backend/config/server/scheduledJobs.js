@@ -109,5 +109,8 @@ dbReady.then(() => teamAliasesService.initialize())
         logger.error(`[TeamAliases] Startup init failed: ${err.message}`);
     });
 
+// Channel lists go to the TV list server as they change, if there is one.
+dbReady.then(() => require('../../services/tvServer').start());
+
 // The heavy ones (stream tests, counts, title matching, clean-ups): in jobsWorker.js when it runs.
 if (process.env.BACKGROUND_JOBS !== 'separate') require('./backgroundJobs').start(dbReady);

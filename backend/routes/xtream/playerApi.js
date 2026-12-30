@@ -1,6 +1,5 @@
 /** player_api.php: what an Xtream app asks for. The fields' names and types are what those apps expect. */
-const { ofList } = require('../../services/tvLists/channels');
-const { programsFor, HOUR } = require('../../services/tvLists/programs');
+const { HOUR } = require('../../services/tvLists/placeholder');
 const { guideIdOf, categoriesOf } = require('./shape');
 
 const seconds = (d) => Math.floor(new Date(d).getTime() / 1000);
@@ -23,7 +22,7 @@ function account(req, list) {
   };
 }
 
-const liveStreams = async (list, categoryId) => {
+const liveStreams = async ({ ofList }, list, categoryId) => {
   const channels = await ofList(list);
   const categories = categoriesOf(channels);
   return channels.map((c) => ({
@@ -33,7 +32,7 @@ const liveStreams = async (list, categoryId) => {
   })).filter((c) => !categoryId || categoryId === '0' || c.category_id === String(categoryId));
 };
 
-async function listings(list, { stream_id: streamId, limit }, short) {
+async function listings({ ofList, programsFor }, list, { stream_id: streamId, limit }, short) {
   const channel = (await ofList(list)).find((c) => String(c.id) === String(streamId));
   if (!channel) return { epg_listings: [] };
   const now = Date.now();
@@ -49,16 +48,16 @@ async function listings(list, { stream_id: streamId, limit }, short) {
   };
 }
 
-module.exports = async function playerApi(req, res) {
+module.exports = (data) => async function playerApi(req, res) {
   const list = req.tvList;
   const { action } = req.query;
   if (!action) return res.json(account(req, list));
   if (action === 'get_live_categories') {
-    return res.json([...categoriesOf(await ofList(list))].map(([category_name, category_id]) => ({ category_id, category_name, parent_id: 0 })));
+    return res.json([...categoriesOf(await data.ofList(list))].map(([category_name, category_id]) => ({ category_id, category_name, parent_id: 0 })));
   }
-  if (action === 'get_live_streams') return res.json(await liveStreams(list, req.query.category_id));
-  if (action === 'get_short_epg') return res.json(await listings(list, req.query, true));
-  if (action === 'get_simple_data_table') return res.json(await listings(list, req.query, false));
+  if (action === 'get_live_streams') return res.json(await liveStreams(data, list, req.query.category_id));
+  if (action === 'get_short_epg') return res.json(await listings(data, list, req.query, true));
+  if (action === 'get_simple_data_table') return res.json(await listings(data, list, req.query, false));
   // Movies and series: none. Apps ask at sign-in, and one that gets anything but a list may stop there.
   return res.json([]);
 };

@@ -3,25 +3,30 @@ import { showToast } from '../../components/Toast';
 import api, { errorText } from './api';
 import { moveTo, setNumber, step, stepCategory } from './order';
 import { useTvLists } from './useTvLists';
-import AddShelf, { Loading } from './AddShelf';
+import AddShelf from './AddShelf';
 import ListShelf from './ListShelf';
+import StartScreen from './StartScreen';
 import ChannelPanel from './ChannelPanel';
-import { NewListForm, SettingsPanel, WatchPanel } from './ListPanels';
-import { Icon, Panel } from './parts';
+import { NewListForm, SettingsPanel } from './ListPanels';
+import { WatchPanel } from './WatchPanel';
+import { TvServerPanel } from './TvServerPanel';
+import { Icon, Loading, Panel } from './parts';
 import './TvLists.css';
 
 const ids = (channels) => channels.map((c) => c.id);
 
-/** TV Lists: the user's own channel lists, each with its own login for TV apps. */
-export default function TvLists({ sources = [] }) {
+/** TV Lists: the user's own channel lists, each with its own logins for TV apps. */
+export default function TvLists({ sources = [], sessionId }) {
   const t = useTvLists();
   const { list, channels, change, loadLists, loadAvailable, openId, setOpenId } = t;
-  const [panel, setPanel] = useState(null); // { is: 'channel' | 'watch' | 'settings' | 'new', id?, copyFrom? }
+  const [panel, setPanel] = useState(null); // { is: 'channel' | 'watch' | 'server' | 'settings' | 'new', id?, copyFrom? }
   const [side, setSide] = useState('list'); // a phone shows one shelf at a time
   const close = useCallback(() => setPanel(null), []);
 
+  const reload = useCallback(() => loadLists(), [loadLists]);
+
   const add = useCallback(async (items) => {
-    const out = await change((id) => api.add(id, items.map((i) => (i.feeds ? { name: i.name, logo: i.logo, category: i.category, feeds: i.feeds } : { key: i.key }))));
+    const out = await change((id) => api.add(id, items.map((i) => (i.sourceId !== undefined ? { name: i.name, logo: i.logo, category: i.category, feeds: i.feeds } : { key: i.key, feeds: i.feeds }))));
     if (out) showToast(out.added === 1 ? `${items[0].name} added` : `${out.added} channels added`);
   }, [change]);
 
@@ -41,7 +46,7 @@ export default function TvLists({ sources = [] }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [change, reorder]);
 
-  const attempt = async (work, done) => { try { const r = await work(); await done(r); } catch (e) { showToast(errorText(e), 'error'); } };
+  const attempt = async (work, done) => { try { const r = await work(); await done(r); return true; } catch (e) { showToast(errorText(e), 'error'); return false; } };
   const create = (wanted) => attempt(() => api.create(wanted), async (made) => { await loadLists(made.id); close(); });
   const bringOver = () => attempt(() => api.bringOver(), async (r) => {
     await loadLists(r.listId);
@@ -58,12 +63,7 @@ export default function TvLists({ sources = [] }) {
   }
   if (!t.lists.length) {
     return (
-      <div className="tvl"><div className="tvl-start">
-        <h1>Make a channel list for a TV</h1>
-        <p>Pick the channels, put them in order and name them your way. Each list gets its own login, which any IPTV app on a TV, phone or box can use. Make as many as you like.</p>
-        <NewListForm lists={[]} onCreate={create} first />
-        {t.oldLogin && <p className="tvl-old">You have a TV login from before. <button type="button" className="tvl-b" onClick={bringOver}>Bring it over</button> It keeps its username and password.</p>}
-      </div></div>
+      <div className="tvl"><StartScreen onCreate={create} oldLogin={t.oldLogin} onBringOver={bringOver} /></div>
     );
   }
 
@@ -80,6 +80,7 @@ export default function TvLists({ sources = [] }) {
           ))}
           <button type="button" className="tvl-tab" onClick={() => setPanel({ is: 'new' })}><Icon name="plus" /> New list</button>
         </nav>
+        <button type="button" className="tvl-b" onClick={() => setPanel(panel?.is === 'server' ? null : { is: 'server' })}><Icon name="server" /> TV server</button>
         <button type="button" className="tvl-b go" onClick={() => setPanel(panel?.is === 'watch' ? null : { is: 'watch' })}><Icon name="tv" /> Watch on a TV</button>
       </header>
       {t.oldLogin && <p className="tvl-old bar">You have a TV login from before. <button type="button" className="tvl-b s" onClick={bringOver}>Bring it over</button></p>}
@@ -89,13 +90,14 @@ export default function TvLists({ sources = [] }) {
       </div>
       {t.problem && !channels ? <Problem text={t.problem} onRetry={t.retry} /> : list && (
         <div className={`tvl-two show-${side}${panel ? ' with-panel' : ''}`}>
-          <AddShelf key={`a${list.id}`} available={t.available} channels={channels} sourceIds={list.source_ids} onAdd={add} />
+          <AddShelf key={`a${list.id}`} listId={list.id} available={t.available} channels={channels} sourceIds={list.source_ids} sessionId={sessionId} onAdd={add} onRetry={() => loadAvailable(list.id)} />
           <ListShelf key={`l${list.id}`} list={list} channels={channels} editing={editing?.id} on={on}
             onSettings={() => setPanel({ is: 'settings' })} onAddFirst={() => setSide('add')} />
           {editing && <ChannelPanel key={editing.id} list={list} channel={editing} channels={channels} onClose={close}
             onSave={(id, changes, shown) => change((listId) => api.channel(listId, id, changes), shown && ((all) => all.map((c) => (c.id === id ? { ...c, ...shown } : c))))}
             onNumber={(id, n) => reorder((all) => setNumber(all, id, n), id)} onRemove={(id) => on.remove([id])} />}
-          {panel?.is === 'watch' && <WatchPanel key={list.id} list={list} addresses={t.addresses} onClose={close} onNewPassword={() => updateList({ newPassword: true })} />}
+          {panel?.is === 'server' && <TvServerPanel onClose={close} onChanged={reload} />}
+          {panel?.is === 'watch' && <WatchPanel key={list.id} list={list} addresses={t.addresses} onClose={close} sent={t.sent} onLogin={(work) => attempt(() => work(list.id), () => loadLists())} />}
           {panel?.is === 'settings' && <SettingsPanel key={list.id} list={list} sources={sources} onClose={close} onUpdate={updateList}
             onCopy={() => setPanel({ is: 'new', copyFrom: list.id })}
             onDelete={() => attempt(() => api.remove(list.id), async () => { close(); await loadLists(); })} />}

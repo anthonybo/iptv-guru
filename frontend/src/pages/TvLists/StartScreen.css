@@ -1,0 +1,43 @@
+/* TV Lists, first visit: a wall of the user's channel logos behind a TV showing the list being made. */
+.tvs { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: clip; background: #050a18; }
+.tvs-scroll { position: absolute; inset: 0; overflow: hidden auto; } /* the text scrolls; the wall behind stays put and adds no height */
+.tvs-in { position: relative; min-height: 100%; max-width: 1360px; margin: 0 auto; padding: 48px 56px 64px; display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 6fr); align-items: center; gap: 72px; }
+.tvs-text { display: grid; gap: 18px; justify-items: start; max-width: 480px; }
+.tvs-text h1 { font-size: clamp(34px, 3.6vw, 52px); line-height: 1.04; font-weight: 800; letter-spacing: -.035em; text-wrap: balance; }
+.tvs-text p { font-size: 16px; line-height: 1.5; color: #cbd5e1; text-wrap: pretty; }
+.tvs .tvl-new { margin-top: 8px; } .tvs .tvl-field input { height: 48px; font-size: 16px; background: #0a1226; } .tvs .tvl-field > span { font-size: 13px; color: #cbd5e1; }
+.tvs .tvl-roll { min-height: 48px; background: #0a1226; } .tvs .tvl-b.go { min-height: 46px; padding: 0 20px; font-size: 15px; } .tvs .tvl-b.go:disabled { opacity: 1; background: #14465a; border-color: #14465a; color: #a5e3f2; }
+.tvs-old { width: 100%; margin-top: 14px; padding-top: 22px; border-top: 1px solid #24314c; display: grid; gap: 12px; justify-items: start; }
+.tvs-old p { font-size: 14.5px; } .tvs-old b { color: #f1f5f9; } .tvs-old .tvl-b { min-height: 42px; }
+
+.tvs-wall { position: absolute; inset: -30% -8%; z-index: -1; display: grid; grid-template-columns: repeat(7, 1fr); gap: 22px; transform: rotate(-9deg); pointer-events: none; opacity: .34; animation: tvs-in 1.6s ease-out both;
+  -webkit-mask-image: linear-gradient(96deg, rgba(0, 0, 0, .1) 28%, #000 62%); mask-image: linear-gradient(96deg, rgba(0, 0, 0, .1) 28%, #000 62%); }
+.tvs-col { display: grid; align-content: start; will-change: transform; animation: tvs-drift 95s linear infinite; }
+.tvs-col:nth-child(even) { animation-direction: reverse; animation-duration: 120s; } .tvs-col:nth-child(3n) { animation-duration: 140s; }
+.tvs-col .tvl-logo { width: 100%; height: auto; aspect-ratio: 16 / 10; margin-bottom: 22px; border-radius: 14px; font-size: 20px; } .tvs-col .tvl-logo img { max-width: 66%; max-height: 58%; }
+.tvs-col .tvl-logo.light { background: #8f9bb0; }
+@keyframes tvs-drift { to { transform: translateY(-50%); } }
+@keyframes tvs-in { from { opacity: 0; } }
+
+.tvs-tv { position: relative; width: 100%; max-width: 680px; justify-self: end; }
+.tvs-light { position: absolute; inset: -12% -10%; z-index: -1; filter: blur(64px) saturate(1.9); }
+.tvs-light img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; opacity: 0; transition: opacity 1.6s ease; } .tvs-light img.on { opacity: .5; }
+.tvs-screen { aspect-ratio: 16 / 10; display: flex; flex-direction: column; padding: 3.6% 4%; border: 10px solid #10151f; border-radius: 16px; background: linear-gradient(160deg, #101b36, #070d1d 60%); box-shadow: 0 0 0 1px #2c3a55, 0 36px 80px rgba(0, 0, 0, .65); overflow: hidden; container-type: inline-size; }
+.tvs-title { flex: none; font-size: clamp(18px, 4.4cqw, 28px); font-weight: 750; letter-spacing: -.02em; margin-bottom: 2.4%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tvs-rows { position: relative; flex: 1; min-height: 0; display: grid; grid-template-rows: repeat(6, 1fr); }
+.tvs-rows p { grid-row: 3; color: #94a3b8; font-size: 16px; }
+.tvs-pick { position: absolute; inset: 0 0 auto; height: calc(100% / 6); border-radius: 9px; background: #e2e8f0; transition: transform .55s cubic-bezier(.16, 1, .3, 1); }
+.tvs-row { position: relative; min-height: 0; display: flex; align-items: center; gap: 2.4cqw; padding: 0 2.2cqw; animation: tvs-row .7s cubic-bezier(.16, 1, .3, 1) both; animation-delay: calc(var(--i) * 70ms + .15s); transition: color .3s; }
+.tvs-row > span:first-child { width: 1.2em; text-align: right; font-size: clamp(12px, 2.5cqw, 16px); font-weight: 700; font-variant-numeric: tabular-nums; color: #a5f3fc; }
+.tvs-row .tvl-logo { width: clamp(34px, 8cqw, 52px); height: auto; aspect-ratio: 46 / 32; } .tvs-row .tvl-logo img { max-width: 82%; max-height: 74%; }
+.tvs-row > div { flex: 1; min-width: 0; } .tvs-row b, .tvs-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
+.tvs-row b { font-size: clamp(13px, 2.7cqw, 17px); font-weight: 650; } .tvs-row small { font-size: clamp(11px, 2.1cqw, 13.5px); color: #9fb0c8; }
+.tvs-row u { flex: none; width: 15%; height: 4px; border-radius: 2px; background: rgba(148, 163, 184, .28); overflow: hidden; } .tvs-row u i { display: block; height: 100%; background: #94a3b8; }
+.tvs-row.on, .tvs-row.on b { color: #0b1222; } .tvs-row.on small { color: #475569; } .tvs-row.on > span:first-child { color: #0e7490; } .tvs-row.on u { background: rgba(15, 23, 42, .18); } .tvs-row.on u i { background: #0e7490; }
+@keyframes tvs-row { from { opacity: 0; transform: translateX(18px); } }
+.tvs-stand { width: 30%; height: 26px; margin: 0 auto; background: linear-gradient(#0b101a, #1a2233); clip-path: polygon(22% 0, 78% 0, 100% 100%, 0 100%); }
+
+@media (max-width: 1099px) { .tvs-in { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 44px; padding: 40px 32px 56px; } .tvs-text { max-width: 560px; } .tvs-tv { justify-self: start; }
+  .tvs-wall { -webkit-mask-image: linear-gradient(rgba(0, 0, 0, .12) 45%, #000 75%); mask-image: linear-gradient(rgba(0, 0, 0, .12) 45%, #000 75%); } }
+@media (max-width: 639px) { .tvs-in { padding: 28px 18px 40px; gap: 36px; } .tvs-text h1 { font-size: 34px; } .tvs-wall { grid-template-columns: repeat(4, 1fr); gap: 14px; } .tvs-col:nth-child(n + 5) { display: none; } .tvs-col .tvl-logo { margin-bottom: 14px; } .tvs-screen { border-width: 7px; aspect-ratio: 1; } .tvs-row u { display: none; } }
+@media (prefers-reduced-motion: reduce) { .tvs-wall, .tvs-col, .tvs-row { animation: none; } .tvs-pick, .tvs-light img { transition: none; } }

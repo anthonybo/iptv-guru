@@ -7,6 +7,7 @@
  */
 const pg = require('../postgresService');
 const { ListError, get } = require('./lists');
+const { onAccounts } = require('./accountFeeds');
 
 const MAX_CHANNELS = 5000;
 const text = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -39,22 +40,21 @@ const TO_END = 'number + 1000000';
 
 /** The list's channels in order, each with how many feeds can play it. */
 async function ofList(list) {
+  const own = list.source_ids && await onAccounts(list.user_id, list.source_ids);
   const { rows } = await pg.query(`
     SELECT c.id, c.number, c.name, COALESCE(c.logo, g.logo) AS logo, c.logo AS own_logo, c.category,
            c.epg_source_id, c.epg_channel_id, c.feeds, c.only_chosen, g.name AS guide_name,
-           CASE WHEN g.feeds IS NULL THEN 0
-                WHEN $2::int[] IS NULL THEN jsonb_array_length(g.feeds)
-                ELSE (SELECT count(*) FROM jsonb_array_elements(g.feeds) f WHERE (f->>'sourceId')::int = ANY($2::int[]))
-           END::int AS guide_feeds,
+           COALESCE(jsonb_array_length(g.feeds), 0) AS guide_feeds,
            (SELECT count(*) FROM jsonb_array_elements(c.feeds) f
-             JOIN iptv_channels_search s ON s.source_id = (f->>'sourceId')::int AND s.channel_id = f->>'id' AND s.user_id = $3)::int AS chosen_feeds
+             JOIN iptv_channels_search s ON s.source_id = (f->>'sourceId')::int AND s.channel_id = f->>'id' AND s.user_id = $2)::int AS chosen_feeds
       FROM tv_list_channels c
       LEFT JOIN epg_guide_channels g
-        ON g.user_id = $3 AND g.epg_source_id = c.epg_source_id AND g.epg_channel_id = c.epg_channel_id
-     WHERE c.list_id = $1 ORDER BY c.number`, [list.id, list.source_ids, list.user_id]);
-  return rows.map(({ guide_feeds: guide, chosen_feeds: chosen, ...c }) => ({
-    ...c, feed_count: c.only_chosen ? chosen : Math.max(guide, chosen)
-  }));
+        ON g.user_id = $2 AND g.epg_source_id = c.epg_source_id AND g.epg_channel_id = c.epg_channel_id
+     WHERE c.list_id = $1 ORDER BY c.number`, [list.id, list.user_id]);
+  return rows.map(({ guide_feeds: any, chosen_feeds: chosen, ...c }) => {
+    const guide = own ? own.of(`${c.epg_source_id}|${c.epg_channel_id}`).length : any;
+    return { ...c, feed_count: c.only_chosen ? chosen : Math.max(guide, chosen) };
+  });
 }
 
 /**

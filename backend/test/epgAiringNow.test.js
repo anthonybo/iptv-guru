@@ -10,7 +10,7 @@
  * The 5-minute rebuild deletes every row, so a test that straddles a rebuild
  * can fail spuriously; rerun it.
  */
-process.env.POSTGRES_DB = 'iptvguru_test'; // never the live database
+process.env.POSTGRES_DB = require('./helpers/testDb'); // never the live database
 require('dotenv').config({ quiet: true });
 const test = require('node:test');
 const assert = require('node:assert');

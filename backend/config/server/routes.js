@@ -107,6 +107,7 @@ module.exports = function mountRoutes(app) {
   ], foregroundWork.middleware);
   app.use('/api/load', loadRoute);
   app.use('/api/tv-lists', require('../../routes/tvLists')); // My channels: the user's own lists, one TV login each
+  app.use('/api/tv-server', require('../../routes/tvServer')); // the small computer that serves those lists to TVs
   app.use('/api/download', downloadRoute);
   app.use('/api', apiRoutes);
   app.use('/api', indexRouter);

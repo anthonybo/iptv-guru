@@ -46,6 +46,7 @@ const LINEUP_RE = '\\.(us2|us_locals1)$';
 // (458: account full), its other feeds usually fail the same way.
 const FEEDS_PER_CHANNEL = 12;
 const MAX_FEEDS = 60;   // per guide channel; 209 accounts carry the same networks
+const FEEDS_PER_ACCOUNT = 5; // per guide channel, in epg_guide_account_feeds
 const NETWORK_WORD = /\b(abc|cbs|nbc|fox|cw|pbs|mytv|my\s?network|ion|telemundo|univision|unimas|independent)\b/i;
 
 const QUALITY = /\b(uhd|fhd|hd|sd|hevc|h\.?26[45]|4k|8k|1080[pi]?|720p|50fps|60fps|backup|raw|vip|hq|lq)\b/g;
@@ -199,9 +200,16 @@ async function buildLinks(db, userId, { sourceIds, pause = async () => {}, readB
 
   const rows = [];
   const guide = [];
+  const carried = new Map(); // account -> { channel key: [ids, best first] }, for TV lists limited to some accounts
   for (const feeds of links.values()) {
     const sorted = [...feeds.values()].sort((a, b) => b.score - a.score || rank(a) - rank(b));
     sorted.slice(0, MAX_FEEDS).forEach(l => rows.push(l));
+    const channel = `${sorted[0].epg.source_id}|${sorted[0].epg.id}`;
+    for (const { feed } of sorted) {
+      if (!carried.has(feed.source_id)) carried.set(feed.source_id, {});
+      const ids = (carried.get(feed.source_id)[channel] ||= []);
+      if (ids.length < FEEDS_PER_ACCOUNT) ids.push(feed.channel_id);
+    }
     // One feed per account, and different providers before a second account
     // on the same provider (several accounts on one server fail together).
     const top = [];
@@ -263,6 +271,7 @@ async function buildLinks(db, userId, { sourceIds, pause = async () => {}, readB
   // The write is one transaction (the guide reads epg_guide_channels), so it
   // can't stop part way; it starts once no save is running.
   await pause();
+  const hasCarried = (await db.query("SELECT to_regclass('epg_guide_account_feeds') AS t")).rows[0]?.t; // migration 087
   await db.query('BEGIN');
   try {
     await db.query('DELETE FROM epg_guide_links WHERE user_id = $1', [userId]);
@@ -282,6 +291,11 @@ async function buildLinks(db, userId, { sourceIds, pause = async () => {}, readB
       `INSERT INTO epg_guide_channels (user_id, ${cols.join(', ')})
        SELECT $1, * FROM unnest(${cols.map((_, i) => `$${i + 2}::${types[i]}[]`).join(', ')})`,
       [userId, ...cols.map(c => guideRows.map(r => r[c]))]);
+    if (hasCarried) {
+      await db.query('DELETE FROM epg_guide_account_feeds WHERE user_id = $1', [userId]);
+      await db.query('INSERT INTO epg_guide_account_feeds (user_id, iptv_source_id, feeds) SELECT $1, * FROM unnest($2::int[], $3::jsonb[])',
+        [userId, [...carried.keys()], [...carried.values()].map((f) => JSON.stringify(f))]);
+    }
     await db.query('COMMIT');
   } catch (err) {
     await db.query('ROLLBACK').catch(() => {});

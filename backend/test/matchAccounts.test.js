@@ -4,7 +4,7 @@
  */
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test'; // never the live database
+process.env.POSTGRES_DB = require('./helpers/testDb'); // never the live database
 
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert');

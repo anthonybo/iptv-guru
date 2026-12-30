@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ReadableStream } from 'node:stream/web'; // jsdom has none
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../utils/apiClient', () => ({ default: { post: vi.fn(async () => ({ data: { stream: 'plays' } })) } }));

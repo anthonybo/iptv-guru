@@ -5,10 +5,10 @@
  * its owner, movie progress without a season, Home built from the movie and
  * TV-show rows, and the cached account scores. Runs against iptvguru_test.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');

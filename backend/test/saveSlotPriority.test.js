@@ -3,7 +3,7 @@
  * a bulk add of 7, the live-event name refresh held the one slot for 85-233 s per save
  * and added accounts waited 3.5 min behind it. Slot logic only, no database.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 process.env.BACKGROUND_QUIET_MS = '300';
 process.env.BACKGROUND_POLL_MS = '20';

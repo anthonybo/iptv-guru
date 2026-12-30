@@ -1,12 +1,11 @@
 /** xmltv.php: the list's guide, for every channel in it. */
 const zlib = require('zlib');
-const { ofList } = require('../../services/tvLists/channels');
-const { programsFor, HOUR } = require('../../services/tvLists/programs');
+const { HOUR } = require('../../services/tvLists/placeholder');
 const { guideIdOf, xml } = require('./shape');
 
 const time = (d) => `${new Date(d).toISOString().replace(/\D/g, '').slice(0, 14)} +0000`;
 
-module.exports = async function xmltv(req, res) {
+module.exports = ({ ofList, programsFor }) => async function xmltv(req, res) {
   const channels = await ofList(req.tvList);
   const now = Date.now();
   const programs = await programsFor(channels, now - 3 * HOUR, now + 72 * HOUR);

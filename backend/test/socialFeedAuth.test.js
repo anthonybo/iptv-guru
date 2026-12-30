@@ -3,10 +3,10 @@
  * no error, and the panel just looked empty for days. getFeed now says authExpired.
  * services/socialFeedService.js. The scraper is faked; posts live in iptvguru_test.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 
 const { test, after } = require('node:test');
 const assert = require('node:assert');

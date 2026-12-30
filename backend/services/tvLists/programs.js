@@ -1,16 +1,7 @@
 /** A list's listings, by channel id. Channels without any get a placeholder, so no row is blank. */
 const pg = require('../postgresService');
 
-const HOUR = 3600e3;
-const BLOCK = 3 * HOUR;
-
-function placeholder(channel, from, to) {
-  const out = [];
-  for (let t = Math.floor(from / BLOCK) * BLOCK; t < to; t += BLOCK) {
-    out.push({ title: channel.name, description: '', categories: [], start: new Date(t), stop: new Date(t + BLOCK), placeholder: true });
-  }
-  return out;
-}
+const { placeholder, HOUR } = require('./placeholder');
 
 async function rowsFrom(table, channels, from, to) {
   if (!channels.length) return [];
@@ -49,4 +40,15 @@ async function programsFor(channels, from, to) {
   return new Map(channels.map((c) => [c.id, found.get(key(c)) || placeholder(c, from, to)]));
 }
 
-module.exports = { programsFor, HOUR };
+/** The next hours from the last half hour on, for the page: the same listings a TV is sent (xmltv.php). */
+async function guideFor(channels, now = Date.now()) {
+  const from = Math.floor(now / (HOUR / 2)) * (HOUR / 2);
+  const to = from + 8 * HOUR;
+  const programs = {};
+  for (const [id, list] of await programsFor(channels, from, to)) {
+    programs[id] = list.map((p) => ({ title: p.title, sub_title: p.sub_title || undefined, start: p.start, stop: p.stop, placeholder: p.placeholder }));
+  }
+  return { from: new Date(from), to: new Date(to), programs };
+}
+
+module.exports = { guideFor, programsFor, HOUR };

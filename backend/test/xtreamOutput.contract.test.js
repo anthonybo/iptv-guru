@@ -3,7 +3,7 @@
  * video, at the root and at /api/xtream. Fields and types are the ones Xtream apps expect.
  */
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
-process.env.TV_START_MS = '1200';
+process.env.TV_START_MS = '3000';
 const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');

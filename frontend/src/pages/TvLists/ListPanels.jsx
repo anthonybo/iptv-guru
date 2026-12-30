@@ -1,36 +1,6 @@
 import React, { useState } from 'react';
-import { Copy, Panel, SaveField, Sure } from './parts';
-
-const isTailscale = (a) => /\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a);
-export const sortAddresses = (list) => [...list].sort((a, b) => isTailscale(a) - isTailscale(b));
-
-/** What to type into a TV app, once. */
-export function WatchPanel({ list, addresses, onNewPassword, onClose }) {
-  const all = sortAddresses(addresses);
-  const [picked, setPicked] = useState(null);
-  const address = picked || all[0] || window.location.origin;
-  const login = `username=${encodeURIComponent(list.username)}&password=${encodeURIComponent(list.password)}`;
-  const rows = [['Address', address], ['Username', list.username], ['Password', list.password]];
-  return (
-    <Panel title={`Watch ${list.name} on a TV`} onClose={onClose}>
-      <p className="tvl-note">In any IPTV app choose Xtream login and type these once. Changes you make to this list show up the next time the app refreshes its channels.</p>
-      <dl className="tvl-login">{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd><Copy text={v} label={k.toLowerCase()} /></div>)}</dl>
-      {all.length > 1 && (
-        <label className="tvl-field"><span>This computer has more than one address</span>
-          <select value={address} onChange={(e) => setPicked(e.target.value)}>{all.map((a) => <option key={a} value={a}>{a.replace('http://', '')}{isTailscale(a) ? ' (Tailscale, away from home)' : ''}</option>)}</select>
-        </label>
-      )}
-      <p className="tvl-note">The TV must reach this computer, so it has to be on and on the same network.</p>
-      <h3>For apps that want links</h3>
-      <dl className="tvl-login">
-        <div><dt>Playlist</dt><dd className="note">Includes the login</dd><Copy text={`${address}/get.php?${login}&type=m3u_plus&output=ts`} label="playlist link" /></div>
-        <div><dt>Guide</dt><dd className="note">Includes the login</dd><Copy text={`${address}/xmltv.php?${login}`} label="guide link" /></div>
-      </dl>
-      <p className="tvl-note">{list.last_used ? `Last used by a TV ${new Date(list.last_used).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : 'No TV has signed in to this list yet.'}</p>
-      <div className="tvl-foot"><Sure ask="TVs signed in now stop working until you type the new one." onYes={onNewPassword}>New password</Sure></div>
-    </Panel>
-  );
-}
+import { funName } from './funNames';
+import { Icon, Panel, SaveField, Sure } from './parts';
 
 export function SettingsPanel({ list, sources, onUpdate, onCopy, onDelete, onClose }) {
   const [text, setText] = useState('');
@@ -61,10 +31,13 @@ export function SettingsPanel({ list, sources, onUpdate, onCopy, onDelete, onClo
   );
 }
 
-export function NewListForm({ lists, copyFrom, onCreate, first }) {
+export function NewListForm({ lists, copyFrom, onCreate, onName, first }) {
   const [name, setName] = useState('');
   const [from, setFrom] = useState(copyFrom || '');
   const [busy, setBusy] = useState(false);
+  const [rolls, setRolls] = useState(0);
+  const rename = (v) => { setName(v); onName?.(v); };
+  const roll = () => { rename(funName([name, ...lists.map((l) => l.name)])); setRolls((n) => n + 1); };
   const submit = async (e) => {
     e.preventDefault();
     if (!name.trim() || busy) return;
@@ -74,7 +47,10 @@ export function NewListForm({ lists, copyFrom, onCreate, first }) {
   };
   return (
     <form className="tvl-new" onSubmit={submit}>
-      <label className="tvl-field"><span>Name</span><input autoFocus={!first} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Living room" /></label>
+      <div className="tvl-named">
+        <label className="tvl-field"><span>Name</span><input autoFocus={!first} value={name} maxLength={80} onChange={(e) => rename(e.target.value)} placeholder="Living room" /></label>
+        <button type="button" className="tvl-b tvl-roll" onClick={roll}><span key={rolls} className={rolls ? 'roll' : ''}><Icon name="dice" /></span>Surprise me</button>
+      </div>
       {lists.length > 0 && (
         <label className="tvl-field"><span>Start with</span>
           <select value={from} onChange={(e) => setFrom(e.target.value)}><option value="">No channels</option>{lists.map((l) => <option key={l.id} value={l.id}>A copy of {l.name} ({l.channel_count})</option>)}</select>

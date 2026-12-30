@@ -7,7 +7,7 @@
  * order to watch still answers. Runs on the test database (iptvguru_test).
  */
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 require('dotenv').config({ quiet: true });
 
 const { test, before, after } = require('node:test');

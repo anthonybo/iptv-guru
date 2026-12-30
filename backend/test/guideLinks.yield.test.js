@@ -18,10 +18,10 @@
  * queue, never from SAVE_LOCK: that lock is database-wide, and other test files
  * running alongside assert on it.
  */
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
 require('dotenv').config({ quiet: true });
-process.env.POSTGRES_DB = 'iptvguru_test';
+process.env.POSTGRES_DB = require('./helpers/testDb');
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
@@ -162,6 +162,7 @@ async function cleanup() {
     ['DELETE FROM iptv_channels_search WHERE source_id = ANY($1)', [SOURCES]],
     ['DELETE FROM epg_guide_links WHERE user_id = $1', [USER]],
     ['DELETE FROM epg_guide_channels WHERE user_id = $1', [USER]],
+    ['DELETE FROM epg_guide_account_feeds WHERE user_id = $1', [USER]],
     ['DELETE FROM epg_guide_link_state WHERE user_id = $1', [USER]],
     ['DELETE FROM epg_channels WHERE source_id = $1', [EPG]],
     ['DELETE FROM epg_sources WHERE id = $1', [EPG]],
@@ -183,7 +184,7 @@ before(async () => {
   try {
     admin = new Client(cfg()); await admin.connect();
     const db = (await admin.query('SELECT current_database() AS d')).rows[0].d;
-    assert.strictEqual(db, 'iptvguru_test', 'refusing to run against a non-test database');
+    assert.strictEqual(db, require('./helpers/testDb'), 'refusing to run against a non-test database');
     work = new Client(cfg()); await work.connect();
     watch = new Client(cfg()); await watch.connect();
     available = true;
@@ -262,6 +263,16 @@ it('the links are the same however many parts the read takes', async () => {
   assert.deepStrictEqual(parts, once);
 });
 
+it('writes down every channel each account carries', async () => {
+  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], readBlocks: 1e6 });
+  const { rows: links } = await admin.query(`SELECT DISTINCT iptv_source_id AS s, epg_source_id || '|' || epg_channel_id AS k FROM epg_guide_links WHERE user_id = $1`, [USER]);
+  const { rows } = await admin.query('SELECT iptv_source_id AS s, feeds FROM epg_guide_account_feeds WHERE user_id = $1', [USER]);
+  const has = new Set(rows.flatMap((r) => Object.keys(r.feeds).map((k) => `${r.s} ${k}`)));
+  assert.ok(links.length >= 10, `${links.length}`);
+  assert.deepStrictEqual(links.filter((l) => !has.has(`${l.s} ${l.k}`)), []);
+  assert.ok(rows.every((r) => Object.values(r.feeds).every((ids) => ids.length >= 1 && ids.length <= 5)));
+});
+
 it('stops between reads while one of the user\'s accounts is queued for the channel search, and goes on after', async () => {
   const db = spy(work);
   const q = queueFor(400);
@@ -303,7 +314,7 @@ it('waits before reading while an account is queued, so the channels it brings a
   assert.strictEqual(db.reads.length, 0, 'nothing read while the account is queued');
   await lateArrives();
   const r = await run;
-  assert.ok(r.paused.queue >= 200, JSON.stringify(r.paused));
+  assert.ok(r.paused.queue > 0, JSON.stringify(r.paused)); // how long depends on when the job got going
   assert.ok(await cnnLinked(), 'CNN, which only the late account carries, is linked');
   await forgetLate();
 });

@@ -58,7 +58,7 @@ function stateDb() {
     lineup: 'lineup-1',
     query: async (sql, params) => {
       if (/CREATE TABLE IF NOT EXISTS epg_guide_link_state/.test(sql)) return { rows: [] };
-      if (/FROM user_epg_sources/.test(sql)) return { rows: [] };
+      if (/FROM (user_epg_sources|epg_source_choices)/.test(sql)) return { rows: [] };
       if (/to_regclass\('channel_search_pending'\)/.test(sql)) return { rows: [{ present: false }] };
       if (/FROM iptv_sources WHERE user_id/.test(sql)) return { rows: [{ h: db.accounts }] };
       if (/FROM epg_channels WHERE id ~/.test(sql)) return { rows: [{ h: db.lineup }] };
@@ -92,4 +92,21 @@ test('the rebuild is skipped while its inputs are unchanged, and runs when they 
   assert.strictEqual(builds, 4, 'rebuilt anyway after 6 hours');
   await buildLinksIfChanged(db, 2, { build, now: t + 120 * 60e3 + 7 * 3600e3, force: true });
   assert.strictEqual(builds, 5, '--force rebuilds');
+});
+
+test('every account that carries a channel is written down, past the 60 links kept for it', async () => {
+  const db = fakeDb([{ id: 'ESPN.us2', source_id: SRC, name: 'ESPN' }]);
+  const feeds = Array.from({ length: 70 }, (_, i) => ({ source_id: 100 + i, channel_id: 'e', name: 'US: ESPN HD', tvg_id: null }));
+  let carried;
+  const { query } = db;
+  db.query = async (sql, params) => {
+    if (/FROM iptv_channels_search\s+WHERE ctid >=/.test(sql)) return { rows: params[2] === '(0,0)' ? feeds : [] };
+    if (/to_regclass/.test(sql)) return { rows: [{ t: 'epg_guide_account_feeds' }] };
+    if (/INSERT INTO epg_guide_account_feeds/.test(sql)) { carried = params; return { rows: [] }; }
+    return query(sql, params);
+  };
+  await buildLinks(db, 1, { sourceIds: [SRC] });
+  assert.equal(db.written.length, 60);
+  assert.deepEqual(carried[1], feeds.map((f) => f.source_id));
+  assert.deepEqual(JSON.parse(carried[2][69]), { [`${SRC}|ESPN.us2`]: ['e'] });
 });

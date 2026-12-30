@@ -5,6 +5,9 @@
 const pg = require('../postgresService');
 const { slotsFor } = require('../vodSlots');
 const { ListError } = require('./lists');
+const { getFeeds } = require('../guideService');
+const { onAccounts } = require('./accountFeeds');
+const { feedsOfAlwaysOn } = require('./alwaysOn');
 
 const REST_MS = 2 * 60e3;      // gave no picture
 const REST_ENDED_MS = 30e3;    // played, then stopped
@@ -20,7 +23,7 @@ const isResting = (feed, now = Date.now()) => {
 
 async function feedsFor(list, channelId) {
   const { rows: [channel] } = await pg.query(`
-    SELECT c.id, c.name, c.feeds, c.only_chosen, g.feeds AS guide_feeds
+    SELECT c.id, c.name, c.feeds, c.only_chosen, c.epg_source_id || '|' || c.epg_channel_id AS key, g.feeds AS guide_feeds
       FROM tv_list_channels c
       LEFT JOIN epg_guide_channels g
         ON g.user_id = $3 AND g.epg_source_id = c.epg_source_id AND g.epg_channel_id = c.epg_channel_id
@@ -31,7 +34,8 @@ async function feedsFor(list, channelId) {
   const wanted = new Map();
   for (const f of channel.feeds) wanted.set(keyOf(f), f);              // chosen by hand: from any account
   if (!channel.only_chosen) {
-    for (const f of channel.guide_feeds || []) {
+    const own = allowed && channel.key && await onAccounts(list.user_id, list.source_ids, channel.key);
+    for (const f of [...(own ? own.of(channel.key) : []), ...(channel.guide_feeds || [])]) {
       if ((!allowed || allowed.has(Number(f.sourceId))) && !wanted.has(keyOf(f))) wanted.set(keyOf(f), f);
     }
   }
@@ -61,6 +65,24 @@ async function feedsOf(list, channelId) {
   return { feeds: found.feeds.map((f) => ({ sourceId: f.sourceId, id: f.id, name: f.name, account: account.get(f.sourceId) || '', chosen: chosen.has(keyOf(f)), resting: isResting(f) })) };
 }
 
+/** The feeds of a Guide channel, or a 24/7 one ("24/7|genre|title"), as this list would play them, before it is added: to test or preview. */
+async function feedsOfGuide(list, key) {
+  const cut = key.indexOf('|');
+  const on = key.startsWith('24/7|');
+  if (!on && !list.source_ids) return { feeds: await getFeeds(list.user_id, key.slice(0, cut), key.slice(cut + 1)) };
+  const order = on ? await feedsOfAlwaysOn(list, key) : (await onAccounts(list.user_id, list.source_ids, key)).of(key);
+  const { rows } = await pg.query(`
+    SELECT c.source_id, c.channel_id, c.name, c.stream_url, c.logo_url, s.type, s.name AS account
+      FROM iptv_channels c JOIN iptv_sources s ON s.id = c.source_id
+     WHERE c.source_id = ANY($1::int[]) AND c.channel_id = ANY($2::text[]) AND s.user_id = $3`,
+    [order.map((f) => f.sourceId), order.map((f) => f.id), list.user_id]);
+  const live = new Map(rows.map((r) => [`${r.source_id}|${r.channel_id}`, r]));
+  return { feeds: order.filter((f) => live.has(keyOf(f))).map((f) => {
+    const r = live.get(keyOf(f));
+    return { id: f.id, sourceId: f.sourceId, name: r.name, url: r.stream_url, logo: r.logo_url, sourceType: r.type, sourceName: r.account };
+  }) };
+}
+
 /** Accounts whose connections are all in use go last: one more would cut off whoever is watching there. */
 async function freeFirst(userId, feeds, { askMs = 1500 } = {}) {
   if (feeds.length < 2) return feeds;
@@ -72,4 +94,4 @@ async function freeFirst(userId, feeds, { askMs = 1500 } = {}) {
   return [...feeds.filter((f) => !taken(f)), ...feeds.filter(taken)];
 }
 
-module.exports = { freeFirst, feedsFor, feedsOf, rest, isResting, REST_MS, forget: () => failed.clear() };
+module.exports = { freeFirst, feedsFor, feedsOf, feedsOfGuide, rest, isResting, REST_MS, forget: () => failed.clear() };

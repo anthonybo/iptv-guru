@@ -3,6 +3,7 @@ import { copyToClipboard } from '../../utils/copyToClipboard';
 
 const PATHS = {
   tv: <><rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8" /></>,
+  server: <><rect x="4" y="4" width="16" height="7" rx="2" /><rect x="4" y="13" width="16" height="7" rx="2" /><path d="M8 7.5h.01M8 16.5h.01" strokeWidth="2.6" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   x: <path d="M6 6l12 12M18 6L6 18" />,
   check: <path d="M5 12l5 5L19 7" />,
@@ -11,6 +12,8 @@ const PATHS = {
   edit: <path d="M4 20l4-1L19 8l-3-3L5 16z" />,
   up: <path d="M6 15l6-6 6 6" />,
   down: <path d="M6 9l6 6 6-6" />,
+  dice: <><rect x="4" y="4" width="16" height="16" rx="4" /><path d="M8.7 8.7h.01M15.3 8.7h.01M12 12h.01M8.7 15.3h.01M15.3 15.3h.01" strokeWidth="2.6" /></>,
+  play: <path d="M8 5.5v13l10.5-6.5z" />,
   sliders: <path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4" />,
 };
 export const Icon = ({ name }) => (
@@ -28,6 +31,17 @@ export function Logo({ src, name }) {
     </span>
   );
 }
+
+export const Loading = ({ label, slim }) => (
+  <div className={`tvl-loading${slim ? ' slim' : ''}`} role="status"><i aria-hidden="true" /><span>{label}</span></div>
+);
+
+/** One choice of a few, all of them in sight. */
+export const Chips = ({ label, options, value, onPick }) => (
+  <div className="tvl-chips" role="group" aria-label={label}>
+    {options.map((o) => <button key={o} type="button" aria-pressed={o === value} onClick={() => onPick(o)}>{o}</button>)}
+  </div>
+);
 
 export const Feeds = ({ n }) => (
   <span className={`tvl-feeds${n === 0 ? ' none' : n < 3 ? ' few' : ''}`}>{n === 0 ? 'No feeds' : `${n} feed${n === 1 ? '' : 's'}`}</span>

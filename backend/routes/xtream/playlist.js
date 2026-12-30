@@ -1,10 +1,9 @@
 /** get.php: the list as M3U. Built when asked, for the address it was asked on, so it never goes stale. */
-const { ofList } = require('../../services/tvLists/channels');
 const { guideIdOf } = require('./shape');
 
 const attr = (s) => String(s || '').replace(/["\r\n]/g, ' ').trim();
 
-module.exports = async function playlist(req, res) {
+module.exports = ({ ofList }) => async function playlist(req, res) {
   const list = req.tvList;
   const base = `${req.protocol}://${req.get('host')}`;
   const login = `${encodeURIComponent(list.username)}/${encodeURIComponent(list.password)}`;

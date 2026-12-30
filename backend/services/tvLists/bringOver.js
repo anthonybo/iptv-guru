@@ -42,7 +42,7 @@ async function feedsNamed(userId, name) {
 /** Whether there is a login from the old Credentials page that is not a list yet. */
 async function hasOldLogin(userId) {
   const { rows } = await pg.query(`
-    SELECT EXISTS (SELECT 1 FROM tv_lists l WHERE l.username = c.username) AS done
+    SELECT EXISTS (SELECT 1 FROM tv_list_logins l WHERE l.username = c.username) AS done
       FROM credentials c WHERE user_id = $1 ORDER BY last_used DESC NULLS LAST, id DESC LIMIT 1`, [userId]);
   return Boolean(rows[0] && !rows[0].done);
 }
@@ -51,7 +51,7 @@ async function bringOver(userId) {
   const { rows: [login] } = await pg.query(
     'SELECT username, password, m3u_file FROM credentials WHERE user_id = $1 ORDER BY last_used DESC NULLS LAST, id DESC LIMIT 1', [userId]);
   if (!login) throw new ListError('There is no old TV login to bring over', 404);
-  if ((await pg.query('SELECT 1 FROM tv_lists WHERE username = $1', [login.username])).rowCount) {
+  if ((await pg.query('SELECT 1 FROM tv_list_logins WHERE username = $1', [login.username])).rowCount) {
     throw new ListError('The old TV login was already brought over', 409);
   }
   const { rows: matches } = await pg.query(`
@@ -96,7 +96,8 @@ async function bringOver(userId) {
   channels.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
   const list = await pg.transaction(async (client) => {
     const { rows: [row] } = await client.query(
-      "INSERT INTO tv_lists (user_id, name, username, password) VALUES ($1, 'My channels', $2, $3) RETURNING id", [userId, login.username, login.password]);
+      "INSERT INTO tv_lists (user_id, name) VALUES ($1, 'My channels') RETURNING id", [userId]);
+    await client.query('INSERT INTO tv_list_logins (list_id, username, password) VALUES ($1, $2, $3)', [row.id, login.username, login.password]);
     await client.query(`
       INSERT INTO tv_list_channels (list_id, number, name, category, epg_source_id, epg_channel_id, feeds)
       SELECT $1, x.n, x.name, x.category, x.epg_source_id, x.epg_channel_id, x.feeds

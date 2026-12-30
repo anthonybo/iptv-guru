@@ -19,6 +19,7 @@ export function useTvLists() {
   const saving = useRef(0);
   const queue = useRef(Promise.resolve()); // changes are saved in the order they were made
   const latest = useRef(null);
+  const again = useRef(null);
   const show = useCallback((rows) => { latest.current = rows; setChannels(rows); }, []);
 
   const loadLists = useCallback(async (wanted) => {
@@ -39,12 +40,18 @@ export function useTvLists() {
       setState((s) => ({ ...s, lists: s.lists?.map((l) => (l.id === id ? { ...l, ...r.list, channel_count: r.channels.length } : l)) }));
     } catch (e) { if (open.current === id) setProblem(errorText(e)); }
   }, [show]);
-  const loadAvailable = useCallback(async (id) => {
+  // { rows, late, error }: the channels come first; what is on now may still be on its way (late).
+  const loadAvailable = useCallback(async (id, tries = 0) => {
+    clearTimeout(again.current);
+    if (!tries) setAvailable((a) => (a?.error ? null : a));
     try {
       const r = await api.available(id);
-      if (open.current === id) setAvailable(r.channels);
-    } catch (e) { if (open.current === id) { setAvailable([]); showToast(`Couldn't load the Guide's channels: ${errorText(e)}`, 'error'); } }
+      if (open.current !== id) return;
+      setAvailable({ rows: r.channels, late: !!r.late });
+      if (r.late && tries < 6) again.current = setTimeout(() => loadAvailable(id, tries + 1), 5000);
+    } catch (e) { if (open.current === id) setAvailable((a) => a || { rows: [], error: errorText(e) }); }
   }, []);
+  useEffect(() => () => { open.current = null; clearTimeout(again.current); }, []);
 
   useEffect(() => {
     open.current = openId;

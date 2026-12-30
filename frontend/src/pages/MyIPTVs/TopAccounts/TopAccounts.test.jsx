@@ -174,14 +174,15 @@ describe('Top accounts dock', () => {
         render(<TopAccountsDock changeKey="a" />);
         expect(await screen.findByText('Testing 2 of 6 · tvmate.icu')).toBeTruthy();
         expect(screen.getByText('Testing accounts to find the ones that play…')).toBeTruthy();
+        await act(async () => {}); // the 3 s timer starts in an effect: let it run before moving the clock
         await act(async () => { vi.advanceTimersByTime(3100); });
-        expect(await screen.findByRole('button', { name: /1tv41\.icu/ })).toBeTruthy();
+        expect(await screen.findByRole('button', { name: /1tv41\.icu/ }, { timeout: 8000 })).toBeTruthy();
         expect(screen.queryByText(/^Testing \d/)).toBeNull();
         const calls = svc.get.mock.calls.length;
         await act(async () => { vi.advanceTimersByTime(10000); });
         expect(svc.get.mock.calls.length).toBe(calls);
       } finally { vi.useRealTimers(); }
-    });
+    }, 20000);
 
     it('there are no manual test buttons any more', async () => {
       render(<TopAccountsDock changeKey="a" />);

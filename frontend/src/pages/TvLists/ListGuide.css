@@ -1,0 +1,28 @@
+/* The open list as a TV guide: channels stay at the left, times at the top. */
+.tvl-view { display: flex; gap: 3px; padding: 3px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); }
+.tvl-view button { min-height: 28px; padding: 0 12px; border-radius: 6px; font-weight: 600; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.tvl-view button:hover { color: var(--text); }
+.tvl-view button[aria-pressed=true] { background: #1c2942; color: var(--text); }
+
+.tvg { --ch: 216px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
+.tvg-in { position: relative; width: calc(var(--ch) + var(--w)); padding-bottom: 32px; }
+.tvg-pad { padding: 8px 20px !important; }
+.tvg-line { position: relative; flex: none; width: var(--w); }
+.tvg-top { position: sticky; top: 0; z-index: 4; display: flex; height: 34px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tvg-top .tvg-line span { position: absolute; top: 0; line-height: 34px; padding-left: 8px; border-left: 1px solid var(--line-2); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.tvg-now { position: sticky; left: 0; z-index: 1; flex: none; width: var(--ch); padding: 0 12px; background: var(--panel); border-right: 1px solid var(--line-2); text-align: left; font-size: 12.5px; font-weight: 700; color: var(--cyan); }
+.tvg h3 { height: 32px; line-height: 32px; font-size: 13px; font-weight: 700; color: var(--text-2); background: var(--bg); } .tvg h3 span { position: sticky; left: 12px; }
+.tvg-r { display: flex; height: 54px; content-visibility: auto; contain-intrinsic-size: auto 54px; }
+.tvg-ch { position: sticky; left: 0; z-index: 2; flex: none; width: var(--ch); display: flex; align-items: center; gap: 8px; padding: 0 10px 0 4px; background: var(--bg); border-right: 1px solid var(--line-2); border-bottom: 1px solid var(--line); text-align: left; }
+.tvg-ch:hover, .tvg-r.open .tvg-ch { background: var(--raise); }
+.tvg-ch b { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.tvg-ch .tvl-no { width: 30px; }
+/* clip, not hidden: the title follows the scroll inside its own block. */
+.tvg-p { position: absolute; top: 3px; bottom: 3px; overflow: clip; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); margin-left: 2px; }
+.tvg-p > span { position: sticky; left: calc(var(--ch) + 2px); display: block; width: fit-content; max-width: 100%; padding: 5px 10px; }
+.tvg-p b, .tvg-p small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tvg-p b { font-size: 13px; font-weight: 600; color: var(--text-2); } .tvg-p small { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tvg-p.live { background: #10304a; border-color: #1d5475; } .tvg-p.live b { color: #fff; } .tvg-p.live small { color: #b6d3e4; }
+.tvg-p.none { background: none; border-style: dashed; } .tvg-p.none b { color: var(--muted); }
+.tvg-at { position: absolute; z-index: 1; top: 34px; bottom: 32px; left: calc(var(--ch) + var(--x)); width: 2px; background: var(--cyan); opacity: .55; pointer-events: none; }
+@media (max-width: 899px) { .tvg { --ch: 138px; } .tvg-ch { gap: 6px; padding-right: 6px; } .tvg-ch .tvl-logo { display: none; } .tvg-ch .tvl-no { width: 24px; } .tvg-now { padding: 0 8px; } .tvl-view button { min-height: 36px; } }
