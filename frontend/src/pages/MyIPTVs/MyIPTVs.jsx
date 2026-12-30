@@ -14,6 +14,7 @@ import NotificationBridge from './components/NotificationBridge';
 import RefreshSummaryBanner from './components/RefreshSummaryBanner';
 import PageHeader from './components/PageHeader';
 import FilterBar from './components/FilterBar';
+import useFirstScreen from '../../utils/useFirstScreen';
 import { LoadingState, ErrorState, EmptyState, BucketEmptyState } from './components/PageStates';
 import { useSortPrefs } from './hooks/useSortPrefs';
 import { useSources } from './hooks/useSources';
@@ -36,6 +37,7 @@ const MyIPTVs = ({
   onViewChannels: onViewChannelsProp,
 }) => {
   const { sourceListRevision, bumpSourceListRevision, setShowAddModal } = useAppContext();
+  const limit = useFirstScreen(); // servers drawn with the page; the rest follow
   const [notification, setNotification] = useState(null);
   const [diagnosticsModal, setDiagnosticsModal] = useState({ isOpen: false, diagnostics: null, sourceName: '' });
 
@@ -317,7 +319,7 @@ const MyIPTVs = ({
         return (
           <div className="mt-4 overflow-hidden rounded-xl border border-slate-800/80 bg-slate-950/40">
             <ServerListHeader />
-            {domainGroups.map((group) => sectionFor(group, 'line'))}
+            {domainGroups.slice(0, limit).map((group) => sectionFor(group, 'line'))}
           </div>
         );
       })()}

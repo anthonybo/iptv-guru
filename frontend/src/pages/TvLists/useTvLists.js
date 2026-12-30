@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { showToast } from '../../components/Toast';
 import api, { errorText } from './api';
+import { keep, last } from '../../utils/lastSeen';
 
 const LAST_KEY = 'tvLists.open';
 const remembered = () => { try { return Number(localStorage.getItem(LAST_KEY)) || null; } catch { return null; } };
@@ -10,10 +11,10 @@ const remembered = () => { try { return Number(localStorage.getItem(LAST_KEY)) |
  * when it can't be saved, the page goes back to what the server has.
  */
 export function useTvLists() {
-  const [state, setState] = useState({ lists: null, addresses: [], oldLogin: false, error: null });
+  const [state, setState] = useState(() => last('tvLists') || { lists: null, addresses: [], oldLogin: false, error: null });
   const [openId, setOpenId] = useState(remembered);
-  const [channels, setChannels] = useState(null);
-  const [available, setAvailable] = useState(null);
+  const [channels, setChannels] = useState(() => last(`tvList:${openId}`));
+  const [available, setAvailable] = useState(() => last(`tvAvailable:${openId}`));
   const [problem, setProblem] = useState(null);
   const open = useRef(openId); // which list an answer may still be shown for
   const saving = useRef(0);
@@ -25,7 +26,7 @@ export function useTvLists() {
   const loadLists = useCallback(async (wanted) => {
     try {
       const r = await api.lists();
-      setState({ ...r, error: null });
+      setState(keep('tvLists', { ...r, error: null }));
       setOpenId((id) => { const want = wanted ?? id; return r.lists.some((l) => l.id === want) ? want : r.lists[0]?.id ?? null; });
     } catch (e) { setState((s) => ({ ...s, error: errorText(e) })); }
   }, []);
@@ -35,7 +36,7 @@ export function useTvLists() {
     try {
       const r = await api.open(id);
       if (open.current !== id || saving.current) return; // another list, or a newer change on its way
-      show(r.channels);
+      show(keep(`tvList:${id}`, r.channels));
       setProblem(null);
       setState((s) => ({ ...s, lists: s.lists?.map((l) => (l.id === id ? { ...l, ...r.list, channel_count: r.channels.length } : l)) }));
     } catch (e) { if (open.current === id) setProblem(errorText(e)); }
@@ -47,7 +48,7 @@ export function useTvLists() {
     try {
       const r = await api.available(id);
       if (open.current !== id) return;
-      setAvailable({ rows: r.channels, late: !!r.late });
+      setAvailable(keep(`tvAvailable:${id}`, { rows: r.channels, late: !!r.late }));
       if (r.late && tries < 6) again.current = setTimeout(() => loadAvailable(id, tries + 1), 5000);
     } catch (e) { if (open.current === id) setAvailable((a) => a || { rows: [], error: errorText(e) }); }
   }, []);
@@ -55,8 +56,8 @@ export function useTvLists() {
 
   useEffect(() => {
     open.current = openId;
-    show(null);
-    setAvailable(null);
+    show(last(`tvList:${openId}`));
+    setAvailable(last(`tvAvailable:${openId}`));
     setProblem(null);
     if (!openId) return;
     try { localStorage.setItem(LAST_KEY, String(openId)); } catch { /* storage blocked */ }

@@ -7,6 +7,7 @@ import AlwaysOn, { titleKey } from './AlwaysOn';
 import { Chips, Icon, Loading } from './parts';
 import { groups } from './order';
 import { RunBar, stateOf } from './Testing';
+import useFirstScreen from '../../utils/useFirstScreen';
 import { useFeedSearch } from './useFeedSearch';
 import { TRIES, useFeedTests } from './useFeedTests';
 
@@ -83,6 +84,8 @@ export default function AddShelf({ listId, available: guide, channels, sourceIds
   const kinds = useMemo(() => groups(available || []).map((g) => g.name), [available]);
   const inChip = chip === ALL || kinds.includes(chip) ? chip : ALL;
   const shown = useMemo(() => groups((available || []).filter((c) => (inChip === ALL || c.category === inChip) && (!query || c.name.toLowerCase().includes(query) || c.now?.toLowerCase().includes(query)))), [available, query, inChip]);
+  const limit = useFirstScreen();
+  let room = limit;
   const seen = current && (results[feedKey(current)] || (feedKey(results[preview.key]?.feed || {}) === feedKey(current) ? results[preview.key] : current.last));
 
   return (
@@ -100,6 +103,9 @@ export default function AddShelf({ listId, available: guide, channels, sourceIds
         {chip !== ALWAYS_ON && !guide && <Loading slim={!!query} label="Loading your Guide’s channels" />}
         {guide?.error && <p className="tvl-note bad" role="alert">Couldn't load your Guide's channels: {guide.error} <button type="button" className="tvl-b s" onClick={onRetry}>Try again</button></p>}
         {chip !== ALWAYS_ON && shown.map((g) => {
+          if (room <= 0) return null;
+          const rows = g.items.slice(0, room);
+          room -= rows.length;
           const left = channels ? g.items.filter((c) => !have.has(c.key)) : [];
           const testable = g.items.filter((c) => c.feed_count > 0);
           return (
@@ -108,7 +114,7 @@ export default function AddShelf({ listId, available: guide, channels, sourceIds
                 {testable.length > 1 && <button type="button" className="tvl-b s" onClick={() => testGuide(testable)} aria-label={`Test all ${testable.length} in ${g.name}`}>Test all</button>}
                 {left.length ? <button type="button" className="tvl-b s" onClick={() => addGuide(left)}>Add all {left.length}</button> : channels && <small>All in the list</small>}
               </div>
-              <ul>{g.items.map((c) => {
+              <ul>{rows.map((c) => {
                 const state = stateOf(run, c.key);
                 return <AddRow key={c.key} item={c} added={have.has(c.key)} late={guide.late} result={results[c.key]} state={state} step={state === 'now' ? run.step : ''}
                   open={preview?.key === c.key} onAdd={addGuide} onTest={testGuide} onPreview={show} />;

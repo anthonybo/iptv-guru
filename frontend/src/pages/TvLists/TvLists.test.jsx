@@ -7,6 +7,7 @@ vi.mock('../../utils/apiClient', () => ({ default: { get: vi.fn(), post: vi.fn()
 vi.mock('../../components/Toast', () => ({ showToast: vi.fn() }));
 vi.mock('../../components/MultiView/PickerPreview', () => ({ default: ({ channel, onClose, onAdd, onFailed }) => <div role="dialog" aria-label={`Preview of ${channel.name}`}><button onClick={onClose}>Close it</button><button onClick={onFailed}>Feed fails</button>{onAdd && <button onClick={onAdd}>Add this one</button>}</div> }));
 /* eslint-disable import/first */
+import { forgetAll } from '../../utils/lastSeen';
 import apiClient from '../../utils/apiClient';
 import { showToast } from '../../components/Toast';
 import { forgetTests } from './useFeedTests';
@@ -19,6 +20,7 @@ const mk = (id, name, count) => ({ id, name, logins: [{ id: id * 10, name: '', u
 let server;
 
 beforeEach(() => {
+  forgetAll();
   localStorage.clear();
   localStorage.setItem('tvLists.view', 'edit');
   forgetTests();

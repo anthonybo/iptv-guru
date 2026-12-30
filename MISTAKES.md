@@ -685,3 +685,19 @@ Joining on names the Guide already knows took over 20 s. Never shipped.
 **Instead:** the guide rebuild, which reads every feed anyway, writes one row per account
 (`epg_guide_account_feeds`, migration 087). Reading them: 50-170 ms for 1-40 accounts, measured on the
 links that serve until the first rebuild.
+
+## A skeleton between pages made switching pages worse (2026-12-29)
+
+**Changed:** pages were blank for 0.4-0.9 s on a first visit, so `App.js` got a page-shaped skeleton as its Suspense
+fallback, and the other pages' code was fetched ahead while idle.
+
+**Why it looked right:** the blank time measured 0 ms on six pages.
+
+**What actually happened:** every switch became three pictures: skeleton, the page's own spinner, content. React also
+keeps a fallback up for about 300 ms once it shows, even when the page's code is already there, so the skeleton added
+time to every first visit (skeleton gone at 316-349 ms with everything fetched). "Not blank" was the wrong thing to measure.
+
+**Instead:** no placeholder between pages. The old page stays until the next has been drawn (`useDeferredValue` in
+`App.js`), pages fetched ahead skip `React.lazy`, spinners wait 350 ms, and a page seen before shows what it last had. Keeping
+that data was itself a trap: TV Lists then had 745 rows (10,700 elements) to draw before it could show, 0.5 s to over
+1.7 s with the old page frozen on screen. Long lists now draw a screenful first (`utils/useFirstScreen.js`).

@@ -35,7 +35,7 @@ function fakeDb(epgRows) {
       if (/FROM iptv_channels_search\s+WHERE ctid >=/.test(sql)) return { rows: params[2] === '(0,0)' ? FEEDS : [] };
       if (/last_refresh_status/.test(sql)) return { rows: [{ id: 1, last_refresh_status: 'success', failures: 0 }] };
       if (/SELECT id, url FROM iptv_sources/.test(sql)) return { rows: [{ id: 1, url: 'http://10.0.0.1:8080' }] };
-      if (/INSERT INTO epg_guide_links/.test(sql)) { written.push(...params[2]); return { rows: [] }; }
+      if (/INSERT INTO new_guide_links/.test(sql)) { written.push(...params[2]); return { rows: [] }; }
       return { rows: [] };
     },
   };
@@ -101,7 +101,7 @@ test('every account that carries a channel is written down, past the 60 links ke
   const { query } = db;
   db.query = async (sql, params) => {
     if (/FROM iptv_channels_search\s+WHERE ctid >=/.test(sql)) return { rows: params[2] === '(0,0)' ? feeds : [] };
-    if (/to_regclass/.test(sql)) return { rows: [{ t: 'epg_guide_account_feeds' }] };
+    if (/epg_guide_account_feeds'\) AS t/.test(sql)) return { rows: [{ t: 'epg_guide_account_feeds' }] };
     if (/INSERT INTO epg_guide_account_feeds/.test(sql)) { carried = params; return { rows: [] }; }
     return query(sql, params);
   };

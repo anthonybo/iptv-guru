@@ -16,7 +16,7 @@ const STATES = {
 
 // Category by channel name. Order matters: first match wins.
 const CATEGORY_RULES = [
-  ['Sports', /\b(espn|fs1|fs2|fox sports|nfl|nba|nhl|mlb|golf|tennis|sports?|sec network|acc network|big ten|btn|bein|dazn|tudn|nbcsn|cbs sports|marquee|bally|fanduel|yes network|msg|nesn|sportsnet|root sports|spectrum sportsnet|olympic|willow|outdoor|sportsman|racing|speed|motor trend|fight|ufc|wwe)\b/i],
+  ['Sports', /\b(espn|fs1|fs2|fox sports|nfl|w?nba|nhl|mlb|mls|milb|ufl|golf|tennis|sports?|sec network|acc network|big ten|btn|bein|dazn|tudn|nbcsn|cbs sports|marquee|bally|fanduel|yes network|msg|nesn|sportsnet|root sports|spectrum sportsnet|olympic|willow|outdoor|sportsman|racing|speed|motor trend|fight|ufc|wwe)\b/i],
   ['News', /\b(news|cnn|hln|msnbc|ms now|cnbc|bloomberg|newsmax|newsnation|bbc world|c-?span|weather|fox business|cheddar)\b/i],
   ['Movies', /\b(hbo\d?|hbo (?:comedy|family|signature|zone|latino)|cinemax|moremax|actionmax|5starmax|max|showtime\d?|starz\d?|encore|mgm\+?|epix|tcm|turner classic|flix|movie|movies|fxm|ifc|sundance|reelz|hallmark|lifetime movie|lmn|indieplex|retroplex|sony movie|screenpix|paramount\+? network)\b/i],
   ['Kids', /\b(disney|nick|nicktoons|cartoon|boomerang|baby|kids|universal kids|discovery family|teen|toon|pbs kids)\b/i]
@@ -35,6 +35,8 @@ function displayName(epgName) {
 
 const NETWORKS = /\b(ABC|CBS|NBC|FOX|PBS|CW|MyNetworkTV|MyTV|ION|Telemundo|Univision|UniM[aá]s|Estrella|Azteca|MeTV|IND)\b/i;
 
+const STATE_WORDS = Object.entries(STATES).map(([code, full]) => [code, full, new RegExp(`(^|[^A-Z])${code}([^A-Z]|$)`)]);
+
 /**
  * A local's label ("ABC 15 · KNXV"), state and place words from its feeds'
  * names. Network and channel number are voted on separately: most feeds say
@@ -52,8 +54,8 @@ function localInfo(callsign, feedNames) {
       const num = /^\s*-?\s*(\d{1,2})(?:\.\d)?\b/.exec(n.slice(net.index + net[0].length));
       if (num) bump(nums, `${label}|${num[1]}`);
     }
-    for (const [code, full] of Object.entries(STATES)) {
-      if (new RegExp(`(^|[^A-Z])${code}([^A-Z]|$)`).test(up) || up.includes(full)) bump(states, code);
+    for (const [code, full, re] of STATE_WORDS) {
+      if (re.test(up) || up.includes(full)) bump(states, code);
     }
     for (const w of up.replace(/\([^)]*\)/g, ' ').split(/[^A-Z]+/)) if (w.length >= 4) bump(words, w);
   }

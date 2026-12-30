@@ -220,7 +220,7 @@ const LiveEventsView = ({ onNavigateToPlayer, sessionId }) => {
 
   if (loading) {
     return (
-      <div className="flex min-h-[400px] items-center justify-center">
+      <div className="load-late flex min-h-[400px] items-center justify-center">
         <div className="text-center">
           <div className="mb-4 inline-block h-8 w-8 animate-spin rounded-full border-4 border-blue-500 border-r-transparent"></div>
           <p className="text-slate-400">Loading live events...</p>

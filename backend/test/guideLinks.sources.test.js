@@ -12,7 +12,7 @@ const { enabledSourceIds } = require('../workers/guideLinks');
 test('only enabled sources from the config (and users\' own) are candidates', async () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, '../config/epg_sources.json'), 'utf8'));
   const md5 = (u) => crypto.createHash('md5').update(u).digest('hex');
-  const fakeDb = { query: async () => ({ rows: [{ url: 'http://user.example/epg.xml' }] }) };
+  const fakeDb = { query: async (sql) => ({ rows: /user_epg_sources/.test(sql) ? [{ id: 1, name: 'x', url: 'http://user.example/epg.xml', enabled: true }] : [] }) };
   const ids = await enabledSourceIds(fakeDb);
   for (const s of cfg.sources) {
     assert.strictEqual(ids.includes(md5(s.url)), Boolean(s.enabled), `${s.name}: ${s.enabled ? 'enabled' : 'disabled'}`);

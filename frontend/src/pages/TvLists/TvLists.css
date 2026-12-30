@@ -118,7 +118,7 @@
 .tvl-start .tvl-old { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); } .tvl-old .tvl-b { margin: 0 6px; }
 .tvl-old.bar { padding: 8px 20px !important; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--text-2); }
 .tvl-empty { padding: 28px 8px; display: grid; gap: 14px; justify-items: start; color: var(--text-2); } .tvl-phone { display: none; }
-.tvl-loading { min-height: 46vh; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--text-2); font-size: 14px; } .tvl-loading.slim { min-height: 0; padding: 14px 8px; display: flex; align-items: center; justify-content: flex-start; gap: 10px; font-size: 13px; }
+.tvl-loading { animation: load-late .2s ease-out .35s both; min-height: 46vh; display: grid; place-content: center; justify-items: center; gap: 14px; color: var(--text-2); font-size: 14px; } .tvl-loading.slim { min-height: 0; padding: 14px 8px; display: flex; align-items: center; justify-content: flex-start; gap: 10px; font-size: 13px; }
 .tvl-loading i, .tvl-spin { display: block; border-radius: 50%; border: 3px solid var(--line-2); border-top-color: var(--cyan); animation: tvl-turn .8s linear infinite; } .tvl-loading i { width: 38px; height: 38px; } .tvl-loading.slim i, .tvl-spin { width: 16px; height: 16px; border-width: 2px; }
 @keyframes tvl-turn { to { transform: rotate(1turn); } }
 .tvl-r.feed { gap: 8px; }

@@ -2,9 +2,9 @@
  * Streaming XMLTV reader for the background EPG sync (workers/epgSync.js).
  *
  * Two reads of the same file, both streamed (never the whole file in memory):
- *   readChannels    — the <channel> list. XMLTV puts channels first, so this
- *                     stops at the first <programme> and costs about a second
- *                     even on the 2 GB EPG Share file.
+ *   readChannels    — the <channel> list. Most files put channels first, so this
+ *                     stops once listings go on and on without another channel.
+ *                     (Samsung TV Plus puts each channel right before its listings.)
  *   readProgrammes  — programmes for the channels the caller keeps, inside a
  *                     time window, handed over in batches. The stream pauses
  *                     while a batch is written, so memory stays flat.
@@ -13,11 +13,24 @@
  * icon and the new / live / premiere flags. Files may be gzipped or not
  * (servers sometimes gzip the transfer of a .xml); the magic bytes decide.
  */
+const crypto = require('crypto');
 const fs = require('fs');
 const zlib = require('zlib');
 const sax = require('sax');
 
-function open(file) {
+/** A file on disk, or something being downloaded. */
+async function open(file) {
+  if (typeof file !== 'string') {
+    const first = await new Promise((resolve, reject) => {
+      file.once('error', reject); file.once('end', () => resolve(Buffer.alloc(0)));
+      file.once('data', (c) => { file.pause(); resolve(c); });
+    });
+    if (first.length) file.unshift(first);
+    const packed = first[0] === 0x1f && first[1] === 0x8b;
+    const text = packed ? file.pipe(zlib.createGunzip()) : file;
+    text.setEncoding('utf8');
+    return { src: file, stream: text };
+  }
   const fd = fs.openSync(file, 'r');
   const head = Buffer.alloc(2);
   fs.readSync(fd, head, 0, 2, 0);
@@ -26,8 +39,10 @@ function open(file) {
   const gz = head[0] === 0x1f && head[1] === 0x8b;
   const stream = gz ? src.pipe(zlib.createGunzip()) : src;
   stream.setEncoding('utf8');
-  return { src, stream, size: fs.statSync(file).size };
+  return { src, stream };
 }
+
+const LISTINGS_AFTER_LAST_CHANNEL = 5000; // no channel for this many listings: the list is over
 
 /** "20261027020000 +0000" → Date (UTC), or null. */
 function parseTime(s) {
@@ -63,12 +78,12 @@ function episodeLabel(nums) {
  * Drive a sax parser over the file. `handlers.programme` may return a promise
  * (a batch write); the stream pauses until it settles.
  */
-function run(file, handlers, { stopAtProgramme = false, onBytes = null } = {}) {
+async function run(file, handlers, { channelsOnly = false, onBytes = null } = {}) {
+  const { src, stream } = await open(file);
   return new Promise((resolve, reject) => {
-    const { src, stream } = open(file);
     const parser = sax.parser(false, { lowercase: true, trim: false, normalize: false });
     let channel = null, prog = null, field = null, text = '', attrs = null;
-    let pending = null, stopped = false, errors = 0, bytes = 0;
+    let pending = null, stopped = false, errors = 0, bytes = 0, sinceChannel = 0;
 
     const finish = (err) => {
       if (stopped) return;
@@ -88,9 +103,9 @@ function run(file, handlers, { stopAtProgramme = false, onBytes = null } = {}) {
     parser.onopentag = (node) => {
       const a = node.attributes;
       switch (node.name) {
-        case 'channel': channel = { id: a.id || '', names: [], icon: null }; break;
+        case 'channel': sinceChannel = 0; channel = { id: a.id || '', names: [], icon: null }; break;
         case 'programme':
-          if (stopAtProgramme) { finish(); return; }
+          if (channelsOnly) { if (++sinceChannel > LISTINGS_AFTER_LAST_CHANNEL) finish(); return; }
           prog = { channel: a.channel || '', start: a.start, stop: a.stop, title: null, subTitle: null, desc: null,
                    categories: [], episodes: [], icon: null, isNew: false, isLive: false, isPremiere: false };
           break;
@@ -141,8 +156,10 @@ function run(file, handlers, { stopAtProgramme = false, onBytes = null } = {}) {
       if (onBytes) onBytes(src.bytesRead);
     });
     stream.on('end', () => { try { parser.close(); } catch (_) {} finish(); });
-    stream.on('error', (err) => finish(stopAtProgramme && bytes > 0 ? null : err));
+    stream.on('error', (err) => finish(channelsOnly && bytes > 0 ? null : err));
     src.on('error', finish);
+    if (stream.isPaused()) stream.resume(); // open() paused it to look at its first bytes
+    if (stream.readableEnded) finish();
   });
 }
 
@@ -151,7 +168,7 @@ async function readChannels(file) {
   const seen = new Map();
   await run(file, {
     channel: (c) => { if (!seen.has(c.id)) seen.set(c.id, { id: c.id, name: c.names[0] || c.id, icon: c.icon }); }
-  }, { stopAtProgramme: true });
+  }, { channelsOnly: true });
   return [...seen.values()];
 }
 
@@ -184,4 +201,19 @@ async function readProgrammes(file, { keep, from, to, batchSize = 5000, onBatch,
   return { seen, kept };
 }
 
-module.exports = { readChannels, readProgrammes, parseTime, episodeLabel };
+/** Of the text from the first channel on: the header before it says when the file was made, so it always differs. */
+async function contentHash(file) {
+  const { stream } = await open(file);
+  const hash = crypto.createHash('sha1');
+  let head = '';
+  for await (const text of stream) {
+    if (head === null) { hash.update(text); continue; }
+    head += text;
+    const at = head.indexOf('<channel');
+    if (at >= 0) { hash.update(head.slice(at)); head = null; }
+  }
+  if (head) hash.update(head);
+  return hash.digest('hex');
+}
+
+module.exports = { contentHash, readChannels, readProgrammes, parseTime, episodeLabel };

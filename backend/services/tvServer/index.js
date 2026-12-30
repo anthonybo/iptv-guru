@@ -135,11 +135,22 @@ async function view(userId, { ask = true } = {}) {
   return out;
 }
 
+/** How much room it has, and what the lists take there; null when there is none. */
+async function space(userId) {
+  if (!settings || !isOwner(userId)) return null;
+  const { host } = settings;
+  try {
+    const [disk, lists] = (await computer.run(host, 'df -Pk ~ | tail -1; du -sk ~/list-server', { timeout: 15e3 })).trim().split('\n').map((l) => l.trim().split(/\s+/));
+    return { host, bytes: disk[1] * 1024, free: disk[3] * 1024, lists: lists[0] * 1024 };
+  } catch (err) { return { host, unreachable: err.message }; }
+}
+
 const statusFor = (userId) => (sending && isOwner(userId) ? { ...sending.status } : null);
 
 module.exports = {
   start,
   view,
+  space,
   /** install, on, off, restart, uninstall or forget. */
   act(userId, what, options) {
     if (!Object.hasOwn(actions, what)) throw new ListError('No such action', 404);

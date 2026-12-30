@@ -48,7 +48,8 @@ export const NAV_ITEMS = [
   { id: 'movies',     label: 'Movies',       icon: <IconFilm /> },
   { id: 'series',     label: 'TV Series',    icon: <IconSeries /> },
   { id: 'dashboard',  label: 'Dashboard',    icon: <IconRefresh /> },
-  { id: 'tvlists',    label: 'TV Lists',     icon: <IconTvList /> }
+  { id: 'tvlists',    label: 'TV Lists',     icon: <IconTvList /> },
+  { id: 'storage',    label: 'Storage',      icon: <IconStorage /> }
 ];
 
 const EXPANDED_STORAGE_KEY = 'iptvguru.sidebar.expanded';
@@ -439,6 +440,7 @@ function IconFilm()   { return <svg {...SVG_PROPS}><rect x="2" y="4" width="20" 
 function IconSeries() { return <svg {...SVG_PROPS}><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M8 21h8M12 17v4M8 12h8" /></svg>; }
 function IconRefresh(){ return <svg {...SVG_PROPS}><path d="M3 3v6h6M21 21v-6h-6M3 9a9 9 0 0 1 15-6.7M21 15a9 9 0 0 1-15 6.7" /></svg>; }
 function IconTvList() { return <svg {...SVG_PROPS}><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M7 8.5h.01M10.5 8.5H17M7 12.5h.01M10.5 12.5H17" /></svg>; }
+function IconStorage() { return <svg {...SVG_PROPS}><ellipse cx="12" cy="5.5" rx="8" ry="2.8" /><path d="M4 5.5v13c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8v-13M4 12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8" /></svg>; }
 function IconRefreshSm(){ return <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 1 3 6.7" /><path d="M3 21v-6h6" /></svg>; }
 function IconExpand() { return <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>; }
 function IconCollapse(){ return <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>; }

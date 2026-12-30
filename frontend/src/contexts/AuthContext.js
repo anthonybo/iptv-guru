@@ -2,6 +2,7 @@
  * Authentication Context
  * Provides authentication state and methods throughout the app
  */
+import { forgetAll } from '../utils/lastSeen';
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../config';
@@ -83,6 +84,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('auth_token', newToken);
 
         // Update state
+        forgetAll();
         setToken(newToken);
         setUser(newUser);
 
@@ -119,6 +121,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('auth_token', newToken);
 
         // Update state
+        forgetAll();
         setToken(newToken);
         setUser(loggedInUser);
 
@@ -158,6 +161,7 @@ export const AuthProvider = ({ children }) => {
     } finally {
       // Clear local state
       localStorage.removeItem('auth_token');
+      forgetAll();
       setToken(null);
       setUser(null);
       console.log('[AuthContext] User logged out');

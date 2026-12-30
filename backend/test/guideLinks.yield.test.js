@@ -41,6 +41,8 @@ const cfg = () => ({
   host: process.env.POSTGRES_HOST || 'localhost', port: parseInt(process.env.POSTGRES_PORT, 10) || 5432,
   database: process.env.POSTGRES_DB, user: process.env.POSTGRES_USER || 'iptvguru', password: process.env.POSTGRES_PASSWORD
 });
+// These are about reading the channel search; the per-account cache has its own file (guideLinks.cache.test.js).
+const fromSearch = (d, u, o) => guideLinks.buildLinks(d, u, { ...o, cached: false });
 let admin; let work; let watch;   // fixtures and the "job"; the rebuild; the gate's checks
 let available = false;
 
@@ -255,16 +257,16 @@ it('reads the feeds a few blocks at a time, in the order the single statement re
 });
 
 it('the links are the same however many parts the read takes', async () => {
-  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], readBlocks: 1e6 });
+  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], cached: false, readBlocks: 1e6 });
   const once = await written();
-  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], readBlocks: 3 });
+  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], cached: false, readBlocks: 3 });
   const parts = await written();
   assert.ok(once.links.length >= 60, `enough links for ties to matter: ${once.links.length}`);
   assert.deepStrictEqual(parts, once);
 });
 
 it('writes down every channel each account carries', async () => {
-  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], readBlocks: 1e6 });
+  await guideLinks.buildLinks(work, USER, { sourceIds: [EPG], cached: false, readBlocks: 1e6 });
   const { rows: links } = await admin.query(`SELECT DISTINCT iptv_source_id AS s, epg_source_id || '|' || epg_channel_id AS k FROM epg_guide_links WHERE user_id = $1`, [USER]);
   const { rows } = await admin.query('SELECT iptv_source_id AS s, feeds FROM epg_guide_account_feeds WHERE user_id = $1', [USER]);
   const has = new Set(rows.flatMap((r) => Object.keys(r.feeds).map((k) => `${r.s} ${k}`)));
@@ -278,7 +280,7 @@ it('stops between reads while one of the user\'s accounts is queued for the chan
   const q = queueFor(400);
   db.after(1, q.fn);
   const g = gate();
-  const r = await guideLinks.buildLinks(db, USER, { sourceIds: [EPG], readBlocks: 2, pause: g.wait });
+  const r = await guideLinks.buildLinks(db, USER, { sourceIds: [EPG], cached: false, readBlocks: 2, pause: g.wait });
   const done = Date.now();
   const { cleared } = q.t;
   assert.ok(cleared > 0 && done >= cleared, 'the rebuild finished only after the account left the queue');
@@ -293,14 +295,14 @@ it('also waits before looking up the feeds\' details, and before writing', async
   const one = spy(work);   // queued just after the (single) read: the details lookup waits
   const q1 = queueFor(300);
   one.after(1, q1.fn);
-  await guideLinks.buildLinks(one, USER, { sourceIds: [EPG], readBlocks: 1e6, pause: gate().wait });
+  await guideLinks.buildLinks(one, USER, { sourceIds: [EPG], cached: false, readBlocks: 1e6, pause: gate().wait });
   assert.ok(q1.t.cleared > 0, 'queued and cleared');
   assert.ok(one.started(DETAILS).every((at) => at >= q1.t.cleared), 'details looked up only after the queue emptied');
 
   const two = spy(work);   // queued during the details lookup: the write waits
   const q2 = queueFor(300);
   two.afterSql(DETAILS, q2.fn);
-  await guideLinks.buildLinks(two, USER, { sourceIds: [EPG], readBlocks: 1e6, pause: gate().wait });
+  await guideLinks.buildLinks(two, USER, { sourceIds: [EPG], cached: false, readBlocks: 1e6, pause: gate().wait });
   const [begin] = two.started(/^BEGIN$/);
   assert.ok(q2.t.cleared > 0 && begin >= q2.t.cleared, 'the write started only after the queue emptied');
 });
@@ -309,7 +311,7 @@ it('waits before reading while an account is queued, so the channels it brings a
   await forgetLate();
   await queue(LATE);   // saved; the job hasn't written its search rows yet
   const db = spy(work);
-  const run = guideLinks.buildLinksIfChanged(db, USER, { force: true, gate: gate() });
+  const run = guideLinks.buildLinksIfChanged(db, USER, { build: fromSearch, force: true, gate: gate() });
   await sleep(300);
   assert.strictEqual(db.reads.length, 0, 'nothing read while the account is queued');
   await lateArrives();
@@ -325,14 +327,14 @@ it('a rebuild that read while an account was still queued is done again once the
   await queue(LATE);
   const gaveUp = [];
   const patient = () => gate({ maxQueueWaitMs: 100, onGiveUp: (why) => gaveUp.push(why) });
-  const first = await guideLinks.buildLinksIfChanged(work, USER, { gate: patient() });
+  const first = await guideLinks.buildLinksIfChanged(work, USER, { build: fromSearch, gate: patient() });
   assert.ok(!first.skipped);
   assert.deepStrictEqual(gaveUp, ['queue'], 'stopped waiting after maxQueueWaitMs');
   assert.ok(!await cnnLinked(), 'built without the queued account');
-  assert.deepStrictEqual(await guideLinks.buildLinksIfChanged(work, USER, { gate: patient() }), { skipped: true },
+  assert.deepStrictEqual(await guideLinks.buildLinksIfChanged(work, USER, { build: fromSearch, gate: patient() }), { skipped: true },
     'queue unchanged: not rebuilt, and not waited for again');
   await lateArrives();
-  const third = await guideLinks.buildLinksIfChanged(work, USER, { gate: patient() });
+  const third = await guideLinks.buildLinksIfChanged(work, USER, { build: fromSearch, gate: patient() });
   assert.ok(!third.skipped, 'the queue emptied: rebuilt');
   assert.ok(await cnnLinked(), 'and now the late account is linked');
   await forgetLate();
@@ -340,19 +342,19 @@ it('a rebuild that read while an account was still queued is done again once the
 
 it('with nothing queued the inputs read as they did before the queue existed', async () => {
   const inputs = await guideLinks.linkInputs(work, USER, [EPG]);
-  assert.match(inputs, /^v\d+:[0-9a-f]{32}:[0-9a-f]{32}:[0-9a-f]{32}$/);
+  assert.match(inputs, /^v\d+:[0-9a-f]{32}:[0-9a-f]{32}$/);
 });
 
 it('a pause once reading had started makes the next sync rebuild', async () => {
   await forgetState();
   const db = spy(work);
   db.after(2, queueFor(100).fn);
-  const inParts = (d, u, o) => guideLinks.buildLinks(d, u, { ...o, readBlocks: 2 });
+  const inParts = (d, u, o) => guideLinks.buildLinks(d, u, { ...o, cached: false, readBlocks: 2 });
   const r = await guideLinks.buildLinksIfChanged(db, USER, { gate: gate(), build: inParts });
   assert.ok(db.reads.length > 2, `read in parts: ${db.reads.length}`);
   assert.ok(r.paused.redo, JSON.stringify(r.paused));
-  const again = await guideLinks.buildLinksIfChanged(work, USER, { gate: gate() });
+  const again = await guideLinks.buildLinksIfChanged(work, USER, { build: fromSearch, gate: gate() });
   assert.ok(!again.skipped, 'rows may have moved under the first build: built again');
-  assert.deepStrictEqual(await guideLinks.buildLinksIfChanged(work, USER, { gate: gate() }), { skipped: true },
+  assert.deepStrictEqual(await guideLinks.buildLinksIfChanged(work, USER, { build: fromSearch, gate: gate() }), { skipped: true },
     'and then left alone');
 });

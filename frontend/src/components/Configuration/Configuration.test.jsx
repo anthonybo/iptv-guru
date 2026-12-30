@@ -31,7 +31,7 @@ vi.mock('../BulkAddSources', () => ({
 // eslint-disable-next-line import/first
 import Configuration from '../../Configuration';
 
-const ALL = ['xtream', 'stalker', 'bulk', 'epg'];
+const ALL = ['xtream', 'stalker', 'bulk'];
 const loadXtream = () => screen.getByRole('button', { name: /Load Xtream Channels/ });
 const loadStalker = () => screen.getByRole('button', { name: /Load MAG\/Stalker Channels/ });
 const formEntries = () => Object.fromEntries([...api.post.mock.calls[0][1].entries()]);
@@ -49,7 +49,7 @@ describe('Configuration (Add IPTV Source tabs)', () => {
   it('shows every allowed tab and opens on the first; onTabChange follows each switch', () => {
     const onTabChange = vi.fn();
     render(<Configuration allowedTabs={ALL} onTabChange={onTabChange} />);
-    ['Xtream Login', 'MAG/Stalker', 'Bulk Add', 'EPG Sources'].forEach((name) => screen.getByRole('button', { name }));
+    ['Xtream Login', 'MAG/Stalker', 'Bulk Add'].forEach((name) => screen.getByRole('button', { name }));
     expect(onTabChange).toHaveBeenLastCalledWith('xtream');
     expect(screen.getByPlaceholderText('http://example.com:8080')).toBeTruthy();
 
@@ -62,21 +62,16 @@ describe('Configuration (Add IPTV Source tabs)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Bulk Add' }));
     expect(onTabChange).toHaveBeenLastCalledWith('bulk');
     expect(screen.getByTestId('bulk-add')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'EPG Sources' }));
-    expect(onTabChange).toHaveBeenLastCalledWith('epg');
-    expect(screen.getByPlaceholderText('https://example.com/guide.xml or .gz')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Load EPG Sources' })).toBeTruthy();
-    expect(onTabChange).toHaveBeenCalledTimes(4);
+    expect(onTabChange).toHaveBeenCalledTimes(3);
   });
 
   it('honours initialTab and hides the tab bar when only one tab is allowed', () => {
     const { unmount } = render(<Configuration allowedTabs={ALL} initialTab="stalker" />);
     expect(screen.getByPlaceholderText('00:1A:79:XX:XX:XX')).toBeTruthy();
     unmount();
-    render(<Configuration allowedTabs={['epg']} />);
+    render(<Configuration allowedTabs={['stalker']} />);
     expect(screen.queryByRole('button', { name: 'Xtream Login' })).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Load EPG Sources' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Configuration' })).toBeTruthy();
   });
 
   it('Xtream: Load stays disabled until server, username and password are all filled; a bad URL is flagged', () => {
@@ -175,44 +170,8 @@ describe('Configuration (Add IPTV Source tabs)', () => {
     expect(localStorage.getItem('stalkerPortalUrl')).toBe('http://mag.tv/c/');
   });
 
-  it('EPG Sources: empty URL is refused; a URL is posted to /user-epg-sources with a name from the file', async () => {
-    const onEpg = vi.fn();
-    window.addEventListener('epgSourcesUpdated', onEpg);
-    render(<Configuration allowedTabs={ALL} initialTab="epg" />);
-    fireEvent.click(screen.getByRole('button', { name: 'Load EPG Sources' }));
-    expect(screen.getByText('Enter an EPG URL before loading.')).toBeTruthy();
-    expect(api.post).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByPlaceholderText('https://example.com/guide.xml or .gz'), { target: { value: 'https://epg.tv/guides/us.xml.gz' } });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Load EPG Sources' })); });
-    expect(api.post).toHaveBeenCalledWith('/user-epg-sources', expect.objectContaining({ url: 'https://epg.tv/guides/us.xml.gz', name: 'us.xml', enabled: true }));
-    expect(screen.getByText('EPG source added successfully!')).toBeTruthy();
-    expect(screen.getByPlaceholderText('https://example.com/guide.xml or .gz').value).toBe('');
-    expect(onEpg).toHaveBeenCalled();
-    window.removeEventListener('epgSourcesUpdated', onEpg);
-  });
-
-  it('EPG Sources: a 409 says the source already exists', async () => {
-    api.post.mockRejectedValueOnce({ response: { status: 409, data: { error: 'dup' } } });
-    render(<Configuration allowedTabs={ALL} initialTab="epg" />);
-    fireEvent.change(screen.getByPlaceholderText('https://example.com/guide.xml or .gz'), { target: { value: 'https://epg.tv/a.xml' } });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Load EPG Sources' })); });
-    expect(screen.getByText('This EPG source already exists in your list.')).toBeTruthy();
-  });
-
   it('a bulk paste from Decode opens the Bulk Add tab with the text', () => {
     render(<Configuration allowedTabs={ALL} bulkPaste={{ text: 'http://a.tv u p', nonce: 1 }} />);
     expect(screen.getByTestId('bulk-add').textContent).toContain('http://a.tv u p');
-  });
-
-  // Was broken before 2026-11-25: it called an un-imported `axios`, so it
-  // always failed with "axios is not defined". It goes through apiClient now.
-  it('EPG Summary loads the summary and hands it to onLoad', async () => {
-    const onLoad = vi.fn();
-    api.get.mockImplementation(async (url) => (url === '/epg-summary' ? { data: { summary: 'ok' } } : { data: {} }));
-    render(<Configuration allowedTabs={ALL} onLoad={onLoad} />);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'EPG Summary' })); });
-    await waitFor(() => expect(onLoad).toHaveBeenCalledWith({ summary: 'ok' }), { timeout: 300 });
-    expect(screen.queryByText(/axios is not defined/)).toBeNull();
   });
 });

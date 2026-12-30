@@ -16,9 +16,9 @@ const WORKER = path.join(__dirname, '../workers/epgSync.js');
 const LOG = path.join(__dirname, '../logs/epg-sync.log');
 
 /** Start a manual sync, detached. The worker exits at once if one is running. */
-function startSync({ force = false } = {}) {
+function startSync({ force = false, only = null } = {}) {
   const out = fs.openSync(LOG, 'a');
-  const child = spawn(process.execPath, [WORKER, ...(force ? ['--force'] : [])], {
+  const child = spawn(process.execPath, [WORKER, ...(force ? ['--force'] : []), ...(only ? [`--only=${only}`] : [])], {
     cwd: path.join(__dirname, '..'), detached: true, stdio: ['ignore', out, out],
     env: { ...process.env, EPG_SYNC_LOWPRI: '' }
   });

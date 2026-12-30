@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import iptvSourcesService from '../../../services/iptvSourcesService';
+import { keep, last } from '../../../utils/lastSeen';
 
 // The page's source list: load, rename, delete. The load-on-revision effect
 // stays in MyIPTVs so effects keep their original order.
 export function useSources({ setNotification, removeTestResults, bumpSourceListRevision }) {
-  const [sources, setSources] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [sources, setSources] = useState(() => last('mySources') || []);
+  const [loading, setLoading] = useState(sources.length === 0);
   const [error, setError] = useState(null);
 
   const loadSources = async () => {
@@ -22,7 +23,7 @@ export function useSources({ setNotification, removeTestResults, bumpSourceListR
       if (isInitialLoad) setLoading(true);
       setError(null);
       const data = await iptvSourcesService.getUserSources();
-      setSources(data);
+      setSources(keep('mySources', data));
     } catch (err) {
       console.error('Error loading sources:', err);
       setError('Failed to load IPTV sources');

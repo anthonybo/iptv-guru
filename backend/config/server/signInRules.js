@@ -25,7 +25,6 @@ const SIGNED_IN_ONLY = [
   '/api/download/:sessionId',
   '/api/epg/debug/stats',
   '/api/epg/parse', // starts a guide sync
-  '/api/epg-refresh/source',
   '/api/epg/:sessionId/match',
   '/api/epg/:sessionId/match/:iptvChannelId',
   '/api/epg-summary',

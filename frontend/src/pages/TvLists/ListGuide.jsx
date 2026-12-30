@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import api, { errorText } from './api';
 import { Loading, Logo } from './parts';
+import { keep, last } from '../../utils/lastSeen';
 
 const MIN = 60e3;
 const PX = 4;               // per minute
@@ -12,14 +13,17 @@ const x = (t, from) => ((new Date(t) - from) / MIN) * PX;
 
 /** The list's listings from the server, kept while newer ones are on their way. */
 function useListings(listId, channels) {
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(() => { // as it was a moment ago; not from hours back, when other shows were on
+    const was = last(`tvGuide:${listId}`);
+    return was && Date.now() - was.at < 30 * MIN ? was : null;
+  });
   const [error, setError] = useState(null);
   const [turn, setTurn] = useState(0);
   const has = useMemo(() => (channels || []).map((c) => `${c.id}:${c.name}:${c.epg_source_id}|${c.epg_channel_id}`).sort().join(), [channels]);
   useEffect(() => {
     if (!has) return undefined;
     let on = true;
-    api.guide(listId).then((r) => { if (on) { setData({ from: +new Date(r.from), to: +new Date(r.to), of: r.programs }); setError(null); } }, (e) => { if (on) setError(errorText(e)); });
+    api.guide(listId).then((r) => { if (on) { setData(keep(`tvGuide:${listId}`, { at: Date.now(), from: +new Date(r.from), to: +new Date(r.to), of: r.programs })); setError(null); } }, (e) => { if (on) setError(errorText(e)); });
     const timer = setTimeout(() => setTurn((n) => n + 1), AGAIN_MS);
     return () => { on = false; clearTimeout(timer); };
   }, [listId, has, turn]);

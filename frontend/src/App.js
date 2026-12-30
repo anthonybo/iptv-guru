@@ -1,5 +1,6 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
-import lazyPage from './utils/lazyPage';
+import React, { Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import lazyPage, { preloadPages } from './utils/lazyPage';
+import PageLoading, { PageOnItsWay } from './components/PageLoading';
 import { AppProvider, useAppContext } from './contexts/AppContext';
 import { useAppSession } from './hooks/useAppSession';
 import { useAppEPG } from './hooks/useAppEPG';
@@ -13,7 +14,6 @@ import iptvSourcesService from './services/iptvSourcesService';
 // Each page is its own chunk, loaded when first opened (2026-11-26): the app was one
 // 2.6 MB script, with hls.js (512 KB), Multi-View (421 KB) and the dashboard charts
 // (362 KB) parsed on every start whatever page was open.
-const Configuration = lazyPage(() => import('./Configuration'));
 const ChannelsView = lazyPage(() => import('./components/ChannelsView'));
 const WatchPage = lazyPage(() => import('./components/Watch/WatchPage'));
 const CouchGuide = lazyPage(() => import('./components/Guide/CouchGuide'));
@@ -22,14 +22,16 @@ const GuideFixDrawer = lazyPage(() => import('./components/EpgMatcher/GuideFixDr
 const LiveEventsView = lazyPage(() => import('./LiveEventsView'));
 const MultiViewPage = lazyPage(() => import('./MultiViewPage'));
 const DashboardView = lazyPage(() => import('./DashboardView'));
-const EpgSourcesSummary = lazyPage(() => import('./components/Epg/EpgSourcesSummary'));
+const Guides = lazyPage(() => import('./pages/Guides/Guides'));
+const Storage = lazyPage(() => import('./pages/Storage/Storage'));
 const MyIPTVs = lazyPage(() => import('./pages/MyIPTVs/MyIPTVs'));
 const VodPage = lazyPage(() => import('./pages/VOD/VodPage'));
 
-const PageLoading = () => <div className="min-h-[40vh]" aria-busy="true" aria-label="Loading page" />;
+// Likeliest first.
+const PAGES = [CouchGuide, ChannelsView, LiveEventsView, VodPage, WatchPage, MultiViewPage, MyIPTVs, TvLists, Guides, DashboardView, Storage];
 
 const TAB_LABELS = {
-  guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series', tvlists: 'TV Lists'
+  guide: 'Guide', channels: 'Channels', liveevents: 'Live Events', multiview: 'Multi-View', dashboard: 'Dashboard', myiptvs: 'My IPTVs', movies: 'Movies', series: 'Series', tvlists: 'TV Lists', epg: 'EPG', storage: 'Storage'
 };
 
 function AppContent() {
@@ -40,12 +42,10 @@ function AppContent() {
     selectedChannel,
     setSelectedChannel,
     matchedChannels,
-    epgSources,
     userSources,
     setUserSources,
     selectedSourceFilter,
     setSelectedSourceFilter,
-    loadingError,
     backgroundLoadings,
     setBackgroundLoadings,
     showLoadingPicker,
@@ -57,14 +57,19 @@ function AppContent() {
     categories,
   } = useAppContext();
 
+  // The page on screen. It follows activeTab (what was clicked, lit up in the menu at once) when that page's
+  // code is here and it has been drawn: until then the page you were on stays, so there is one change, not three.
+  const shownTab = useDeferredValue(activeTab);
+
   // Initialize session (CRITICAL - must be called!)
   useAppSession();
 
   // Track page views automatically for all tabs
   usePageTracking(activeTab);
+  useEffect(() => preloadPages(PAGES), []);
 
   // Initialize hooks with side effects
-  const { handleLoad, handleChannelSelect, fetchCategoriesFromApi } = useAppChannels();
+  const { handleChannelSelect, fetchCategoriesFromApi } = useAppChannels();
 
   // The Watch page goes back to wherever it was opened from.
   const prevTabRef = useRef(activeTab);
@@ -78,7 +83,7 @@ function AppContent() {
   // While the Watch page's video is in picture-in-picture it stays mounted
   // (hidden) on other tabs; unmounting it would end the floating window.
   const [watchPip, setWatchPip] = useState(false);
-  const { handleEpgMatch, handleEpgSourcesUpdated, fetchMatchedChannels } = useAppEPG();
+  const { handleEpgMatch, fetchMatchedChannels } = useAppEPG();
 
   // Load categories and matched channels when switching to relevant tabs
   useEffect(() => {
@@ -141,7 +146,7 @@ function AppContent() {
 
   // Render the active tab content
   const renderActiveTabContent = () => {
-    switch (activeTab) {
+    switch (shownTab) {
       case 'channels':
         return (
           <ChannelsView
@@ -184,33 +189,7 @@ function AppContent() {
         );
 
       case 'epg':
-        return (
-          <div className="space-y-6 px-4 py-6 sm:px-6 sm:py-8">
-            <header className="space-y-2">
-              <h2 className="text-3xl font-semibold text-slate-100">EPG Sources</h2>
-              <p className="max-w-3xl text-sm text-slate-400">
-                Review default sources from the backend and add provider-specific feeds without leaving this view.
-                These sources populate guide data across the rest of the app.
-              </p>
-            </header>
-
-            <div className="sm:rounded-3xl sm:border sm:border-slate-800/70 sm:bg-slate-950/70 sm:p-6 sm:shadow-2xl sm:shadow-slate-950/40">
-              <EpgSourcesSummary sources={epgSources} onSourcesUpdated={handleEpgSourcesUpdated} />
-            </div>
-
-            <div className="sm:rounded-3xl sm:border sm:border-slate-800/70 sm:bg-slate-950/70 sm:p-6 sm:shadow-2xl sm:shadow-slate-950/40">
-              <Configuration
-                onLoad={handleLoad}
-                error={loadingError}
-                allowedTabs={['epg']}
-                showFooter={false}
-                showSummaryButton={false}
-                heading="Add Or Refresh EPG Sources"
-                description="Submit XMLTV or gzipped URLs to import or refresh guide data for this session."
-              />
-            </div>
-          </div>
-        );
+        return <Guides />;
 
       case 'player':
         return null; // rendered below, so picture-in-picture can outlive the tab
@@ -239,6 +218,9 @@ function AppContent() {
       case 'series':
         return <VodPage kind="series" />;
 
+      case 'storage':
+        return <Storage />;
+
       case 'dashboard':
         return <DashboardView />;
 
@@ -248,18 +230,24 @@ function AppContent() {
     }
   };
 
+  // Held between clicks: choosing a page must not first redraw the one being left.
+  const page = useMemo(renderActiveTabContent,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shownTab, sessionId, selectedChannel, matchedChannels, selectedSourceFilter, userSources, handleChannelSelect]);
+
   return (
     <AppLayout
       fetchCategoriesFromApi={fetchCategoriesFromApi}
       onExitTheatre={() => setIsTheatreMode(false)}
       onEpgMatch={handleEpgMatch}
     >
-      <Suspense fallback={<PageLoading />}>{renderActiveTabContent()}</Suspense>
-      {(activeTab === 'player' || watchPip) && (
-        <div hidden={activeTab !== 'player'}>
+      {shownTab !== activeTab && <PageOnItsWay />}
+      <Suspense fallback={<PageLoading />}>{page}</Suspense>
+      {(shownTab === 'player' || watchPip) && (
+        <div hidden={shownTab !== 'player'}>
           <Suspense fallback={<PageLoading />}>
           <WatchPage
-            active={activeTab === 'player'}
+            active={shownTab === 'player'}
             sessionId={sessionId}
             selectedChannel={selectedChannel}
             matchedChannels={matchedChannels}

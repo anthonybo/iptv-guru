@@ -5,8 +5,7 @@
  * channel checks every partition through the programmes FK, so dead partitions
  * cost on every query.
  *
- * Kept: config/epg_sources.json sources with enabled: true, and every enabled
- * user_epg_sources URL. Everything else goes: provider ("bundled") EPG that
+ * Kept: the sources in use (services/guideSources/catalog.js). Everything else goes: provider ("bundled") EPG that
  * expired in September, disabled public sources, empty orphans. A dropped
  * source comes back on its next refresh (the partition is created on load).
  *
@@ -18,12 +17,10 @@
  *   node scripts/drop_stale_epg_partitions.js --apply
  */
 require('dotenv').config({ quiet: true });
-const crypto = require('crypto');
 const { Client } = require('pg');
-const config = require('../config/epg_sources.json');
+const { enabled } = require('../services/guideSources/catalog');
 
 const APPLY = process.argv.includes('--apply');
-const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
 
 (async () => {
   const db = new Client({
@@ -35,9 +32,7 @@ const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
   await db.query('SET statement_timeout = 0');
   await db.query("SET lock_timeout = '10s'");
 
-  const keep = new Set(config.sources.filter(s => s.enabled).map(s => md5(s.url)));
-  const user = await db.query('SELECT url FROM user_epg_sources WHERE enabled = true');
-  user.rows.forEach(r => keep.add(md5(r.url)));
+  const keep = new Set((await enabled(db)).map(s => s.id));
 
   const parts = (await db.query(`
     SELECT c.relname, replace(c.relname, 'epg_programs_p_', '') AS sid, pg_total_relation_size(c.oid) AS bytes,

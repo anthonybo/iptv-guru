@@ -1,20 +1,13 @@
 import React from 'react';
 
-/** Getting Started steps and the EPG Summary button under the (non-embedded) Configuration card. */
-const ConfigurationFooter = ({ isEpgOnly, isEpgAllowed, showSummaryButton, loadEpgSummary, isLoading }) => {
-  const guidanceSteps = isEpgOnly
-    ? [
-        'Paste a new XMLTV or gzipped URL.',
-        'Load the source to fetch the latest guide data.',
-        'Use the summary panel to confirm imported sources.',
-        'Return to Channels or Player to match listings.',
-      ]
-    : [
-        'Enter Xtream/Stalker credentials or point to an M3U playlist.',
-        'Load channels and let the progress screen finish.',
-        'Open the EPG tab to add or refresh guide data.',
-        'Match channels with guide entries and export what you need.',
-      ];
+/** Getting Started steps under the (non-embedded) Configuration card. */
+const ConfigurationFooter = () => {
+  const guidanceSteps = [
+    'Enter Xtream/Stalker credentials or point to an M3U playlist.',
+    'Load channels and let the progress screen finish.',
+    'Add or update TV guides on the EPG page.',
+    'Match channels with guide entries and export what you need.',
+  ];
 
   return (
     <footer className="mt-10 flex flex-col gap-6 lg:flex-row">
@@ -26,17 +19,6 @@ const ConfigurationFooter = ({ isEpgOnly, isEpgAllowed, showSummaryButton, loadE
           ))}
         </ol>
       </div>
-
-      {isEpgAllowed && showSummaryButton && (
-        <button
-          type="button"
-          onClick={loadEpgSummary}
-          disabled={isLoading}
-          className="self-start rounded-2xl bg-gradient-to-r from-amber-500 via-amber-600 to-orange-600 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-amber-900/30 transition-all hover:shadow-xl hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          EPG Summary
-        </button>
-      )}
     </footer>
   );
 };

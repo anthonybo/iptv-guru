@@ -9,7 +9,6 @@ import XtreamPanel from './components/Configuration/XtreamPanel';
 import StalkerPanel from './components/Configuration/StalkerPanel';
 import ConfigurationTabs from './components/Configuration/ConfigurationTabs';
 import BulkAddTab from './components/Configuration/BulkAddTab';
-import EpgSourcePanel from './components/Configuration/EpgSourcePanel';
 import ConfigurationFooter from './components/Configuration/ConfigurationFooter';
 
 const statusStyles = {
@@ -19,18 +18,17 @@ const statusStyles = {
 };
 
 // Provider-card sub-components (ICONS, ProviderCard, FieldRow, …), the
-// Xtream / Stalker panels, the tab bar, the Bulk Add and EPG tabs and the
+// Xtream / Stalker panels, the tab bar, the Bulk Add tab and the
 // footer live in components/Configuration/.
 
 const Configuration = ({
   onLoad,
   error,
-  allowedTabs = ['xtream', 'epg'],
+  allowedTabs = ['xtream'],
   initialTab,
   heading,
   description,
   showFooter = true,
-  showSummaryButton = true,
   onLoadingChange, // Callback when loading state changes: (isLoading, sessionId, status, variant)
   onSourceCompleted, // Callback fired when a bulk-added source finishes loading (sessionId)
   embedded = false, // When true, strips the outer card wrapper, heading block, and footer —
@@ -42,7 +40,6 @@ const Configuration = ({
   const [isLoading, setIsLoading] = useState(false);
   const [m3uFile, setM3uFile] = useState(null);
   const [m3uUrl, setM3uUrl] = useState('');
-  const [epgUrl, setEpgUrl] = useState('');
   const [status, setStatus] = useState('');
   const [statusVariant, setStatusVariant] = useState('info');
   const [processingSessionId, setProcessingSessionId] = useState(null);
@@ -54,7 +51,7 @@ const Configuration = ({
   const [stalkerPortalUrl, setStalkerPortalUrl] = useState('');
   const [stalkerMacAddress, setStalkerMacAddress] = useState('');
 
-  const normalizedTabs = Array.isArray(allowedTabs) && allowedTabs.length ? allowedTabs : ['xtream', 'stalker', 'epg'];
+  const normalizedTabs = Array.isArray(allowedTabs) && allowedTabs.length ? allowedTabs : ['xtream', 'stalker'];
   const allowedTabKey = normalizedTabs.join('|');
   const [activeTab, setActiveTab] = useState(() => {
     if (initialTab && normalizedTabs.includes(initialTab)) {
@@ -63,11 +60,9 @@ const Configuration = ({
     return normalizedTabs[0] || 'xtream';
   });
 
-  const isEpgAllowed = normalizedTabs.includes('epg');
   const isXtreamAllowed = normalizedTabs.includes('xtream');
   const isStalkerAllowed = normalizedTabs.includes('stalker');
   const isBulkAllowed = normalizedTabs.includes('bulk');
-  const isEpgOnly = isEpgAllowed && !isXtreamAllowed && !isStalkerAllowed && !isBulkAllowed;
 
   useEffect(() => {
     const preferredTab = initialTab && normalizedTabs.includes(initialTab)
@@ -262,70 +257,6 @@ const Configuration = ({
     });
   };
 
-  const handleEpgLoad = async () => {
-    if (!epgUrl) {
-      setStatusMessage('Enter an EPG URL before loading.', 'error');
-      return;
-    }
-
-    try {
-      setStatusMessage('Adding EPG source...', 'info');
-      setIsLoading(true);
-
-      // Extract name from URL or use a default
-      let name = 'Custom EPG Source';
-      try {
-        const urlObj = new URL(epgUrl.trim());
-        const pathParts = urlObj.pathname.split('/');
-        const filename = pathParts[pathParts.length - 1];
-        if (filename) {
-          name = filename.replace(/\.(xml|gz)$/gi, '');
-        }
-      } catch (urlError) {
-        console.warn('Could not parse URL for name:', urlError);
-      }
-
-      const response = await apiClient.post('/user-epg-sources', {
-        url: epgUrl.trim(),
-        name,
-        enabled: true,
-        verified: false,
-        notes: 'Added via web interface'
-      });
-
-      if (response.data.success) {
-        setStatusMessage('EPG source added successfully!', 'success');
-        setEpgUrl(''); // Clear the input
-
-        // Force refresh by dispatching event with timestamp to bust cache
-        window.dispatchEvent(new CustomEvent('epgSourcesUpdated', {
-          detail: { timestamp: Date.now() }
-        }));
-
-        // Also call the parent's onLoadingChange callback to force a re-render
-        if (onLoadingChange) {
-          onLoadingChange(false, null, 'EPG source added', 'success');
-        }
-      } else {
-        setStatusMessage(response.data.error || 'Failed to add EPG source', 'error');
-      }
-    } catch (error) {
-      console.error('Error adding EPG source:', error);
-      const errorMessage = error.response?.data?.error || error.message || 'Failed to add EPG source';
-
-      // If it already exists, show a friendlier message and refresh the list
-      if (error.response?.status === 409) {
-        setStatusMessage('This EPG source already exists in your list.', 'info');
-        // Trigger EPG sources update event to show it
-        window.dispatchEvent(new CustomEvent('epgSourcesUpdated'));
-      } else {
-        setStatusMessage(errorMessage, 'error');
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleProcessComplete = (data) => {
     setIsLoading(false);
     setProcessingSessionId(null);
@@ -347,25 +278,8 @@ const Configuration = ({
     setStatusMessage(`EPG source loaded: ${data?.url || 'Unknown source'}`, 'info');
   };
 
-  const loadEpgSummary = async () => {
-    try {
-      setStatusMessage('Loading EPG summary...', 'info');
-      // apiClient (base /api, signed in); `axios` was never imported here, so this always threw.
-      const response = await apiClient.get('/epg-summary');
-      if (onLoad) {
-        onLoad(response.data);
-      }
-      setStatusMessage('EPG summary loaded', 'success');
-    } catch (summaryError) {
-      console.error('Error loading EPG summary:', summaryError);
-      setStatusMessage(`Error loading EPG summary: ${summaryError.message}`, 'error');
-    }
-  };
-
-  const effectiveHeading = heading || (isEpgOnly ? 'Load EPG Sources' : 'Configuration');
-  const effectiveDescription = description || (isEpgOnly
-    ? 'Load or refresh guide data without touching your channel list.'
-    : 'Load channels with your Xtream credentials or playlist, then handle guide data in its own space.');
+  const effectiveHeading = heading || 'Configuration';
+  const effectiveDescription = description || 'Load channels with your Xtream credentials or playlist.';
 
   if (isLoading && processingSessionId) {
     return (
@@ -423,7 +337,6 @@ const Configuration = ({
             isXtreamAllowed={isXtreamAllowed}
             isStalkerAllowed={isStalkerAllowed}
             isBulkAllowed={isBulkAllowed}
-            isEpgAllowed={isEpgAllowed}
           />
         )}
 
@@ -466,22 +379,8 @@ const Configuration = ({
           />
         )}
 
-        {isEpgAllowed && activeTab === 'epg' && (
-          <EpgSourcePanel
-            epgUrl={epgUrl}
-            setEpgUrl={setEpgUrl}
-            isLoading={isLoading}
-            handleEpgLoad={handleEpgLoad}
-          />
-        )}
-
         {!embedded && showFooter && (
           <ConfigurationFooter
-            isEpgOnly={isEpgOnly}
-            isEpgAllowed={isEpgAllowed}
-            showSummaryButton={showSummaryButton}
-            loadEpgSummary={loadEpgSummary}
-            isLoading={isLoading}
           />
         )}
       </div>

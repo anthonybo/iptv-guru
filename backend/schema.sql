@@ -544,6 +544,31 @@ CREATE TABLE public.epg_guide_channels (
 );
 
 --
+-- Name: epg_guide_copy_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.epg_guide_copy_state (
+    source_id text NOT NULL,
+    copied_to timestamp with time zone NOT NULL,
+    channels_hash text NOT NULL
+);
+
+
+--
+-- Name: epg_guide_feed_cache; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.epg_guide_feed_cache (
+    user_id integer NOT NULL,
+    iptv_source_id integer NOT NULL,
+    key text NOT NULL,
+    read_at timestamp with time zone NOT NULL,
+    feeds bytea NOT NULL
+);
+ALTER TABLE ONLY public.epg_guide_feed_cache ALTER COLUMN feeds SET STORAGE EXTERNAL;
+
+
+--
 -- Name: epg_guide_link_state; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -704,7 +729,12 @@ CREATE TABLE public.epg_source_state (
     channels integer,
     programs integer,
     last_error text,
-    error_at timestamp with time zone
+    error_at timestamp with time zone,
+    used integer,
+    listings_until timestamp with time zone,
+    load_seconds integer,
+    logos jsonb,
+    content_hash text
 );
 
 --
@@ -1783,6 +1813,31 @@ CREATE TABLE public.social_feed_posts (
 );
 
 --
+-- Name: storage_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.storage_settings (
+    id integer DEFAULT 1 NOT NULL,
+    auto_clean boolean DEFAULT true NOT NULL,
+    CONSTRAINT storage_settings_pkey PRIMARY KEY (id),
+    CONSTRAINT storage_settings_id_check CHECK ((id = 1))
+);
+
+
+--
+-- Name: storage_cleanups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.storage_cleanups (
+    id serial PRIMARY KEY,
+    cleaned_at timestamp with time zone DEFAULT now() NOT NULL,
+    by_hand boolean NOT NULL,
+    freed bigint NOT NULL,
+    removed jsonb NOT NULL
+);
+
+
+--
 -- Name: source_content_stats; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2782,6 +2837,20 @@ ALTER TABLE ONLY public.epg_guide_account_feeds
 
 ALTER TABLE ONLY public.epg_guide_channels
     ADD CONSTRAINT epg_guide_channels_pkey PRIMARY KEY (user_id, epg_source_id, epg_channel_id);
+
+--
+-- Name: epg_guide_copy_state epg_guide_copy_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.epg_guide_copy_state
+    ADD CONSTRAINT epg_guide_copy_state_pkey PRIMARY KEY (source_id);
+
+--
+-- Name: epg_guide_feed_cache epg_guide_feed_cache_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.epg_guide_feed_cache
+    ADD CONSTRAINT epg_guide_feed_cache_pkey PRIMARY KEY (user_id, iptv_source_id);
 
 --
 -- Name: epg_guide_link_state epg_guide_link_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5170,6 +5239,18 @@ ALTER TABLE ONLY public.tv_list_logins
 
 
 --
+-- Name: epg_source_choices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.epg_source_choices (
+    url text NOT NULL,
+    enabled boolean,
+    removed boolean DEFAULT false NOT NULL,
+    changed_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: tv_server; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5186,6 +5267,14 @@ CREATE TABLE public.tv_server (
 
 
 --
+-- Name: epg_source_choices epg_source_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.epg_source_choices
+    ADD CONSTRAINT epg_source_choices_pkey PRIMARY KEY (url);
+
+
+--
 -- Name: tv_server tv_server_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5199,6 +5288,28 @@ ALTER TABLE ONLY public.tv_server
 
 ALTER TABLE ONLY public.tv_server
     ADD CONSTRAINT tv_server_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: guide_catalog_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.guide_catalog_state (
+    url text NOT NULL,
+    channels integer,
+    adds integer,
+    bytes bigint,
+    error text,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: guide_catalog_state guide_catalog_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.guide_catalog_state
+    ADD CONSTRAINT guide_catalog_state_pkey PRIMARY KEY (url);
 
 
 --

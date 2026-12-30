@@ -1,9 +1,9 @@
 import React from 'react';
 
-/** Tab bar of the Add IPTV Source window: Xtream Login · MAG/Stalker · Bulk Add · EPG Sources. */
+/** Tab bar of the Add IPTV Source window: Xtream Login · MAG/Stalker · Bulk Add. */
 const ConfigurationTabs = ({
   activeTab, setActiveTab, isLoading, embedded,
-  isXtreamAllowed, isStalkerAllowed, isBulkAllowed, isEpgAllowed
+  isXtreamAllowed, isStalkerAllowed, isBulkAllowed
 }) => {
   const tabButtonClasses = (tab) => {
     const isActive = activeTab === tab;
@@ -48,16 +48,6 @@ const ConfigurationTabs = ({
           disabled={isLoading && activeTab !== 'bulk'}
         >
           Bulk Add
-        </button>
-      )}
-      {isEpgAllowed && (
-        <button
-          type="button"
-          className={tabButtonClasses('epg')}
-          onClick={() => setActiveTab('epg')}
-          disabled={isLoading && activeTab !== 'epg'}
-        >
-          EPG Sources
         </button>
       )}
     </div>
