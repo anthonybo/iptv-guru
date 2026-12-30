@@ -47,10 +47,10 @@ jobs:
       - run: npm ci
       - run: psql -h localhost -U postgres -d iptvguru_test -v ON_ERROR_STOP=1 -q -f schema.sql
       - run: npm test
-      - name: No source file over 700 lines
+      - name: No file over 700 lines
         working-directory: .
         run: |
-          big=$(git ls-files -z '*.js' '*.jsx' '*.py' | xargs -0 wc -l | awk '$1 > 700 && $2 != "total"')
+          big=$(git grep -Ilz '' -- ':!*package-lock.json' | xargs -0 wc -l | awk '$1 > 700 && $2 != "total"')
           if [ -n "$big" ]; then echo "$big"; exit 1; fi
       - name: No link to a folder of one machine
         working-directory: .

@@ -106,7 +106,7 @@ background job, `npm run restart:jobs --prefix backend`. The main server restart
 | `backend/streamServer.js`, `backend/server.js`, `backend/jobsWorker.js` | The three processes |
 | `backend/routes`, `backend/services` | API, streaming, matching, ranking |
 | `backend/workers` | Background guide sync |
-| `backend/schema.sql`, `backend/migrations` | Tables for a new install; changes for an existing one |
+| `backend/schema.sql`, `backend/schema/`, `backend/migrations` | Tables for a new install, a file a subject; changes for an existing one |
 | `frontend/src` | The web app |
 | `docs/player` | How playback works |
 | `MISTAKES.md` | Fixes that were tried and didn't work, with measurements |
@@ -119,7 +119,7 @@ npm run test:db:setup --prefix backend   # once: creates iptvguru_test
 npm test --prefix backend
 ```
 
-Every push runs them, and checks that no source file is over 700 lines.
+Every push runs them, and checks that no file is over 700 lines.
 
 ## Good to know
 

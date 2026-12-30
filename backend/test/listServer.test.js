@@ -41,6 +41,7 @@ before(async () => {
       const u = new URL(req.url, 'http://x').searchParams.get('username');
       return res.end(JSON.stringify({ user_info: accountSays[u] || { auth: 1, status: 'Active', active_cons: '0', max_connections: '1' } }));
     }
+    if (!kind) { res.writeHead(404); return res.end(); } // a dashboard on this computer looks at every new port
     asked.push(`${kind}${id}`);
     open += 1; most = Math.max(most, open);
     res.on('close', () => { open -= 1; });
